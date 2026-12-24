@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-or-later"
+authors = ["Servaltek"]
+repository = "https://github.com/CarboneSoftware/leview"
+publish = false
+
+# Exact versions. Upgrading GPUI is a planned task (decision 0001) and repeats the change in vendor/.
+[workspace.dependencies]
+leview-core = { path = "crates/leview-core" }
+leview-win = { path = "crates/leview-win" }
+
+anyhow = "=1.0.105"
+fluent-bundle = "=0.16.0"
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform_windows = { version = "=0.3.0", default-features = false, features = ["d3d11"] }
+image = { version = "=0.25.10", default-features = false }
+raw-window-handle = "=0.6.2"
+resvg = { version = "=0.51.0", default-features = false }
+serde_json = "=1.0.157"
+uiautomation = "=0.26.0"
+windows = "=0.62.2"
+winresource = "=0.1.34"
+
+# See vendor/gpui_renderer_d3d11/LEVIEW.md and decision 0003.
+[patch.crates-io]
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

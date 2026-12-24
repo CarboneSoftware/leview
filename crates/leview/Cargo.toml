@@ -1,0 +1,31 @@
+[package]
+name = "leview"
+description = "Opens images, videos and music on Windows 11, and does basic edits"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+fluent-bundle.workspace = true
+gpui.workspace = true
+# Used directly instead of `gpui_platform`, which forces GPUI's own manifest into the executable and
+# leaves no room for Leview's.
+gpui_platform_windows.workspace = true
+leview-core.workspace = true
+leview-win.workspace = true
+raw-window-handle.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
+
+[lints]
+workspace = true

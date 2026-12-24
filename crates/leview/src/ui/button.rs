@@ -1,0 +1,445 @@
+//! Buttons with a text and buttons with only an icon.
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, Rgba, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+};
+
+use super::focus::{TabOrder, focus_handle, focus_ring};
+use super::icon::{Icon, icon};
+use super::tokens::{STRONG, StyledText, Theme, radius, size, space};
+use super::tooltip::Tooltip;
+
+/// Thickness of the border of a button, in design pixels.
+const BORDER: f32 = 1.0;
+/// Distance from the outer edge of a control to the outer edge of its focus ring.
+const RING: f32 = space::S4;
+/// Size of the icon that goes before a text.
+const LEADING_ICON: f32 = 18.0;
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// What a button is for. The main one, one per view at most, carries the accent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonKind {
+    #[default]
+    Secondary,
+    Primary,
+}
+
+/// A button with a text.
+#[derive(IntoElement)]
+pub struct Button {
+    id: &'static str,
+    label: SharedString,
+    icon: Option<Icon>,
+    shortcut: Option<SharedString>,
+    kind: ButtonKind,
+    large: bool,
+    disabled: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl Button {
+    /// `id` is also the identifier that UI Automation reports, whatever the language.
+    pub fn new(id: &'static str, label: SharedString) -> Self {
+        Self {
+            id,
+            label,
+            icon: None,
+            shortcut: None,
+            kind: ButtonKind::default(),
+            large: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// The keys that do the same, shown in the tooltip.
+    pub fn shortcut(mut self, keys: SharedString) -> Self {
+        self.shortcut = Some(keys);
+        self
+    }
+
+    pub fn kind(mut self, kind: ButtonKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// The size of the only button of an empty view.
+    pub fn large(mut self) -> Self {
+        self.large = true;
+        self
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no button of phase 01 can be disabled")
+    )]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+/// The colours of a button in each state.
+struct Look {
+    fill: Option<Rgba>,
+    hover: Rgba,
+    pressed: Rgba,
+    border: Rgba,
+    text: Rgba,
+}
+
+impl Look {
+    fn of(kind: ButtonKind, disabled: bool, theme: &Theme) -> Self {
+        let Theme {
+            colours, accent, ..
+        } = theme;
+        match kind {
+            _ if disabled => Self {
+                fill: None,
+                hover: colours.hover,
+                pressed: colours.pressed,
+                border: colours.line,
+                text: colours.text_off,
+            },
+            ButtonKind::Secondary => Self {
+                fill: Some(colours.raised),
+                hover: colours.hover,
+                pressed: colours.pressed,
+                border: colours.line_strong,
+                text: colours.text,
+            },
+            ButtonKind::Primary => Self {
+                fill: Some(accent.fill),
+                hover: accent.fill_hover,
+                pressed: accent.fill_pressed,
+                border: accent.ui,
+                text: accent.on_fill,
+            },
+        }
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = Look::of(self.kind, self.disabled, &Theme::of(cx));
+        let (height, padding) = if self.large {
+            (size::PLAY, space::S24)
+        } else {
+            (size::BUTTON, space::S16)
+        };
+        let button = div()
+            .id(self.id)
+            .debug_selector(|| self.id.to_owned())
+            .role(Role::Button)
+            .accessibility_id(self.id)
+            .aria_label(self.label.clone())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(px(space::S8))
+            .min_h(px(height))
+            .px(px(padding))
+            .border(px(BORDER))
+            .border_color(look.border)
+            .rounded(px(radius::CONTROL))
+            .when_some(look.fill, |button, fill| button.bg(fill))
+            .text(STRONG)
+            .text_color(look.text)
+            .whitespace_nowrap()
+            .children(self.icon.map(|name| icon(name, LEADING_ICON, look.text)))
+            .child(self.label.clone());
+        if self.disabled {
+            return button;
+        }
+
+        let focus = focus_handle(self.id, TabOrder::Content, window, cx);
+        button
+            .track_focus(&focus)
+            .cursor_pointer()
+            .hover(|style| style.bg(look.hover))
+            .active(|style| style.bg(look.pressed))
+            .when_some(self.shortcut, |button, keys| {
+                button
+                    .aria_keyshortcuts(keys.clone())
+                    .tooltip(Tooltip::builder(self.label, Some(keys)))
+            })
+            .when_some(self.on_click, |button, handler| button.on_click(handler))
+            .children(focus_ring(
+                &focus,
+                BORDER + RING,
+                radius::CONTROL + RING,
+                window,
+                cx,
+            ))
+    }
+}
+
+/// A button with only an icon. Its name is in the tooltip and in the accessibility tree.
+#[derive(IntoElement)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the first one is Settings, in phase 06")
+)]
+pub struct IconButton {
+    id: &'static str,
+    icon: Icon,
+    label: SharedString,
+    shortcut: Option<SharedString>,
+    active: bool,
+    disabled: bool,
+    on_click: Option<ClickHandler>,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the first one is Settings, in phase 06")
+)]
+impl IconButton {
+    /// `id` is also the identifier that UI Automation reports, whatever the language.
+    pub fn new(id: &'static str, icon: Icon, label: SharedString) -> Self {
+        Self {
+            id,
+            icon,
+            label,
+            shortcut: None,
+            active: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    /// The keys that do the same, shown in the tooltip.
+    pub fn shortcut(mut self, keys: SharedString) -> Self {
+        self.shortcut = Some(keys);
+        self
+    }
+
+    /// Marks that what the button opens is on screen.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Theme {
+            colours, accent, ..
+        } = Theme::of(cx);
+        let colour = if self.disabled {
+            colours.text_off
+        } else {
+            colours.text
+        };
+        let button = div()
+            .id(self.id)
+            .debug_selector(|| self.id.to_owned())
+            .role(Role::Button)
+            .accessibility_id(self.id)
+            .aria_label(self.label.clone())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(size::ICON_BUTTON))
+            .rounded(px(radius::CONTROL))
+            .tooltip(Tooltip::builder(self.label, self.shortcut.clone()))
+            .when_some(self.shortcut, |button, keys| button.aria_keyshortcuts(keys))
+            .when(self.active, |button| {
+                button.bg(colours.hover).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(space::S2))
+                        .rounded_b(px(radius::CONTROL))
+                        .bg(accent.ui),
+                )
+            })
+            .child(icon(self.icon, size::ICON, colour));
+        if self.disabled {
+            return button;
+        }
+
+        let focus = focus_handle(self.id, TabOrder::Content, window, cx);
+        button
+            .track_focus(&focus)
+            .cursor_pointer()
+            .hover(|style| style.bg(colours.hover))
+            .active(|style| style.bg(colours.pressed))
+            .when_some(self.on_click, |button, handler| button.on_click(handler))
+            .children(focus_ring(&focus, RING, radius::CONTROL + RING, window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui::{
+        Context, Modifiers, Render, TestAppContext, VisualTestContext, point, size as extent,
+    };
+
+    use super::*;
+    use crate::app;
+    use crate::i18n::Language;
+    use crate::ui::testing::press;
+
+    /// Two buttons of each kind: one works and the other is disabled.
+    #[derive(Default)]
+    struct Gallery {
+        clicks: Vec<&'static str>,
+    }
+
+    impl Render for Gallery {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let gallery = cx.entity();
+            let listener = |id: &'static str| {
+                let gallery = gallery.clone();
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    gallery.update(cx, |gallery, _| gallery.clicks.push(id));
+                }
+            };
+            div()
+                .flex()
+                .items_start()
+                .gap(px(space::S24))
+                .p(px(space::S24))
+                .child(Button::new("save", "Save".into()).on_click(listener("save")))
+                .child(
+                    Button::new("save-off", "Save".into())
+                        .disabled(true)
+                        .on_click(listener("save-off")),
+                )
+                .child(
+                    IconButton::new("info", Icon::Info, "Information".into())
+                        .shortcut("I".into())
+                        .active(true)
+                        .on_click(listener("info")),
+                )
+                .child(
+                    IconButton::new("info-off", Icon::Info, "Information".into())
+                        .disabled(true)
+                        .on_click(listener("info-off")),
+                )
+        }
+    }
+
+    fn gallery(cx: &mut TestAppContext) -> (gpui::Entity<Gallery>, &mut VisualTestContext) {
+        cx.update(|cx| app::init(Language::English, cx));
+        cx.add_window_view(|_, _| Gallery::default())
+    }
+
+    const ALL: [&str; 4] = ["save", "save-off", "info", "info-off"];
+
+    #[gpui::test]
+    fn a_click_reaches_only_the_buttons_that_work(cx: &mut TestAppContext) {
+        let (gallery, cx) = gallery(cx);
+        for id in ALL {
+            let centre = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(centre, Modifiers::default());
+        }
+        gallery.read_with(cx, |gallery, _| {
+            assert_eq!(gallery.clicks, ["save", "info"])
+        });
+    }
+
+    #[gpui::test]
+    fn the_keyboard_reaches_only_the_buttons_that_work(cx: &mut TestAppContext) {
+        let (gallery, cx) = gallery(cx);
+        cx.update(|window, cx| window.focus_next(cx));
+        press(cx, "enter");
+        cx.update(|window, cx| window.focus_next(cx));
+        press(cx, "space");
+        // After the last one comes the first one again.
+        cx.update(|window, cx| window.focus_next(cx));
+        press(cx, "space");
+        gallery.read_with(cx, |gallery, _| {
+            assert_eq!(gallery.clicks, ["save", "info", "save"])
+        });
+    }
+
+    #[gpui::test]
+    fn sizes_are_those_of_the_design(cx: &mut TestAppContext) {
+        let (_, cx) = gallery(cx);
+        for id in ["save", "save-off"] {
+            assert_eq!(cx.debug_bounds(id).unwrap().size.height, px(size::BUTTON));
+        }
+        for id in ["info", "info-off"] {
+            let side = px(size::ICON_BUTTON);
+            assert_eq!(cx.debug_bounds(id).unwrap().size, extent(side, side));
+        }
+    }
+
+    #[gpui::test]
+    fn the_name_of_an_icon_appears_when_the_pointer_rests_on_it(cx: &mut TestAppContext) {
+        let (_, cx) = gallery(cx);
+        let centre = cx.debug_bounds("info").unwrap().center();
+        cx.simulate_mouse_move(centre, None, Modifiers::default());
+        assert!(cx.debug_bounds("tooltip").is_none());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tooltip").is_some());
+    }
+
+    #[gpui::test]
+    fn the_ring_surrounds_the_button_only_with_the_keyboard(cx: &mut TestAppContext) {
+        let (_, cx) = gallery(cx);
+        for id in ["save", "info"] {
+            // A key press is what makes the focus visible.
+            press(cx, "escape");
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            let button = cx.debug_bounds(id).unwrap();
+            let ring = cx.debug_bounds("focus-ring").unwrap();
+            assert_eq!(
+                ring.origin,
+                button.origin - point(px(RING), px(RING)),
+                "{id}"
+            );
+            assert_eq!(
+                ring.size,
+                button.size + extent(px(2.0 * RING), px(2.0 * RING)),
+                "{id}"
+            );
+        }
+
+        let centre = cx.debug_bounds("save").unwrap().center();
+        cx.simulate_click(centre, Modifiers::default());
+        assert!(cx.debug_bounds("focus-ring").is_none());
+    }
+}

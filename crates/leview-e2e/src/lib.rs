@@ -1,0 +1,423 @@
+//! Drives the real `leview.exe` for the end-to-end tests, through UI Automation (decision 0014).
+//!
+//! The tests open real windows, so they run one at a time and with nobody using the computer:
+//! `cargo test -p leview-e2e -- --test-threads=1`.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread::{sleep, spawn};
+use std::time::{Duration, Instant};
+use std::{env, fs};
+
+use anyhow::{Context, bail};
+use serde_json::Value;
+use uiautomation::core::UICondition;
+use uiautomation::inputs::{Keyboard, Mouse, MouseButton};
+use uiautomation::patterns::{
+    UIInvokePattern, UITransformPattern, UIValuePattern, UIWindowPattern,
+};
+use uiautomation::screenshots::Screenshot;
+use uiautomation::types::{ControlType, Point, TreeScope, UIProperty, WindowVisualState};
+use uiautomation::variants::Variant;
+use uiautomation::{UIAutomation, UIElement};
+
+/// Longest wait for something that has to happen.
+const TIMEOUT: Duration = Duration::from_secs(20);
+const INTERVAL: Duration = Duration::from_millis(50);
+
+/// A running Leview with a data folder of its own. Its process always ends with this value.
+pub struct Leview {
+    process: Child,
+    folder: PathBuf,
+    automation: UIAutomation,
+}
+
+impl Leview {
+    /// Starts Leview with these arguments and waits for its first window.
+    pub fn start<A: AsRef<OsStr>>(args: &[A]) -> anyhow::Result<Self> {
+        let exe = executable()?;
+        let folder = new_folder()?;
+        let automation = UIAutomation::new()?;
+        let process = Command::new(&exe)
+            .args(args)
+            .env("LEVIEW_DATA_DIR", folder.join("data"))
+            .env("LEVIEW_TRACE", folder.join("trace.jsonl"))
+            .spawn()
+            .with_context(|| format!("{} cannot start", exe.display()))?;
+        let leview = Self {
+            process,
+            folder,
+            automation,
+        };
+        // Windows may leave the window of a program started from a terminal behind the others.
+        leview.window()?.set_focus()?;
+        Ok(leview)
+    }
+
+    /// The first window of this Leview.
+    pub fn window(&self) -> anyhow::Result<UIElement> {
+        let windows = self.windows()?;
+        let desktop = self.automation.get_root_element()?;
+        wait_for("the window of Leview", || {
+            desktop.find_first(TreeScope::Children, &windows).ok()
+        })
+    }
+
+    /// What the windows of this Leview have in common. The small names that Windows shows over the buttons
+    /// of a title bar belong to the process too, but they are not of the type `Window`.
+    fn windows(&self) -> anyhow::Result<UICondition> {
+        let process = self.automation.create_property_condition(
+            UIProperty::ProcessId,
+            Variant::from(i32::try_from(self.process.id())?),
+            None,
+        )?;
+        let window = self.automation.create_property_condition(
+            UIProperty::ControlType,
+            Variant::from(ControlType::Window as i32),
+            None,
+        )?;
+        Ok(self.automation.create_and_condition(process, window)?)
+    }
+
+    /// The control with this identifier, which does not depend on the language.
+    pub fn find(&self, id: &str) -> anyhow::Result<UIElement> {
+        let condition = self.automation.create_property_condition(
+            UIProperty::AutomationId,
+            Variant::from(id),
+            None,
+        )?;
+        let window = self.window()?;
+        wait_for(id, || {
+            window.find_first(TreeScope::Descendants, &condition).ok()
+        })
+    }
+
+    /// Something with this name, for what has no identifier.
+    pub fn find_named(&self, name: &str) -> anyhow::Result<UIElement> {
+        let condition = self.automation.create_property_condition(
+            UIProperty::Name,
+            Variant::from(name),
+            None,
+        )?;
+        let window = self.window()?;
+        wait_for(name, || {
+            window.find_first(TreeScope::Descendants, &condition).ok()
+        })
+    }
+
+    /// Presses a control as a screen reader does, without the pointer.
+    pub fn invoke(&self, id: &str) -> anyhow::Result<()> {
+        Ok(self.find(id)?.get_pattern::<UIInvokePattern>()?.invoke()?)
+    }
+
+    /// Clicks a control with the pointer. It refuses to if another program covers the control, so
+    /// that a test never presses something of the user.
+    pub fn click(&self, id: &str) -> anyhow::Result<()> {
+        Ok(Mouse::default().click(&self.uncovered_point(id)?)?)
+    }
+
+    /// Leaves the pointer over a control, without pressing.
+    pub fn hover(&self, id: &str) -> anyhow::Result<()> {
+        Ok(Mouse::default().move_to(&self.uncovered_point(id)?)?)
+    }
+
+    /// The middle of a control, if this Leview is what the pointer would find there.
+    fn uncovered_point(&self, id: &str) -> anyhow::Result<Point> {
+        let point = self.find(id)?.get_click_point()?;
+        let under = self.automation.element_from_point(point)?;
+        if under.get_process_id()? != self.process.id() {
+            bail!("another program covers {id}");
+        }
+        Ok(point)
+    }
+
+    /// Types keys, written as `uiautomation` does: `{Tab}`, `{Ctrl}o`. It refuses to if another
+    /// program has the keyboard, so that a test never types in something of the user.
+    pub fn press(&self, keys: &str) -> anyhow::Result<()> {
+        self.focused()?;
+        Ok(Keyboard::new().send_keys(keys)?)
+    }
+
+    /// The control that has the keyboard, which must be of this Leview.
+    pub fn focused(&self) -> anyhow::Result<UIElement> {
+        let focused = self.automation.get_focused_element()?;
+        if focused.get_process_id()? != self.process.id() {
+            bail!("another program has the keyboard");
+        }
+        Ok(focused)
+    }
+
+    /// Chooses a file in the Open dialog of Windows, which must be open or about to.
+    pub fn choose(&self, file: &Path) -> anyhow::Result<()> {
+        let class = self.automation.create_property_condition(
+            UIProperty::ClassName,
+            Variant::from("#32770"),
+            None,
+        )?;
+        let window = self.window()?;
+        let dialog = wait_for("the Open dialog", || {
+            window.find_first(TreeScope::Descendants, &class).ok()
+        })?;
+        // The identifiers that the dialog of Windows gives to its file name and its Open button.
+        let part = |id: &str, class: &str| {
+            let id = self.automation.create_property_condition(
+                UIProperty::AutomationId,
+                Variant::from(id),
+                None,
+            )?;
+            let class = self.automation.create_property_condition(
+                UIProperty::ClassName,
+                Variant::from(class),
+                None,
+            )?;
+            let both = self.automation.create_and_condition(id, class)?;
+            wait_for("a part of the Open dialog", || {
+                dialog.find_first(TreeScope::Descendants, &both).ok()
+            })
+        };
+        let name = file.to_str().context("the path is not Unicode")?;
+        part("1148", "Edit")?
+            .get_pattern::<UIValuePattern>()?
+            .set_value(name)?;
+        part("1", "Button")?
+            .get_pattern::<UIInvokePattern>()?
+            .invoke()?;
+        Ok(())
+    }
+
+    /// Drags files with the pointer from a small window that it opens inside the edges of this one, and
+    /// drops them on a control. `held` runs while they are over the window. The pointer never leaves this
+    /// Leview, so nothing can be dropped on a program of the user.
+    pub fn drop_files(
+        &self,
+        files: &[&Path],
+        on: &str,
+        held: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let target = self.uncovered_point(on)?;
+        let bounds = self.window()?.get_bounding_rectangle()?;
+        let (left, top) = (bounds.get_left() + 60, bounds.get_top() + 120);
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("drag-source.ps1");
+        let mut source = Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(script)
+            .args([left.to_string(), top.to_string()])
+            .args(files)
+            .spawn()?;
+        let result = self.drag_from(&Point::new(left + 30, top + 30), &target, source.id(), held);
+        // Both fail if it has already ended, which is the good case.
+        let _ = source.kill();
+        let _ = source.wait();
+        result
+    }
+
+    fn drag_from(
+        &self,
+        start: &Point,
+        end: &Point,
+        source: u32,
+        held: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        wait_for("the window to drag from", || {
+            let under = self.automation.element_from_point(*start).ok()?;
+            (under.get_process_id().ok()? == source).then_some(())
+        })?;
+        let (start, end) = (*start, *end);
+        let pointer = spawn(move || {
+            let mouse = Mouse::new().move_time(3_000);
+            Mouse::set_cursor_pos(&start)?;
+            mouse.drag_to(MouseButton::LEFT, &end)
+        });
+        let result = held();
+        // Wait for the button to be released, whatever happened meanwhile.
+        match pointer.join() {
+            Ok(moved) => moved?,
+            Err(_) => bail!("the pointer could not drag"),
+        }
+        result
+    }
+
+    /// Asks Windows for a window of this size, in real pixels. The window may not go below its minimum.
+    pub fn resize(&self, width: f64, height: f64) -> anyhow::Result<()> {
+        Ok(self
+            .window()?
+            .get_pattern::<UITransformPattern>()?
+            .resize(width, height)?)
+    }
+
+    /// An empty file of this test, removed at its end.
+    pub fn new_file(&self, name: &str) -> anyhow::Result<PathBuf> {
+        let path = self.folder.join(name);
+        fs::write(&path, "")?;
+        Ok(path)
+    }
+
+    /// How many windows this Leview has.
+    pub fn window_count(&self) -> anyhow::Result<usize> {
+        let desktop = self.automation.get_root_element()?;
+        Ok(desktop
+            .find_all(TreeScope::Children, &self.windows()?)?
+            .len())
+    }
+
+    /// Everything inside a control.
+    pub fn parts_of(&self, id: &str) -> anyhow::Result<Vec<UIElement>> {
+        let all = self.automation.create_true_condition()?;
+        Ok(self.find(id)?.find_all(TreeScope::Descendants, &all)?)
+    }
+
+    /// How many pixels in and just around a control have this colour, given as `0xRRGGBB`.
+    pub fn count_around(&self, id: &str, colour: u32) -> anyhow::Result<usize> {
+        const MARGIN: i32 = 6;
+        let window = self.window()?.get_bounding_rectangle()?;
+        let bounds = self.find(id)?.get_bounding_rectangle()?;
+        let columns = bounds.get_left() - window.get_left() - MARGIN
+            ..bounds.get_right() - window.get_left() + MARGIN;
+        let rows = bounds.get_top() - window.get_top() - MARGIN
+            ..bounds.get_bottom() - window.get_top() + MARGIN;
+        let picture = self.screenshot()?;
+        let [_, r, g, b] = colour.to_be_bytes();
+        let width = usize::try_from(window.get_right() - window.get_left())?;
+        Ok(picture
+            .pixels
+            .chunks(width)
+            .zip(0..)
+            .filter(|(_, y)| rows.contains(y))
+            .flat_map(|(row, _)| row.iter().zip(0..))
+            .filter(|(pixel, x)| columns.contains(x) && pixel[..3] == [r, g, b])
+            .count())
+    }
+
+    pub fn is_maximised(&self) -> anyhow::Result<bool> {
+        let window = self.window()?.get_pattern::<UIWindowPattern>()?;
+        Ok(window.get_window_visual_state()? == WindowVisualState::Maximized)
+    }
+
+    /// A picture of the window as it is on screen, with the invisible border that Windows leaves
+    /// around it to resize it.
+    pub fn screenshot(&self) -> anyhow::Result<Picture> {
+        let source = self.window()?.screenshot()?;
+        let pixels = source.to_rgba().pixels().as_chunks::<4>().0.to_vec();
+        Ok(Picture { source, pixels })
+    }
+
+    /// Asks the window to close, as Alt+F4 does.
+    pub fn close(&self) -> anyhow::Result<()> {
+        Ok(self.window()?.get_pattern::<UIWindowPattern>()?.close()?)
+    }
+
+    /// Waits until the process ends by itself.
+    pub fn wait_for_exit(&mut self) -> anyhow::Result<ExitStatus> {
+        wait_for("the end of leview.exe", || {
+            self.process.try_wait().ok().flatten()
+        })
+    }
+
+    /// The names of the events recorded until now, in order.
+    pub fn events(&self) -> anyhow::Result<Vec<String>> {
+        let text = fs::read_to_string(self.folder.join("trace.jsonl"))?;
+        text.lines()
+            .map(|line| {
+                let event: Value = serde_json::from_str(line)?;
+                Ok(event["event"]
+                    .as_str()
+                    .context("an event without a name")?
+                    .to_owned())
+            })
+            .collect()
+    }
+}
+
+impl Drop for Leview {
+    fn drop(&mut self) {
+        // Both fail if the process has already ended, which is the good case.
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// The pixels of a window.
+pub struct Picture {
+    source: Screenshot,
+    /// Red, green, blue and alpha, by rows from the top.
+    pixels: Vec<[u8; 4]>,
+}
+
+impl Picture {
+    /// How many pixels have this colour, given as `0xRRGGBB`.
+    pub fn count(&self, colour: u32) -> usize {
+        let [_, r, g, b] = colour.to_be_bytes();
+        self.pixels
+            .iter()
+            .filter(|pixel| pixel[..3] == [r, g, b])
+            .count()
+    }
+
+    /// Writes a PNG, to look at it.
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        Ok(self.source.save_png(path)?)
+    }
+}
+
+/// Repeats `attempt` until it gives something.
+pub fn wait_for<T>(what: &str, mut attempt: impl FnMut() -> Option<T>) -> anyhow::Result<T> {
+    let start = Instant::now();
+    loop {
+        if let Some(found) = attempt() {
+            return Ok(found);
+        }
+        if start.elapsed() > TIMEOUT {
+            bail!("{what} did not appear in {} s", TIMEOUT.as_secs());
+        }
+        sleep(INTERVAL);
+    }
+}
+
+/// The program to test: `LEVIEW_E2E_EXE` if it is set, otherwise a debug build of this source.
+fn executable() -> anyhow::Result<PathBuf> {
+    static EXECUTABLE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    EXECUTABLE
+        .get_or_init(|| {
+            env::var_os("LEVIEW_E2E_EXE")
+                .map_or_else(build, |path| Ok(PathBuf::from(path)))
+                .map_err(|error| format!("{error:#}"))
+        })
+        .clone()
+        .map_err(anyhow::Error::msg)
+}
+
+fn build() -> anyhow::Result<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = Command::new(env!("CARGO"))
+        .args([
+            "build",
+            "--package",
+            "leview",
+            "--message-format",
+            "json-render-diagnostics",
+        ])
+        .current_dir(root)
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    if !output.status.success() {
+        bail!("leview does not build");
+    }
+    String::from_utf8(output.stdout)?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .next_back()
+        .context("cargo did not say where leview.exe is")
+}
+
+fn new_folder() -> anyhow::Result<PathBuf> {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let folder = env::temp_dir().join(format!("leview-e2e-{}-{count}", std::process::id()));
+    fs::create_dir_all(&folder)?;
+    Ok(folder)
+}

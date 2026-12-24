@@ -1,0 +1,55 @@
+//! Keyboard focus: a stable handle for each control and the ring that shows it.
+
+use gpui::{App, Div, ElementId, FocusHandle, InteractiveElement, Styled, Window, div, px};
+
+use super::tokens::{Theme, space};
+
+/// Thickness of the ring, in design pixels.
+const WIDTH: f32 = space::S2;
+
+/// Order of the controls when Tab moves between them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabOrder {
+    #[default]
+    Content,
+    /// Minimise, maximise and close come after everything else.
+    WindowControls,
+}
+
+/// The focus handle of the control `id`, the same one while the control stays on screen.
+pub fn focus_handle(
+    id: impl Into<ElementId>,
+    order: TabOrder,
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusHandle {
+    let state = window.use_keyed_state(id, cx, |_, cx| cx.focus_handle());
+    state
+        .read(cx)
+        .clone()
+        .tab_stop(true)
+        .tab_index(order as isize)
+}
+
+/// The ring around a control, or nothing if the keyboard did not focus it.
+///
+/// It is a child of the control, which must be positioned `relative`. `outset` is the distance from the
+/// inner edge of the control's border to the outer edge of the ring, and `radius` is the radius of the
+/// ring. A negative `outset` draws it inside.
+pub fn focus_ring(
+    focus: &FocusHandle,
+    outset: f32,
+    radius: f32,
+    window: &Window,
+    cx: &App,
+) -> Option<Div> {
+    (focus.is_focused(window) && window.last_input_was_keyboard()).then(|| {
+        div()
+            .debug_selector(|| "focus-ring".to_owned())
+            .absolute()
+            .inset(px(-outset))
+            .rounded(px(radius))
+            .border(px(WIDTH))
+            .border_color(Theme::of(cx).colours.text)
+    })
+}
