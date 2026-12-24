@@ -1,9 +1,28 @@
-//! Changes to a window that GPUI does not offer.
+//! Changes to a window that GPUI does not offer, and the screen where windows open.
 
+use std::ffi::OsString;
 use std::num::NonZeroIsize;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::path::PathBuf;
 
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync};
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE, SetForegroundWindow,
+    ShowWindowAsync, USER_DEFAULT_SCREEN_DPI,
+};
+use windows::core::PWSTR;
+
+fn native(window: NonZeroIsize) -> HWND {
+    HWND(window.get() as *mut _)
+}
 
 /// Returns a maximised or minimised window to its previous size and place.
 ///
@@ -11,5 +30,83 @@ use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync};
 /// window has no effect.
 pub fn restore(window: NonZeroIsize) {
     // SAFETY: Windows checks the handle, and no memory of ours is involved.
-    let _ = unsafe { ShowWindowAsync(HWND(window.get() as *mut _), SW_RESTORE) };
+    let _ = unsafe { ShowWindowAsync(native(window), SW_RESTORE) };
+}
+
+/// Puts a window in front of those of other programs, if the user has just asked for it. Otherwise
+/// Windows only marks it in the taskbar.
+///
+/// The `activate_window` of GPUI is not used because it presses the Alt key, which could reach the
+/// program that the user has in front.
+pub fn bring_to_front(window: NonZeroIsize) {
+    // SAFETY: Windows checks the handle, and no memory of ours is involved.
+    unsafe {
+        if IsIconic(native(window)).as_bool() {
+            let _ = ShowWindowAsync(native(window), SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(native(window));
+    }
+}
+
+/// The program that the user has in front, with its process, for the messages of the tests.
+pub fn front_program() -> Option<(PathBuf, u32)> {
+    let mut id = 0;
+    let mut path = [0; 1024];
+    let mut length = path.len() as u32;
+    // SAFETY: Windows only writes in `id`, and in `path` up to its length. The process is a new handle that
+    // nobody else owns.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut id));
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+        let _process = OwnedHandle::from_raw_handle(process.0);
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut length,
+        )
+        .ok()?;
+    }
+    Some((OsString::from_wide(&path[..length as usize]).into(), id))
+}
+
+/// The main screen without the taskbar.
+#[derive(Clone, Copy, Debug)]
+pub struct Screen {
+    /// Real pixels.
+    pub width: i32,
+    pub height: i32,
+    /// Real pixels of each design pixel.
+    pub scale: f32,
+}
+
+pub fn main_screen() -> Option<Screen> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let (mut dpi, mut same) = (0, 0);
+    // SAFETY: Windows only writes in `info`, which has its size, and in the two numbers.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        GetMonitorInfoW(monitor, &mut info).ok().ok()?;
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same).ok()?;
+    }
+    Some(Screen {
+        width: info.rcWork.right - info.rcWork.left,
+        height: info.rcWork.bottom - info.rcWork.top,
+        scale: dpi as f32 / USER_DEFAULT_SCREEN_DPI as f32,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::main_screen;
+
+    #[test]
+    fn the_main_screen_has_a_size_and_a_scale() {
+        let screen = main_screen().unwrap();
+        assert!(screen.width > 0 && screen.height > 0);
+        assert!((1.0..=5.0).contains(&screen.scale));
+    }
 }

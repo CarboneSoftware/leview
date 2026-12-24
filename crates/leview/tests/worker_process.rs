@@ -1,0 +1,69 @@
+//! What happens to the process of a worker. It is a single test, because it looks for the processes that it
+//! started itself.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a test stops at what it does not expect"
+)]
+
+mod common;
+
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::{STAGE, fixture, open, wait, worker};
+use leview_core::ErrorKind;
+use leview_win::process;
+
+/// Waits until this many workers are running, and returns them.
+fn workers(count: usize) -> Vec<u32> {
+    let start = Instant::now();
+    loop {
+        let workers = process::children(std::process::id()).unwrap();
+        if workers.len() == count {
+            return workers;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{} workers and not {count}",
+            workers.len()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn end(process: u32) {
+    let ended = Command::new("taskkill")
+        .args(["/F", "/PID", &process.to_string()])
+        .output()
+        .unwrap();
+    assert!(ended.status.success());
+}
+
+#[test]
+fn a_worker_reserves_little_is_replaced_and_ends_with_its_window() {
+    let worker = worker();
+    let first = workers(1)[0];
+
+    // The header says 17 GB of pixels, which are never reserved (P02/AC-4).
+    let error = open(&worker, "too-large.png").err().unwrap();
+    assert_eq!(error.kind, ErrorKind::TooLarge);
+    let peak = process::memory(first).unwrap().peak;
+    assert!(peak < 64 << 20, "it reserved {} MB", peak >> 20);
+
+    // Another program ends it while its image is on screen (P02/AC-3).
+    open(&worker, "sample.png").unwrap();
+    end(first);
+    workers(0);
+    let drawn = wait(worker.render([0, 0, 640, 400], [320, 200])).unwrap();
+    assert_eq!(drawn.size, [320, 200]);
+    let second = workers(1)[0];
+    assert_ne!(first, second);
+
+    // The window closes in the middle of a request (P02/AC-5).
+    let pending = worker.open(fixture("photo-12mp.jpg"), STAGE);
+    drop(worker);
+    workers(0);
+    drop(pending);
+}

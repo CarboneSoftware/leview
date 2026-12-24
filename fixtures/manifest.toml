@@ -1,0 +1,138 @@
+# Sample files that `cargo xtask fixtures` downloads into target/fixtures, because Leview has no tool to
+# make them. The rest are made by the command itself. They are used only by the tests and are neither in
+# the repository nor in the installer.
+#
+# Every address points to a fixed commit, and a file with another SHA-256 is refused.
+# "libtiff" is the licence of the same name: free use with its notice.
+
+[[file]]
+name = "image/lossy.webp"
+url = "https://raw.githubusercontent.com/image-rs/image/e70e9fe5073f4b298a33b72993847241a8eaaca6/tests/images/webp/lossy_images/simple-rgb.webp"
+sha256 = "76ef749015935542838ffda9df014b823d4153a7ffeab09fd5670ef4e7fa0386"
+licence = "MIT OR Apache-2.0"
+
+[[file]]
+name = "reference/lossy.webp.png"
+url = "https://raw.githubusercontent.com/image-rs/image/e70e9fe5073f4b298a33b72993847241a8eaaca6/tests/reference/webp/lossy_images/simple-rgb.webp.png"
+sha256 = "fb38de274f77eb0c74e923d8000a75adb9f545ada2dec1ae4a72027ecac7bd2e"
+licence = "MIT OR Apache-2.0"
+
+[[file]]
+name = "image/lossy-transparent.webp"
+url = "https://raw.githubusercontent.com/image-rs/image/e70e9fe5073f4b298a33b72993847241a8eaaca6/tests/images/webp/extended_images/lossy_alpha.webp"
+sha256 = "8d5b0f27f821d87106ed178831a9e62c95c09063e515b5d2ca89ad215547879f"
+licence = "MIT OR Apache-2.0"
+
+[[file]]
+name = "reference/lossy-transparent.webp.png"
+url = "https://raw.githubusercontent.com/image-rs/image/e70e9fe5073f4b298a33b72993847241a8eaaca6/tests/reference/webp/extended_images/lossy_alpha.webp.png"
+sha256 = "747c5be6914572690d27db39435c5f96ebfc17226c33a12700c2c8961be2052d"
+licence = "MIT OR Apache-2.0"
+
+[[file]]
+name = "image/animated.webp"
+url = "https://raw.githubusercontent.com/image-rs/image/e70e9fe5073f4b298a33b72993847241a8eaaca6/tests/images/webp/extended_images/anim.webp"
+sha256 = "459d0f8601844487cebd09dd11d0f50346fa45820bb7a7d817140dcc811496b4"
+licence = "MIT OR Apache-2.0"
+
+[[file]]
+name = "reference/animated.webp.png"
+url = "https://raw.githubusercontent.com/image-rs/image/e70e9fe5073f4b298a33b72993847241a8eaaca6/tests/reference/webp/extended_images/anim.webp.png"
+sha256 = "7f691e926aac3b425cb1595edaf396a50a3e75dfce50e55ece3b6d7e3c5d42d7"
+licence = "MIT OR Apache-2.0"
+
+[[file]]
+name = "image/progressive.jpg"
+url = "https://raw.githubusercontent.com/image-rs/image/e70e9fe5073f4b298a33b72993847241a8eaaca6/tests/images/jpg/progressive/cat.jpg"
+sha256 = "f8dcbaf051bfb52ea7a9481cbe3b125210c236518762b0be65444bfc073792db"
+licence = "MIT OR Apache-2.0"
+
+[[file]]
+name = "reference/progressive.jpg.png"
+url = "https://raw.githubusercontent.com/image-rs/image/e70e9fe5073f4b298a33b72993847241a8eaaca6/tests/reference/jpg/progressive/cat.jpg.png"
+sha256 = "9180e504f23cfaea9553ef4a692b46a374233706d4fb1b1bd76064057888ed85"
+licence = "MIT OR Apache-2.0"
+
+[[file]]
+name = "image/cmyk.jpg"
+url = "https://raw.githubusercontent.com/image-rs/jpeg-decoder/eb2d7c0f6a2d0298aba7a7f8b9ca1440353e8f8c/tests/reftest/images/mozilla/jpg-cmyk-2.jpg"
+sha256 = "8943fd93e43a55fe2e9ffec039662e1e2402f9fb9641fafa249871b6eb3e13df"
+licence = "MIT OR Apache-2.0"
+
+[[file]]
+name = "reference/cmyk.jpg.png"
+url = "https://raw.githubusercontent.com/image-rs/jpeg-decoder/eb2d7c0f6a2d0298aba7a7f8b9ca1440353e8f8c/tests/reftest/images/mozilla/jpg-cmyk-2.png"
+sha256 = "26b49722bfcd7f5b22cf65d29b8403e07108be2763ecbf9a4d823009f5ce338b"
+licence = "MIT OR Apache-2.0"
+
+[[file]]
+name = "image/several-sizes.ico"
+url = "https://raw.githubusercontent.com/image-rs/image/e70e9fe5073f4b298a33b72993847241a8eaaca6/tests/images/ico/images/multiple_entries_with_different_bit_depth.ico"
+sha256 = "0a19db634ae3d903ae7a2c213929588307d39c01f60e5bfa12ed1ebbd0aef81d"
+licence = "MIT OR Apache-2.0"
+
+[[file]]
+name = "image/run-length.bmp"
+url = "https://raw.githubusercontent.com/image-rs/image/e70e9fe5073f4b298a33b72993847241a8eaaca6/tests/images/bmp/images/pal8rle.bmp"
+sha256 = "809938ab0e821710b5f566d85ba735870e5b8ef690eaca7f54a81cf1729fe10a"
+licence = "MIT OR Apache-2.0"
+
+[[file]]
+name = "image/colour-8.tif"
+url = "https://raw.githubusercontent.com/image-rs/image-tiff/3302936b08e2260d4c66f40f51170efbb1fded4c/tests/images/rgb-3c-8b.tiff"
+sha256 = "21a751d4d6cad3903e4833db726c1b645fc88a1161efffcabaf9ce9c8c8f7084"
+licence = "libtiff"
+
+[[file]]
+name = "image/colour-16.tif"
+url = "https://raw.githubusercontent.com/image-rs/image-tiff/3302936b08e2260d4c66f40f51170efbb1fded4c/tests/images/rgb-3c-16b.tiff"
+sha256 = "31ff3a1f416cb7281acfbcbb4b56ee8bb94e9f91489602ff2806e5a49abc03c0"
+licence = "libtiff"
+
+[[file]]
+name = "image/table-8.tif"
+url = "https://raw.githubusercontent.com/image-rs/image-tiff/3302936b08e2260d4c66f40f51170efbb1fded4c/tests/images/palette-1c-8b.tiff"
+sha256 = "9ef8051e9aa19f7439fdec77c7e5bdffef442572937287a83b5938bd02464286"
+licence = "libtiff"
+
+[[file]]
+name = "image/table-4.tif"
+url = "https://raw.githubusercontent.com/image-rs/image-tiff/3302936b08e2260d4c66f40f51170efbb1fded4c/tests/images/palette-1c-4b.tiff"
+sha256 = "148fc93d0effb9287aa93552efabe913a6c60093940a129d9c96b48ebe6a933f"
+licence = "libtiff"
+
+[[file]]
+name = "image/ink.tif"
+url = "https://raw.githubusercontent.com/image-rs/image-tiff/3302936b08e2260d4c66f40f51170efbb1fded4c/tests/images/cmyk-4c-8b.tiff"
+sha256 = "e43117f88d97b0919c6537cf1680c3432f1c99d2396eaecb9435f677ebde2f87"
+licence = "libtiff"
+
+[[file]]
+name = "image/gray.tif"
+url = "https://raw.githubusercontent.com/image-rs/image-tiff/3302936b08e2260d4c66f40f51170efbb1fded4c/tests/images/minisblack-1c-8b.tiff"
+sha256 = "7993664077ea8898704d15128e563d9ddd9c85376b3e8b42b0865a2ba71ee175"
+licence = "libtiff"
+
+[[file]]
+name = "image/white-is-zero.tif"
+url = "https://raw.githubusercontent.com/image-rs/image-tiff/3302936b08e2260d4c66f40f51170efbb1fded4c/tests/images/miniswhite-1c-1b.tiff"
+sha256 = "9b303ec8e0dc83e9099af6a8c0d837772caad953d72995ad34e2f842fb66e83f"
+licence = "libtiff"
+
+[[file]]
+name = "image/gray-transparent.tif"
+url = "https://raw.githubusercontent.com/image-rs/image-tiff/3302936b08e2260d4c66f40f51170efbb1fded4c/tests/images/minisblack-2c-8b-alpha.tiff"
+sha256 = "6fcb5238fb9bd583cd78b27c51b16492d17d4768032f9ee1ed10f2d2f45730c9"
+licence = "libtiff"
+
+[[file]]
+name = "image/jpeg-tiles.tif"
+url = "https://raw.githubusercontent.com/image-rs/image-tiff/3302936b08e2260d4c66f40f51170efbb1fded4c/tests/images/quad-tile.jpg.tiff"
+sha256 = "657062ada721390508c93606e2d7a33295722a171be65f55aa578f4aeeb96db4"
+licence = "libtiff"
+
+[[file]]
+name = "image/planes.tif"
+url = "https://raw.githubusercontent.com/image-rs/image-tiff/3302936b08e2260d4c66f40f51170efbb1fded4c/tests/images/planar-rgb-u8.tif"
+sha256 = "9dbb14b36318177a412d118dc5b25c96da2eef3eef09749e3eabf734479f6642"
+licence = "libtiff"

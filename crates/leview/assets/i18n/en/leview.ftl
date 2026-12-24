@@ -18,3 +18,16 @@ start-drop-count = { $count ->
 
 error-unsupported-title = Leview can’t open this format
 error-unsupported-text = It isn’t an image, a video or a song that Leview supports.
+error-damaged-title = This file is damaged
+error-damaged-text = Its content is incomplete or has been altered, so it can’t be shown.
+error-not-found-title = This file is no longer here
+error-not-found-text = It was moved, renamed or deleted, or its drive was disconnected.
+error-no-permission-title = You don’t have permission to open this file
+error-no-permission-text = Ask its owner, or the administrator of this computer, for access.
+error-too-large-title = This file is too large for Leview
+error-too-large-text = Leview opens images of up to 1 GB, 268 megapixels and 65,535 pixels on each side.
+# For what is not the fault of the file. It is not in the design.
+error-failed-title = Leview couldn’t open this file
+error-failed-text = Another program may be using it, or the computer is short of memory. Try again in a moment.
+
+image-loading = Opening…

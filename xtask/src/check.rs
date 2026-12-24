@@ -38,6 +38,8 @@ const END_TO_END: Step = Step {
 };
 
 pub fn run(end_to_end: bool) -> anyhow::Result<()> {
+    // The tests use them.
+    crate::fixtures::run()?;
     for step in STEPS {
         step.run()?;
     }

@@ -171,6 +171,13 @@ impl WindowControl {
     }
 }
 
+/// Puts a window in front of those of other programs, if Windows lets it.
+pub fn bring_to_front(window: &Window) {
+    if let Some(handle) = native_handle(window) {
+        leview_win::window::bring_to_front(handle);
+    }
+}
+
 fn native_handle(window: &Window) -> Option<NonZeroIsize> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd),

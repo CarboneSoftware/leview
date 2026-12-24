@@ -1,7 +1,9 @@
 //! Developer commands of Leview. Run them with `cargo xtask <command>`.
 
+mod bench;
 mod check;
 mod doctor;
+mod fixtures;
 mod icon;
 
 use std::path::PathBuf;
@@ -11,6 +13,8 @@ const HELP: &str = "\
 Commands:
   cargo xtask doctor            Check that the tools are installed. Installs nothing
   cargo xtask check [--no-e2e]  Format, clippy, tests and end-to-end tests
+  cargo xtask bench image       Time and memory of an image of 12 megapixels. Opens windows
+  cargo xtask fixtures          Make and download the sample files of the tests
   cargo xtask icon              Make the .ico of the application from its SVG";
 
 fn main() -> ExitCode {
@@ -20,6 +24,8 @@ fn main() -> ExitCode {
         ["doctor"] => doctor::run(),
         ["check"] => check::run(true),
         ["check", "--no-e2e"] => check::run(false),
+        ["bench", "image"] => bench::image(),
+        ["fixtures"] => fixtures::run(),
         ["icon"] => icon::run(),
         _ => {
             eprintln!("{HELP}");

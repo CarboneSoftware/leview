@@ -4,15 +4,17 @@
 //! `cargo test -p leview-e2e -- --test-threads=1`.
 
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
-use std::{env, fs};
+use std::{env, fs, io};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
+use leview_win::window::front_program;
 use serde_json::Value;
 use uiautomation::core::UICondition;
 use uiautomation::inputs::{Keyboard, Mouse, MouseButton};
@@ -61,9 +63,49 @@ impl Leview {
     pub fn window(&self) -> anyhow::Result<UIElement> {
         let windows = self.windows()?;
         let desktop = self.automation.get_root_element()?;
-        wait_for("the window of Leview", || {
+        self.wait_for("the window of Leview", || {
             desktop.find_first(TreeScope::Children, &windows).ok()
         })
+    }
+
+    /// The window with this title, when there are several.
+    pub fn titled(&self, title: &str) -> anyhow::Result<UIElement> {
+        let name = self.automation.create_property_condition(
+            UIProperty::Name,
+            Variant::from(title),
+            None,
+        )?;
+        let both = self
+            .automation
+            .create_and_condition(self.windows()?, name)?;
+        let desktop = self.automation.get_root_element()?;
+        self.wait_for(title, || {
+            desktop.find_first(TreeScope::Children, &both).ok()
+        })
+    }
+
+    /// Starts Leview once more with the same data folder, as a double click does while it is running, and
+    /// waits until that process has handed over its files.
+    pub fn start_later<A: AsRef<OsStr>>(&self, args: &[A]) -> anyhow::Result<()> {
+        let mut later = Command::new(executable()?)
+            .args(args)
+            .env("LEVIEW_DATA_DIR", self.folder.join("data"))
+            .env("LEVIEW_TRACE", self.folder.join("trace.jsonl"))
+            .spawn()?;
+        let ended = poll(|| later.try_wait().ok().flatten());
+        if ended.is_none() {
+            let _ = later.kill();
+            let _ = later.wait();
+        }
+        match ended {
+            Some(status) if status.success() => Ok(()),
+            _ => Err(self.missing("the end of the later process")),
+        }
+    }
+
+    /// The process that has the windows.
+    pub fn process(&self) -> u32 {
+        self.process.id()
     }
 
     /// What the windows of this Leview have in common. The small names that Windows shows over the buttons
@@ -90,7 +132,19 @@ impl Leview {
             None,
         )?;
         let window = self.window()?;
-        wait_for(id, || {
+        self.wait_for(id, || {
+            window.find_first(TreeScope::Descendants, &condition).ok()
+        })
+    }
+
+    /// The control of one window with this identifier, when there are several.
+    pub fn find_in(&self, window: &UIElement, id: &str) -> anyhow::Result<UIElement> {
+        let condition = self.automation.create_property_condition(
+            UIProperty::AutomationId,
+            Variant::from(id),
+            None,
+        )?;
+        self.wait_for(id, || {
             window.find_first(TreeScope::Descendants, &condition).ok()
         })
     }
@@ -103,7 +157,7 @@ impl Leview {
             None,
         )?;
         let window = self.window()?;
-        wait_for(name, || {
+        self.wait_for(name, || {
             window.find_first(TreeScope::Descendants, &condition).ok()
         })
     }
@@ -116,22 +170,42 @@ impl Leview {
     /// Clicks a control with the pointer. It refuses to if another program covers the control, so
     /// that a test never presses something of the user.
     pub fn click(&self, id: &str) -> anyhow::Result<()> {
-        Ok(Mouse::default().click(&self.uncovered_point(id)?)?)
+        self.move_over(id)?;
+        Ok(Mouse::default().click_button(MouseButton::LEFT)?)
     }
 
     /// Leaves the pointer over a control, without pressing.
     pub fn hover(&self, id: &str) -> anyhow::Result<()> {
-        Ok(Mouse::default().move_to(&self.uncovered_point(id)?)?)
+        self.move_over(id)
+    }
+
+    /// Takes the pointer to a control and looks again at what is under it, because another window may have
+    /// come in front meanwhile, or somebody may have moved the pointer.
+    fn move_over(&self, id: &str) -> anyhow::Result<()> {
+        Mouse::default().move_to(&self.uncovered_point(id)?)?;
+        let bounds = self.find(id)?.get_bounding_rectangle()?;
+        let pointer = Mouse::get_cursor_pos()?;
+        let over = (bounds.get_left()..bounds.get_right()).contains(&pointer.get_x())
+            && (bounds.get_top()..bounds.get_bottom()).contains(&pointer.get_y());
+        if !over {
+            bail!("the pointer is not over {id}");
+        }
+        self.require_ours(pointer, id)
     }
 
     /// The middle of a control, if this Leview is what the pointer would find there.
     fn uncovered_point(&self, id: &str) -> anyhow::Result<Point> {
         let point = self.find(id)?.get_click_point()?;
+        self.require_ours(point, id)?;
+        Ok(point)
+    }
+
+    fn require_ours(&self, point: Point, id: &str) -> anyhow::Result<()> {
         let under = self.automation.element_from_point(point)?;
         if under.get_process_id()? != self.process.id() {
             bail!("another program covers {id}");
         }
-        Ok(point)
+        Ok(())
     }
 
     /// Types keys, written as `uiautomation` does: `{Tab}`, `{Ctrl}o`. It refuses to if another
@@ -158,7 +232,7 @@ impl Leview {
             None,
         )?;
         let window = self.window()?;
-        let dialog = wait_for("the Open dialog", || {
+        let dialog = self.wait_for("the Open dialog", || {
             window.find_first(TreeScope::Descendants, &class).ok()
         })?;
         // The identifiers that the dialog of Windows gives to its file name and its Open button.
@@ -174,7 +248,7 @@ impl Leview {
                 None,
             )?;
             let both = self.automation.create_and_condition(id, class)?;
-            wait_for("a part of the Open dialog", || {
+            self.wait_for("a part of the Open dialog", || {
                 dialog.find_first(TreeScope::Descendants, &both).ok()
             })
         };
@@ -206,12 +280,32 @@ impl Leview {
             .arg(script)
             .args([left.to_string(), top.to_string()])
             .args(files)
+            .stdout(Stdio::piped())
             .spawn()?;
         let result = self.drag_from(&Point::new(left + 30, top + 30), &target, source.id(), held);
+        let under = self.program_at(target);
+        // It ends by itself after the drop.
+        sleep(Duration::from_millis(500));
         // Both fail if it has already ended, which is the good case.
         let _ = source.kill();
         let _ = source.wait();
-        result
+        let mut said = String::new();
+        if let Some(mut output) = source.stdout.take() {
+            output.read_to_string(&mut said)?;
+        }
+        result?;
+        if !said.contains("ended with Copy") {
+            bail!("the files were not dropped\nUnder the pointer: {under}\nThe drag:\n{said}");
+        }
+        Ok(())
+    }
+
+    /// The process of what is at a point of the screen.
+    fn program_at(&self, point: Point) -> String {
+        self.automation
+            .element_from_point(point)
+            .and_then(|element| element.get_process_id())
+            .map_or_else(|error| error.to_string(), |id| format!("process {id}"))
     }
 
     fn drag_from(
@@ -221,7 +315,7 @@ impl Leview {
         source: u32,
         held: impl FnOnce() -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
-        wait_for("the window to drag from", || {
+        self.wait_for("the window to drag from", || {
             let under = self.automation.element_from_point(*start).ok()?;
             (under.get_process_id().ok()? == source).then_some(())
         })?;
@@ -299,9 +393,7 @@ impl Leview {
     /// A picture of the window as it is on screen, with the invisible border that Windows leaves
     /// around it to resize it.
     pub fn screenshot(&self) -> anyhow::Result<Picture> {
-        let source = self.window()?.screenshot()?;
-        let pixels = source.to_rgba().pixels().as_chunks::<4>().0.to_vec();
-        Ok(Picture { source, pixels })
+        Picture::of(&self.window()?)
     }
 
     /// Asks the window to close, as Alt+F4 does.
@@ -311,15 +403,45 @@ impl Leview {
 
     /// Waits until the process ends by itself.
     pub fn wait_for_exit(&mut self) -> anyhow::Result<ExitStatus> {
-        wait_for("the end of leview.exe", || {
-            self.process.try_wait().ok().flatten()
-        })
+        let ended = poll(|| self.process.try_wait().ok().flatten());
+        ended.ok_or_else(|| self.missing("the end of leview.exe"))
+    }
+
+    /// Repeats `attempt` until it gives something.
+    pub fn wait_for<T>(&self, what: &str, attempt: impl FnMut() -> Option<T>) -> anyhow::Result<T> {
+        poll(attempt).ok_or_else(|| self.missing(what))
+    }
+
+    /// The error of something that did not happen, with what may explain it.
+    fn missing(&self, what: &str) -> anyhow::Error {
+        let pointer = Mouse::get_cursor_pos().map_or_else(
+            |_| "in an unknown place".to_owned(),
+            |point| format!("at {}, {}", point.get_x(), point.get_y()),
+        );
+        // Not its title, which may say something of the user.
+        let front = front_program().map_or_else(
+            || "nobody knows".to_owned(),
+            |(path, process)| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                format!("{name}, process {process}")
+            },
+        );
+        anyhow!(
+            "{what} did not appear in {} s\nPointer: {pointer}\nIn front: {front}\nThis Leview: process {}\nEvents:\n{}",
+            TIMEOUT.as_secs(),
+            self.process.id(),
+            self.trace().unwrap_or_else(|error| error.to_string())
+        )
+    }
+
+    fn trace(&self) -> io::Result<String> {
+        fs::read_to_string(self.folder.join("trace.jsonl"))
     }
 
     /// The names of the events recorded until now, in order.
     pub fn events(&self) -> anyhow::Result<Vec<String>> {
-        let text = fs::read_to_string(self.folder.join("trace.jsonl"))?;
-        text.lines()
+        self.trace()?
+            .lines()
             .map(|line| {
                 let event: Value = serde_json::from_str(line)?;
                 Ok(event["event"]
@@ -348,6 +470,27 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// What is on screen where this window or control is. Another window in front would be in it.
+    pub fn of(element: &UIElement) -> anyhow::Result<Self> {
+        let source = element.screenshot()?;
+        let pixels = source.to_rgba().pixels().as_chunks::<4>().0.to_vec();
+        Ok(Self { source, pixels })
+    }
+
+    pub fn size(&self) -> [u32; 2] {
+        [self.source.width(), self.source.height()]
+    }
+
+    /// Red, green and blue of a pixel, counted from the top left one.
+    pub fn at(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        if x >= self.source.width() {
+            return None;
+        }
+        let index = y as usize * self.source.width() as usize + x as usize;
+        let [r, g, b, _] = *self.pixels.get(index)?;
+        Some([r, g, b])
+    }
+
     /// How many pixels have this colour, given as `0xRRGGBB`.
     pub fn count(&self, colour: u32) -> usize {
         let [_, r, g, b] = colour.to_be_bytes();
@@ -363,15 +506,15 @@ impl Picture {
     }
 }
 
-/// Repeats `attempt` until it gives something.
-pub fn wait_for<T>(what: &str, mut attempt: impl FnMut() -> Option<T>) -> anyhow::Result<T> {
+/// Repeats `attempt` until it gives something or the time is over.
+fn poll<T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
     let start = Instant::now();
     loop {
         if let Some(found) = attempt() {
-            return Ok(found);
+            return Some(found);
         }
         if start.elapsed() > TIMEOUT {
-            bail!("{what} did not appear in {} s", TIMEOUT.as_secs());
+            return None;
         }
         sleep(INTERVAL);
     }

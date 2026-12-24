@@ -1,0 +1,400 @@
+//! Worker processes: this same program, started to do one kind of work (decision 0002).
+
+use std::fs::File;
+use std::io::{self, PipeReader, PipeWriter};
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
+use std::time::Duration;
+use std::{ffi::c_void, mem, ptr};
+
+use leview_core::ipc::HandleValue;
+use windows::Win32::Foundation::{
+    DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, FILETIME, GetHandleInformation, HANDLE,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+};
+use windows::Win32::Storage::FileSystem::FILE_GENERIC_READ;
+use windows::Win32::System::Diagnostics::Debug::{
+    SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
+use windows::Win32::System::ProcessStatus::{
+    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
+use windows::Win32::System::Threading::{
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    GetProcessTimes, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
+};
+use windows::core::{PCWSTR, PWSTR};
+
+use crate::job::Job;
+use crate::shm::Section;
+use crate::{raw, wide};
+
+/// The argument that makes the program a worker. The next one is the kind.
+pub const WORKER_ARGUMENT: &str = "--worker";
+
+/// A running worker. Windows ends the process when this value, or all of Leview, goes away.
+pub struct Worker {
+    process: OwnedHandle,
+    id: u32,
+    _job: Job,
+}
+
+/// The two ends that Leview keeps to talk to a worker.
+pub struct Pipes {
+    pub requests: PipeWriter,
+    pub replies: PipeReader,
+}
+
+impl Worker {
+    /// Starts `program` as a worker. It gets its two pipes and no other handle, no more than `memory`
+    /// bytes, and cannot start processes.
+    pub fn start(program: &Path, kind: &str, memory: usize) -> io::Result<(Self, Pipes)> {
+        let (worker_input, requests) = io::pipe()?;
+        let (replies, worker_output) = io::pipe()?;
+        let job = Job::new(memory)?;
+        let inherited = [
+            raw(worker_input.as_handle()),
+            raw(worker_output.as_handle()),
+        ];
+        for handle in inherited {
+            // SAFETY: both pipes are open until the end of this function.
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)? };
+        }
+
+        // A list of handles, because without it a process inherits every one that is marked, also
+        // those that another thread has just marked for its own worker.
+        let jobs = [raw(job.as_handle())];
+        let mut attributes = Attributes::new(2)?;
+        attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
+        attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+
+        let startup = STARTUPINFOEXW {
+            StartupInfo: STARTUPINFOW {
+                cb: mem::size_of::<STARTUPINFOEXW>() as u32,
+                // The pointer does not turn into the one of a program that is starting.
+                dwFlags: STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK,
+                hStdInput: inherited[0],
+                hStdOutput: inherited[1],
+                hStdError: INVALID_HANDLE_VALUE,
+                ..Default::default()
+            },
+            lpAttributeList: attributes.list(),
+        };
+        // A path cannot have quotes, and the other two are words of ours.
+        let mut command = wide(format!(
+            "\"{}\" {WORKER_ARGUMENT} {kind}",
+            program.display()
+        ));
+        let application = wide(program);
+        // Not the folder of the user's files, which a worker would keep from being deleted.
+        let folder = program.parent().map(wide);
+        let mut started = PROCESS_INFORMATION::default();
+        // SAFETY: every pointer is to a value that lives until the end of this function.
+        unsafe {
+            CreateProcessW(
+                PCWSTR(application.as_ptr()),
+                Some(PWSTR(command.as_mut_ptr())),
+                None,
+                None,
+                true,
+                EXTENDED_STARTUPINFO_PRESENT,
+                None,
+                PCWSTR(
+                    folder
+                        .as_ref()
+                        .map_or(ptr::null(), |folder| folder.as_ptr()),
+                ),
+                (&raw const startup).cast(),
+                &mut started,
+            )?;
+        }
+        // SAFETY: both are new handles that nobody else owns.
+        let (process, _thread) = unsafe {
+            (
+                OwnedHandle::from_raw_handle(started.hProcess.0),
+                OwnedHandle::from_raw_handle(started.hThread.0),
+            )
+        };
+        let worker = Self {
+            process,
+            id: started.dwProcessId,
+            _job: job,
+        };
+        Ok((worker, Pipes { requests, replies }))
+    }
+
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Lets the worker read a file, by the number returned. It learns nothing else about it.
+    pub fn give_file(&self, file: &File) -> io::Result<HandleValue> {
+        self.give(file.as_handle(), FILE_GENERIC_READ.0)
+    }
+
+    /// Lets the worker write in shared memory, by the number returned.
+    pub fn give_section(&self, section: &Section) -> io::Result<HandleValue> {
+        self.give(section.as_handle(), Section::WRITE_ACCESS)
+    }
+
+    fn give(&self, handle: BorrowedHandle, access: u32) -> io::Result<HandleValue> {
+        let mut given = HANDLE::default();
+        // SAFETY: both processes and the handle are open. The copy belongs to the worker.
+        unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                raw(handle),
+                raw(self.process.as_handle()),
+                &mut given,
+                access,
+                false,
+                DUPLICATE_HANDLE_OPTIONS(0),
+            )?;
+        }
+        Ok(given.0 as HandleValue)
+    }
+
+    /// Processor time used until now. One that waits for a slow disk uses none.
+    pub fn processor_time(&self) -> io::Result<Duration> {
+        let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+        // SAFETY: the process handle is open and the four structures are ours.
+        unsafe {
+            GetProcessTimes(
+                raw(self.process.as_handle()),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )?;
+        }
+        let ticks =
+            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        Ok(Duration::from_nanos((ticks(kernel) + ticks(user)) * 100))
+    }
+}
+
+/// The attributes of a new process that `STARTUPINFOW` has no room for.
+struct Attributes {
+    // Of a type with the alignment of a pointer. Windows keeps pointers in it.
+    memory: Vec<usize>,
+}
+
+impl Attributes {
+    fn new(count: u32) -> io::Result<Self> {
+        let mut bytes = 0;
+        // SAFETY: without a list, Windows only writes the size it needs, and says it as an error.
+        let _ = unsafe { InitializeProcThreadAttributeList(None, count, None, &mut bytes) };
+        let mut attributes = Self {
+            memory: vec![0; bytes.div_ceil(mem::size_of::<usize>())],
+        };
+        // SAFETY: the memory has the size that Windows has just asked for.
+        unsafe {
+            InitializeProcThreadAttributeList(Some(attributes.list()), count, None, &mut bytes)?;
+        }
+        Ok(attributes)
+    }
+
+    fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        LPPROC_THREAD_ATTRIBUTE_LIST(self.memory.as_mut_ptr().cast::<c_void>())
+    }
+
+    /// `handles` must live until the process has started.
+    fn set(&mut self, attribute: u32, handles: &[HANDLE]) -> io::Result<()> {
+        // SAFETY: the list was initialised in `new`, and the size is that of the slice.
+        unsafe {
+            UpdateProcThreadAttribute(
+                self.list(),
+                0,
+                attribute as usize,
+                Some(handles.as_ptr().cast()),
+                mem::size_of_val(handles),
+                None,
+                None,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        // SAFETY: the list was initialised in `new`.
+        unsafe { DeleteProcThreadAttributeList(self.list()) };
+    }
+}
+
+/// What every process of Leview does before anything else: from here on, libraries are loaded only from
+/// its own folder and from Windows, and never from the current folder, where a picture may have one beside
+/// it, nor from `PATH`.
+pub fn restrict_libraries() -> io::Result<()> {
+    // SAFETY: it takes no memory of ours.
+    unsafe {
+        SetDefaultDllDirectories(
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )?;
+    }
+    Ok(())
+}
+
+/// If a worker crashes, it ends without a window of Windows about it.
+pub fn prepare_worker() {
+    // SAFETY: it takes no memory of ours.
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
+}
+
+/// In a worker, the file that a request brings.
+pub fn receive_file(value: HandleValue) -> io::Result<File> {
+    Ok(receive(value)?.into())
+}
+
+pub(crate) fn receive(value: HandleValue) -> io::Result<OwnedHandle> {
+    let handle = HANDLE(value as usize as *mut c_void);
+    let mut flags = 0;
+    // SAFETY: Windows checks the number. The process that wrote the request made this handle for us, says
+    // its number only once and does not use it, so from here on it is ours.
+    unsafe {
+        GetHandleInformation(handle, &mut flags)?;
+        Ok(OwnedHandle::from_raw_handle(handle.0))
+    }
+}
+
+/// The processes that `parent` started and are still running, for the tests and `xtask bench`.
+pub fn children(parent: u32) -> io::Result<Vec<u32>> {
+    let mut entry = PROCESSENTRY32W {
+        dwSize: mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut children = Vec::new();
+    // SAFETY: a new handle that nobody else owns, and a structure of ours with its size.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?;
+        let _all = OwnedHandle::from_raw_handle(all.0);
+        let mut next = Process32FirstW(all, &mut entry);
+        while next.is_ok() {
+            if entry.th32ParentProcessID == parent {
+                children.push(entry.th32ProcessID);
+            }
+            next = Process32NextW(all, &mut entry);
+        }
+    }
+    Ok(children)
+}
+
+/// Memory of a process, in bytes, for the tests and `xtask bench`.
+#[derive(Clone, Copy, Debug)]
+pub struct Memory {
+    /// What only this process uses, in memory or in the page file.
+    pub private: usize,
+    /// The largest that `private` has been.
+    pub peak: usize,
+}
+
+pub fn memory(process: u32) -> io::Result<Memory> {
+    // SAFETY: a new handle that nobody else owns, and a structure of ours with its size.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process)?;
+        let process = OwnedHandle::from_raw_handle(process.0);
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+        GetProcessMemoryInfo(
+            HANDLE(process.as_raw_handle()),
+            (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            mem::size_of_val(&counters) as u32,
+        )?;
+        Ok(Memory {
+            private: counters.PrivateUsage,
+            peak: counters.PeakPagefileUsage,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Foundation::FreeLibrary;
+    use windows::Win32::System::LibraryLoader::LoadLibraryW;
+
+    use super::*;
+
+    #[test]
+    fn a_handle_that_does_not_exist_is_refused() {
+        assert!(receive_file(0).is_err());
+        assert!(receive_file(0x00FF_FFF0).is_err());
+    }
+
+    #[test]
+    fn the_memory_of_a_process_is_known() {
+        let memory = memory(std::process::id()).unwrap();
+        assert!(memory.private > 0 && memory.peak >= memory.private / 2);
+    }
+
+    /// It runs again in a process of its own, because the restriction cannot be undone.
+    #[test]
+    fn libraries_of_the_current_folder_and_of_path_are_not_loaded() {
+        const FOLDER: &str = "LEVIEW_TEST_PLANTED";
+        const LIBRARY: &str = "leview-planted.dll";
+        if std::env::var_os(FOLDER).is_some() {
+            let name = wide(LIBRARY);
+            // SAFETY: the name ends with zero, and the library is a copy of one of Windows.
+            let load = || unsafe { LoadLibraryW(PCWSTR(name.as_ptr())) };
+            let library = load().unwrap();
+            // SAFETY: nothing of the library is in use.
+            unsafe { FreeLibrary(library).unwrap() };
+            restrict_libraries().unwrap();
+            assert!(load().is_err());
+            return;
+        }
+        let folder = std::env::temp_dir().join(format!("leview-dll-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let windows = std::env::var_os("SystemRoot").unwrap();
+        std::fs::copy(
+            Path::new(&windows).join(r"System32\version.dll"),
+            folder.join(LIBRARY),
+        )
+        .unwrap();
+        let name = "process::tests::libraries_of_the_current_folder_and_of_path_are_not_loaded";
+        // Once with the library in the current folder, and once in `PATH`.
+        for (current, path) in [(folder.as_path(), Path::new("")), (Path::new("."), &folder)] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(FOLDER, "1")
+                .env("PATH", path)
+                .current_dir(current)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && text.contains("1 passed"),
+                "{text}"
+            );
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_process_that_was_started_is_a_child() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(children(std::process::id()).unwrap().contains(&child.id()));
+        // Its input closes, so it ends.
+        child.wait().unwrap();
+        assert!(!children(std::process::id()).unwrap().contains(&child.id()));
+    }
+
+    #[test]
+    fn a_program_that_does_not_exist_gives_an_error() {
+        let missing = std::env::temp_dir().join("leview no such program.exe");
+        assert!(Worker::start(&missing, "image", 1 << 30).is_err());
+    }
+}

@@ -1,0 +1,207 @@
+//! Reads the pixels of an image file. Its contents can be anything: nothing here trusts them.
+
+mod ico;
+mod jpeg;
+#[cfg(test)]
+mod tests;
+mod tiff;
+
+use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use image::codecs::bmp::BmpDecoder;
+use image::codecs::gif::GifDecoder;
+use image::codecs::png::PngDecoder;
+use image::codecs::webp::WebPDecoder;
+use image::{ColorType, ExtendedColorType, ImageDecoder, ImageError};
+use leview_core::formats::{self, FormatId, HEAD_BYTES};
+use leview_core::limits::{IMAGE_WORKER_BYTES, check_image_size};
+use leview_core::picture::Size;
+use leview_core::{Error, ErrorKind};
+
+use crate::render::Picture;
+use crate::{Channels, colour, failure};
+
+/// A file that could be read.
+pub struct Decoded {
+    pub format: FormatId,
+    pub picture: Picture,
+    /// Bits of each channel in the file.
+    pub bit_depth: u8,
+    pub pages: u32,
+    pub animated: bool,
+}
+
+/// Reads the first picture of a file. `extension` only helps to explain an error.
+pub fn decode(bytes: &[u8], extension: &str) -> Result<Decoded, Error> {
+    let head = &bytes[..bytes.len().min(HEAD_BYTES)];
+    let format = formats::identify(head, extension)
+        .map_err(|kind| failure(kind, "its first bytes are of no known format"))?
+        .id;
+    // Some broken files make a decoder panic. That is one more way to say that they are damaged.
+    catch_unwind(AssertUnwindSafe(|| match format {
+        FormatId::Jpeg => jpeg::decode(bytes),
+        FormatId::Png => png(bytes),
+        FormatId::Gif => gif(bytes),
+        FormatId::Webp => webp(bytes),
+        FormatId::Bmp => {
+            let decoder = BmpDecoder::new(Cursor::new(bytes)).map_err(from_image)?;
+            still(FormatId::Bmp, decoder)
+        }
+        FormatId::Tiff => tiff::decode(bytes),
+        FormatId::Ico => ico::decode(bytes),
+    }))
+    .unwrap_or_else(|panic| {
+        let text = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("no text");
+        Err(failure(ErrorKind::Damaged, format!("panic: {text}")))
+    })
+}
+
+fn png(bytes: &[u8]) -> Result<Decoded, Error> {
+    let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits()).map_err(from_image)?;
+    let animated = decoder.is_apng().unwrap_or(false);
+    Ok(Decoded {
+        animated,
+        ..still(FormatId::Png, decoder)?
+    })
+}
+
+fn gif(bytes: &[u8]) -> Result<Decoded, Error> {
+    let decoder = GifDecoder::new(Cursor::new(bytes)).map_err(from_image)?;
+    let picture = still(FormatId::Gif, decoder)?;
+    let mut options = ::gif::DecodeOptions::new();
+    options.skip_frame_decoding(true);
+    let mut frames = options
+        .read_info(Cursor::new(bytes))
+        .map_err(|error| failure(ErrorKind::Damaged, error))?;
+    // What comes after the first frame does not matter to show it.
+    let mut another = || matches!(frames.read_next_frame(), Ok(Some(_)));
+    Ok(Decoded {
+        animated: another() && another(),
+        ..picture
+    })
+}
+
+fn webp(bytes: &[u8]) -> Result<Decoded, Error> {
+    let decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(from_image)?;
+    let animated = decoder.has_animation();
+    Ok(Decoded {
+        animated,
+        ..still(FormatId::Webp, decoder)?
+    })
+}
+
+/// Reads one picture with a decoder of the `image` library.
+fn still(format: FormatId, mut decoder: impl ImageDecoder) -> Result<Decoded, Error> {
+    let size = decoder.dimensions().into();
+    // It cannot reserve anything before this.
+    let color = decoder.color_type();
+    let mut pixels = reserve(size, color.bytes_per_pixel().into())?;
+    decoder.set_limits(limits()).map_err(from_image)?;
+    let bit_depth = bits_per_channel(decoder.original_color_type());
+    // Information that cannot be read is as if it were not there.
+    let profile = decoder.icc_profile().ok().flatten();
+    let orientation = decoder.orientation().map_or(1, |turn| turn.to_exif());
+    decoder.read_image(&mut pixels).map_err(from_image)?;
+
+    let (channels, deep) = match color {
+        ColorType::L8 => (Channels::Gray, false),
+        ColorType::La8 => (Channels::GrayAlpha, false),
+        ColorType::Rgb8 => (Channels::Rgb, false),
+        ColorType::Rgba8 => (Channels::Rgba, false),
+        ColorType::L16 => (Channels::Gray, true),
+        ColorType::La16 => (Channels::GrayAlpha, true),
+        ColorType::Rgb16 => (Channels::Rgb, true),
+        ColorType::Rgba16 => (Channels::Rgba, true),
+        other => return Err(failure(ErrorKind::Unsupported, format!("{other:?}"))),
+    };
+    finish(
+        format,
+        size,
+        channels,
+        if deep {
+            Samples::Deep(pixels)
+        } else {
+            Samples::Bytes(pixels)
+        },
+        profile,
+        orientation.into(),
+        bit_depth,
+    )
+}
+
+/// The channels of a picture, one after another.
+enum Samples {
+    Bytes(Vec<u8>),
+    /// Of 16 bits, in the byte order of this computer.
+    Deep(Vec<u8>),
+}
+
+/// Makes a still picture of one page, with 8 bits per channel.
+fn finish(
+    format: FormatId,
+    size: Size,
+    channels: Channels,
+    samples: Samples,
+    profile: Option<Vec<u8>>,
+    orientation: u16,
+    bit_depth: u8,
+) -> Result<Decoded, Error> {
+    let (pixels, profile) = match samples {
+        Samples::Bytes(pixels) => (pixels, profile),
+        Samples::Deep(mut pixels) => {
+            let converted = colour::convert_deep(channels, profile.as_deref(), &mut pixels);
+            for index in 0..pixels.len() / 2 {
+                let sample = u16::from_ne_bytes([pixels[index * 2], pixels[index * 2 + 1]]);
+                pixels[index] = ((u32::from(sample) * 255 + 32_895) >> 16) as u8;
+            }
+            pixels.truncate(pixels.len() / 2);
+            pixels.shrink_to_fit();
+            (pixels, profile.filter(|_| !converted))
+        }
+    };
+    Ok(Decoded {
+        format,
+        picture: Picture::new(size, channels, pixels, profile.as_deref(), orientation)?,
+        bit_depth,
+        pages: 1,
+        animated: false,
+    })
+}
+
+/// Memory for the pixels of a file, once its size has been checked.
+fn reserve([width, height]: Size, pixel_bytes: usize) -> Result<Vec<u8>, Error> {
+    check_image_size(width, height)?;
+    let length = width as usize * height as usize * pixel_bytes;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(length)
+        .map_err(|error| failure(ErrorKind::TooLarge, error))?;
+    pixels.resize(length, 0);
+    Ok(pixels)
+}
+
+/// For the decoders that reserve memory by themselves.
+fn limits() -> image::Limits {
+    let mut limits = image::Limits::no_limits();
+    limits.max_alloc = Some(IMAGE_WORKER_BYTES as u64 / 2);
+    limits
+}
+
+fn bits_per_channel(color: ExtendedColorType) -> u8 {
+    let bits = color.bits_per_pixel() / u16::from(color.channel_count()).max(1);
+    bits.try_into().unwrap_or(u8::MAX)
+}
+
+fn from_image(error: ImageError) -> Error {
+    match error {
+        ImageError::IoError(error) => error.into(),
+        ImageError::Unsupported(error) => failure(ErrorKind::Unsupported, error),
+        ImageError::Limits(error) => failure(ErrorKind::TooLarge, error),
+        error => failure(ErrorKind::Damaged, error),
+    }
+}

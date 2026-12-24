@@ -11,8 +11,16 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-image = { workspace = true, features = ["ico", "png"] }
+image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+leview-win.workspace = true
+moxcms.workspace = true
 resvg.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tiff.workspace = true
+toml.workspace = true
+ureq.workspace = true
 
 [lints]
 workspace = true

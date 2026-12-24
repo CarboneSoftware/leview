@@ -3,7 +3,7 @@
 mod common;
 
 use common::expected;
-use leview_e2e::{Leview, wait_for};
+use leview_e2e::Leview;
 use uiautomation::types::ControlType;
 
 const NO_ARGS: [&str; 0] = [];
@@ -23,13 +23,14 @@ fn the_start_screen_opens_and_nothing_remains_after_closing_it() {
     assert_eq!(open.get_name().unwrap(), expected("Abrir…", "Open…"));
 
     // UI Automation knows the window before its first frame is on screen.
-    wait_for("the main button on screen", || {
-        leview
-            .screenshot()
-            .ok()
-            .filter(|picture| picture.count(ACCENT) + picture.count(ACCENT_HOVER) > 1_000)
-    })
-    .unwrap();
+    leview
+        .wait_for("the main button on screen", || {
+            leview
+                .screenshot()
+                .ok()
+                .filter(|picture| picture.count(ACCENT) + picture.count(ACCENT_HOVER) > 1_000)
+        })
+        .unwrap();
 
     leview.close().unwrap();
     assert!(leview.wait_for_exit().unwrap().success());
@@ -41,18 +42,18 @@ fn the_start_screen_opens_and_nothing_remains_after_closing_it() {
 
 #[test]
 fn a_file_of_the_command_line_shows_the_file_error_screen() {
-    let leview = Leview::start(&[r"C:\Leview tests\Studio session.prproj"]).unwrap();
+    let leview = Leview::start(&[r"C:\Leview tests\Holiday.jpg"]).unwrap();
     let error = leview.find("file-error").unwrap();
     assert_eq!(
         error.get_name().unwrap(),
         expected(
-            "Leview no puede abrir este formato",
-            "Leview can’t open this format"
+            "Este archivo ya no está aquí",
+            "This file is no longer here"
         )
     );
     assert_eq!(
         leview.window().unwrap().get_name().unwrap(),
-        "Studio session.prproj - Leview"
+        "Holiday.jpg - Leview"
     );
 }
 
@@ -61,16 +62,18 @@ fn the_window_buttons_answer_to_the_pointer_and_without_it() {
     let mut leview = Leview::start(&NO_ARGS).unwrap();
     // Windows itself acts on the pointer, if it knows where each button is.
     leview.click("window-maximise").unwrap();
-    wait_for("the maximised window", || {
-        leview.is_maximised().unwrap().then_some(())
-    })
-    .unwrap();
+    leview
+        .wait_for("the maximised window", || {
+            leview.is_maximised().unwrap().then_some(())
+        })
+        .unwrap();
 
     leview.invoke("window-maximise").unwrap();
-    wait_for("the window in its size", || {
-        (!leview.is_maximised().unwrap()).then_some(())
-    })
-    .unwrap();
+    leview
+        .wait_for("the window in its size", || {
+            (!leview.is_maximised().unwrap()).then_some(())
+        })
+        .unwrap();
 
     leview.click("window-close").unwrap();
     assert!(leview.wait_for_exit().unwrap().success());

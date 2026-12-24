@@ -1,6 +1,6 @@
 [package]
 name = "leview-image"
-description = "Reads, edits and writes images for Leview"
+description = "The image worker of Leview: reads image files and draws their pixels"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,3 +11,17 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+fast_image_resize.workspace = true
+gif.workspace = true
+image = { workspace = true, features = ["bmp", "gif", "ico", "png", "webp"] }
+leview-core.workspace = true
+leview-win.workspace = true
+moxcms.workspace = true
+serde_json.workspace = true
+tiff.workspace = true
+zune-jpeg.workspace = true
+
+[dev-dependencies]
+image = { workspace = true, features = ["jpeg", "tiff"] }

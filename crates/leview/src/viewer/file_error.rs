@@ -7,6 +7,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px, text,
 };
 
+use leview_core::ErrorKind;
+
 use crate::i18n::t;
 use crate::ui::icon::{Icon, icon};
 use crate::ui::tokens::{STRONG, StyledText, TITLE, Theme, space};
@@ -23,10 +25,11 @@ pub fn file_name(path: &Path) -> SharedString {
         .into()
 }
 
-/// Says that `name` is not an image, a video or a song.
-pub fn unsupported(name: SharedString, cx: &App) -> impl IntoElement {
+/// Says why `name` cannot be shown.
+pub fn file_error(name: SharedString, reason: ErrorKind, cx: &App) -> impl IntoElement {
     let colours = Theme::of(cx).colours;
-    let title = t(cx, "error-unsupported-title");
+    let (title, explanation) = texts(reason);
+    let title = t(cx, title);
     div()
         .id("file-error")
         .role(Role::Alert)
@@ -68,9 +71,23 @@ pub fn unsupported(name: SharedString, cx: &App) -> impl IntoElement {
                     div()
                         .debug_selector(|| "file-error-text".to_owned())
                         .text_color(colours.text_2)
-                        .child(text!(t(cx, "error-unsupported-text"))),
+                        .child(text!(t(cx, explanation))),
                 ),
         )
+}
+
+/// The title of a reason and what the user can do about it.
+fn texts(reason: ErrorKind) -> (&'static str, &'static str) {
+    match reason {
+        ErrorKind::Unsupported => ("error-unsupported-title", "error-unsupported-text"),
+        ErrorKind::Damaged => ("error-damaged-title", "error-damaged-text"),
+        ErrorKind::NotFound => ("error-not-found-title", "error-not-found-text"),
+        ErrorKind::NoPermission => ("error-no-permission-title", "error-no-permission-text"),
+        ErrorKind::TooLarge => ("error-too-large-title", "error-too-large-text"),
+        ErrorKind::DiskFull | ErrorKind::InUse | ErrorKind::Internal => {
+            ("error-failed-title", "error-failed-text")
+        }
+    }
 }
 
 #[cfg(test)]

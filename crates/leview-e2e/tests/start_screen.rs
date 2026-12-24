@@ -6,7 +6,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use common::expected;
-use leview_e2e::{Leview, wait_for};
+use leview_e2e::Leview;
 use uiautomation::types::ControlType;
 
 const NO_ARGS: [&str; 0] = [];
@@ -16,7 +16,7 @@ const RING: [u32; 2] = [0x1A1A1A, 0xF3F3F3];
 
 fn assert_shows_the_error_of(leview: &Leview, file: &str) -> anyhow::Result<()> {
     let title = format!("{file} - Leview");
-    wait_for("the name of the file in the title", || {
+    leview.wait_for("the name of the file in the title", || {
         let name = leview.window().ok()?.get_name().ok()?;
         (name == title).then_some(())
     })?;
@@ -87,19 +87,21 @@ fn tab_gives_each_control_the_ring_and_its_role_and_name_are_known() {
     for (id, name) in controls {
         let before = ring_pixels(&leview, id).unwrap();
         leview.press("{Tab}").unwrap();
-        wait_for(id, || {
-            let focused = leview.focused().ok()?;
-            (focused.get_automation_id().ok()? == id).then_some(())
-        })
-        .unwrap();
+        leview
+            .wait_for(id, || {
+                let focused = leview.focused().ok()?;
+                (focused.get_automation_id().ok()? == id).then_some(())
+            })
+            .unwrap();
         let control = leview.focused().unwrap();
         assert_eq!(control.get_control_type().unwrap(), ControlType::Button);
         assert_eq!(control.get_name().unwrap(), name);
-        wait_for(&format!("the focus ring of {id}"), || {
-            let now = ring_pixels(&leview, id).ok()?;
-            (now > before + 100).then_some(())
-        })
-        .unwrap();
+        leview
+            .wait_for(&format!("the focus ring of {id}"), || {
+                let now = ring_pixels(&leview, id).ok()?;
+                (now > before + 100).then_some(())
+            })
+            .unwrap();
     }
 }
 
