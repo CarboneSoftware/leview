@@ -1,0 +1,58 @@
+# Leview
+
+<!-- software-factory:begin -->
+## Project essentials
+
+Free Windows 11 application, made by Servaltek, that opens images, videos and music and does basic edits.
+
+Stack: Rust 1.100.1, GPUI 0.3.0 (renderer vendored with one change), libmpv 0.42, FFmpeg 9.1, libheif.
+Windows 11 x64 only.
+
+### Commands
+
+Run them from the repository root. Phase 01 creates them unless another phase is named.
+
+| Purpose | Command |
+| --- | --- |
+| Check that the tools are installed | `cargo xtask doctor` |
+| Download mpv and FFmpeg, prepare libheif | `cargo xtask fetch-native` (phase 03) |
+| Create the sample files for tests | `cargo xtask fixtures` (phase 02) |
+| Run | `cargo run -p leview --release -- <file>` |
+| Format | `cargo fmt --all` |
+| Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
+| Unit, interface and integration tests | `cargo test --workspace --exclude leview-e2e` |
+| End-to-end tests | `cargo test -p leview-e2e -- --test-threads=1` |
+| All of the above checks | `cargo xtask check` (`--no-e2e` skips the end-to-end tests) |
+| Measure speed and memory | `cargo xtask bench <scenario>` (phase 02) |
+| Build the installer | `cargo xtask dist` (phase 07) |
+| Rehearse a release | `cargo xtask release <version> --dry-run` (phase 07) |
+
+### Conventions
+
+- Do not add GitHub Actions workflows. Checks and releases run locally (decision 0011).
+- The UI process never parses a user's file. Files are read only in workers or FFmpeg (decision 0002).
+- No file, network, registry or process wait on the UI thread.
+- GPUI is used only in `crates/leview`; Windows calls live in `crates/leview-win`; `crates/leview-core`
+  has neither.
+- Every visible text is a Fluent key in Spanish and English. Colours and sizes come from the design
+  tokens.
+- Every control has a role, a name, a visible focus and, if it has one, its shortcut in the tooltip. No
+  phase ships a control that does nothing.
+- Formats are declared once, in `crates/leview-core/src/formats.rs`.
+- "Made by Servaltek" / "Hecho por Servaltek" stays in About, the README, the installer and the file
+  properties.
+- `vendor/gpui_renderer_d3d11` has one changed line. Read `LEVIEW.md` there before touching it or
+  upgrading GPUI (decision 0003).
+- Dependencies must be compatible with GPL-3.0.
+- Never create, open or type the update signing key or its password, and never publish a release or
+  create the GitHub repository unless the user asks for it.
+- End-to-end tests open real windows and move the pointer: tell the user before running them. Use a
+  separate `LEVIEW_DATA_DIR` and copies of files, never the user's own.
+
+### Documents
+
+- System summary: `docs/summary.md` — read it before any task.
+- Features, plans and progress: `docs/features/`
+- Decisions: `docs/decisions/`
+- Documents language: English
+<!-- software-factory:end -->
