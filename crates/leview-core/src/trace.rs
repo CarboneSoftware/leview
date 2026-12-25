@@ -103,6 +103,13 @@ pub fn event(name: &str) {
     }
 }
 
+/// Records an event with a number that `xtask bench` reads.
+pub fn count(name: &str, number: u64) {
+    if let Some(trace) = TRACE.get() {
+        trace.event(name, Some(&number.to_string()));
+    }
+}
+
 /// Records a failure with its technical text, which is never shown to the user.
 pub fn failure(name: &str, error: &dyn std::fmt::Display) {
     if let Some(trace) = TRACE.get() {

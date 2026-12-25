@@ -5,11 +5,10 @@
 
 use std::f32::consts::TAU;
 use std::fs::{self, File};
-use std::io::{BufWriter, Cursor, Read};
+use std::io::{BufWriter, Cursor};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, ensure};
 use image::codecs::gif::{GifEncoder, Repeat};
 use image::codecs::ico::{IcoEncoder, IcoFrame};
 use image::codecs::jpeg::JpegEncoder;
@@ -19,12 +18,13 @@ use image::{
 };
 use moxcms::{ColorProfile, Layout, TransformOptions};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use tiff::encoder::{TiffEncoder, colortype};
-use ureq::tls::{TlsConfig, TlsProvider};
+
+use crate::download::{digest, download};
+use crate::{fetch_native, videos};
 
 /// Change it when this file makes other samples, so that the old ones are made again.
-const VERSION: u32 = 2;
+const VERSION: u32 = 6;
 /// More than any sample needs.
 const DOWNLOAD_BYTES: u64 = 32 << 20;
 
@@ -51,11 +51,13 @@ pub fn folder() -> PathBuf {
 
 /// Makes the samples, unless they are already there.
 pub fn run() -> anyhow::Result<()> {
+    // The videos are made with FFmpeg, and the tests play them with libmpv.
+    fetch_native::run()?;
     let folder = folder();
     let manifest = fs::read_to_string(crate::root().join("fixtures/manifest.toml"))
         .context("fixtures/manifest.toml")?;
     let stamp = folder.join("made.txt");
-    let made = format!("{VERSION} {}", sha256(manifest.as_bytes()));
+    let made = format!("{VERSION} {}", digest(manifest.as_bytes())?);
     if fs::read_to_string(&stamp).is_ok_and(|text| text == made) {
         println!("The sample files are already in {}", folder.display());
         return Ok(());
@@ -66,57 +68,29 @@ pub fn run() -> anyhow::Result<()> {
     fs::create_dir_all(folder.join("reference"))?;
     println!("Making the sample files…");
     make_images(&images)?;
+    videos::make(&folder.join("video"), &images.join("sample.png"))?;
     let manifest: Manifest = toml::from_str(&manifest).context("fixtures/manifest.toml")?;
     for sample in &manifest.file {
         println!("Downloading {}…", sample.name);
-        download(sample, &folder).with_context(|| sample.url.clone())?;
+        fetch(sample, &folder).with_context(|| sample.url.clone())?;
     }
     fs::write(stamp, made)?;
     println!("The sample files are in {}", folder.display());
     Ok(())
 }
 
-fn download(sample: &Sample, folder: &Path) -> anyhow::Result<()> {
+fn fetch(sample: &Sample, folder: &Path) -> anyhow::Result<()> {
     let is_plain = |part: &str| !part.is_empty() && part != ".." && !part.contains([':', '\\']);
     ensure!(
         sample.name.split('/').all(is_plain),
         "a sample can only go in target/fixtures"
     );
-    let path = folder.join(&sample.name);
-    if fs::read(&path).is_ok_and(|bytes| sha256(&bytes) == sample.sha256) {
-        return Ok(());
-    }
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::NativeTls)
-        .build();
-    let agent = ureq::Agent::config_builder()
-        .https_only(true)
-        .tls_config(tls)
-        .user_agent("fixtures")
-        .timeout_global(Some(Duration::from_secs(60)))
-        .build()
-        .new_agent();
-    let mut bytes = Vec::new();
-    agent
-        .get(&sample.url)
-        .call()?
-        .body_mut()
-        .as_reader()
-        .take(DOWNLOAD_BYTES)
-        .read_to_end(&mut bytes)?;
-    let received = sha256(&bytes);
-    if received != sample.sha256 {
-        bail!("its SHA-256 is {received} and not the one of the manifest");
-    }
-    fs::write(path, bytes)?;
-    Ok(())
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    download(
+        &sample.url,
+        &sample.sha256,
+        DOWNLOAD_BYTES,
+        &folder.join(&sample.name),
+    )
 }
 
 fn make_images(folder: &Path) -> anyhow::Result<()> {

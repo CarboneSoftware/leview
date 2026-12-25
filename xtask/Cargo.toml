@@ -21,6 +21,12 @@ sha2.workspace = true
 tiff.workspace = true
 toml.workspace = true
 ureq.workspace = true
+windows = { workspace = true, features = [
+    "Foundation",
+    "Media_MediaProperties",
+    "Media_Transcoding",
+    "Storage_Streams",
+] }
 
 [lints]
 workspace = true

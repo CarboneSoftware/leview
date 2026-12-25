@@ -1906,6 +1906,7 @@ dependencies = [
  "image",
  "leview-core",
  "leview-image",
+ "leview-media",
  "leview-win",
  "raw-window-handle",
  "serde",
@@ -1949,6 +1950,10 @@ dependencies = [
 [[package]]
 name = "leview-media"
 version = "0.1.0"
+dependencies = [
+ "leview-core",
+ "leview-win",
+]
 
 [[package]]
 name = "leview-win"
@@ -4596,6 +4601,7 @@ dependencies = [
  "tiff",
  "toml",
  "ureq",
+ "windows 0.62.2",
 ]
 
 [[package]]

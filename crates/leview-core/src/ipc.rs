@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::Error;
 use crate::formats::FormatId;
 use crate::limits::MESSAGE_BYTES;
 use crate::picture::Size;
+use crate::{Error, ErrorKind};
 
 /// A path as Windows has it, in UTF-16 units, because a name may not be valid Unicode.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +125,113 @@ pub struct ImageInfo {
     pub rendered: Size,
 }
 
+/// What a media worker can do. It answers `load` when the file is open or cannot be opened, `seek` when
+/// the point is reached or after 2 s, and the others at once.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum MediaCommand {
+    /// Opens a file, instead of the one it had.
+    Load {
+        path: WidePath,
+        paused: bool,
+        start_ms: u64,
+        /// Whether to play its picture, and not only its sound.
+        video: bool,
+        /// The window where the picture goes. Without one it is decoded and not shown.
+        window: Option<i64>,
+    },
+    Play,
+    Pause,
+    /// Closes the file.
+    Stop,
+    Quit,
+    Seek {
+        ms: u64,
+        /// Goes to that point and not to a near one, which is faster.
+        exact: bool,
+    },
+    /// From 0 to 100.
+    Volume {
+        value: u8,
+    },
+    Mute {
+        value: bool,
+    },
+    Speed {
+        value: f64,
+    },
+}
+
+/// What a media worker says without being asked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum MediaEvent {
+    /// The file is open.
+    Loaded(MediaInfo),
+    /// Its first picture is on screen.
+    FirstFrame,
+    /// The position, ten times per second at most.
+    Time {
+        ms: u64,
+    },
+    State(PlayState),
+    Warning {
+        sound_unsupported: bool,
+    },
+    /// Playback cannot go past this point, because of the file.
+    Stopped {
+        ms: u64,
+        kind: ErrorKind,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MediaInfo {
+    /// Nothing if the file does not say it.
+    pub duration_ms: Option<u64>,
+    pub video: Option<VideoInfo>,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VideoInfo {
+    /// Size of the picture in the file, before turning it. Zero if it is not known before decoding it.
+    pub width: u32,
+    pub height: u32,
+    /// Degrees that it is turned clockwise to be upright.
+    pub rotation: u32,
+    pub fps: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackKind {
+    Video,
+    Audio,
+    Subtitle,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Track {
+    /// Its number among those of its kind.
+    pub id: i64,
+    pub kind: TrackKind,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub codec: Option<String>,
+    pub channels: Option<u32>,
+    /// Whether it comes from another file.
+    pub external: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayState {
+    pub paused: bool,
+    pub ended: bool,
+    /// It waits for the disk.
+    pub buffering: bool,
+}
+
 /// An answer that says only that the work is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Done {}
@@ -171,7 +278,6 @@ pub fn read_message<T: DeserializeOwned>(input: &mut impl BufRead) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ErrorKind;
 
     #[test]
     fn requests_and_replies_are_those_of_the_architecture() {
@@ -205,6 +311,65 @@ mod tests {
             Result::from(failed.outcome).unwrap_err().kind,
             ErrorKind::Damaged
         );
+    }
+
+    #[test]
+    fn the_messages_of_a_player_are_those_of_the_architecture() {
+        let commands = [
+            (
+                MediaCommand::Load {
+                    path: WidePath::from(Path::new("a")),
+                    paused: false,
+                    start_ms: 0,
+                    video: true,
+                    window: Some(66),
+                },
+                r#"{"id":1,"cmd":"load","path":[97],"paused":false,"start_ms":0,"video":true,"window":66}"#,
+            ),
+            (MediaCommand::Pause, r#"{"id":1,"cmd":"pause"}"#),
+            (
+                MediaCommand::Seek {
+                    ms: 90,
+                    exact: true,
+                },
+                r#"{"id":1,"cmd":"seek","ms":90,"exact":true}"#,
+            ),
+            (
+                MediaCommand::Volume { value: 40 },
+                r#"{"id":1,"cmd":"volume","value":40}"#,
+            ),
+        ];
+        for (command, text) in commands {
+            let request = Request { id: 1, command };
+            assert_eq!(serde_json::to_string(&request).unwrap(), text);
+            assert_eq!(
+                serde_json::from_str::<Request<MediaCommand>>(text).unwrap(),
+                request
+            );
+        }
+        let events = [
+            (MediaEvent::FirstFrame, r#"{"event":"first_frame"}"#),
+            (MediaEvent::Time { ms: 5 }, r#"{"event":"time","ms":5}"#),
+            (
+                MediaEvent::State(PlayState::default()),
+                r#"{"event":"state","paused":false,"ended":false,"buffering":false}"#,
+            ),
+            (
+                MediaEvent::Loaded(MediaInfo::default()),
+                r#"{"event":"loaded","duration_ms":null,"video":null,"tracks":[]}"#,
+            ),
+            (
+                MediaEvent::Stopped {
+                    ms: 9,
+                    kind: ErrorKind::Damaged,
+                },
+                r#"{"event":"stopped","ms":9,"kind":"damaged"}"#,
+            ),
+        ];
+        for (event, text) in events {
+            assert_eq!(serde_json::to_string(&event).unwrap(), text);
+            assert_eq!(serde_json::from_str::<MediaEvent>(text).unwrap(), event);
+        }
     }
 
     #[test]

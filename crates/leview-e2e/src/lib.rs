@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, io};
 
 use anyhow::{Context, anyhow, bail};
+use leview_win::process::children;
 use leview_win::window::front_program;
 use serde_json::Value;
 use uiautomation::core::UICondition;
@@ -40,8 +41,19 @@ pub struct Leview {
 impl Leview {
     /// Starts Leview with these arguments and waits for its first window.
     pub fn start<A: AsRef<OsStr>>(args: &[A]) -> anyhow::Result<Self> {
+        // The tests make no sound.
+        Self::start_with_settings(args, r#"{"version":1,"volume":0}"#)
+    }
+
+    /// The same with this `settings.json`, whose volume has to be 0 or very low.
+    pub fn start_with_settings<A: AsRef<OsStr>>(
+        args: &[A],
+        settings: &str,
+    ) -> anyhow::Result<Self> {
         let exe = executable()?;
         let folder = new_folder()?;
+        fs::create_dir_all(folder.join("data"))?;
+        fs::write(folder.join("data/settings.json"), settings)?;
         let automation = UIAutomation::new()?;
         let process = Command::new(&exe)
             .args(args)
@@ -193,6 +205,54 @@ impl Leview {
         self.require_ours(pointer, id)
     }
 
+    /// Leaves the pointer over a point of a control, given as parts of its width and height.
+    pub fn hover_at(&self, id: &str, at: [f64; 2]) -> anyhow::Result<()> {
+        let point = self.point_in(id, at)?;
+        self.require_ours(point, id)?;
+        Mouse::default().move_to(&point)?;
+        // Again, because something may have come in front meanwhile, or somebody may have moved the pointer.
+        let pointer = Mouse::get_cursor_pos()?;
+        if pointer.get_x().abs_diff(point.get_x()) > 2
+            || pointer.get_y().abs_diff(point.get_y()) > 2
+        {
+            bail!("the pointer is not where it was taken, over {id}");
+        }
+        self.require_ours(pointer, id)
+    }
+
+    /// Clicks a point of a control with the pointer.
+    pub fn click_at(&self, id: &str, at: [f64; 2]) -> anyhow::Result<()> {
+        self.hover_at(id, at)?;
+        Ok(Mouse::default().click_button(MouseButton::LEFT)?)
+    }
+
+    pub fn double_click_at(&self, id: &str, at: [f64; 2]) -> anyhow::Result<()> {
+        self.hover_at(id, at)?;
+        // With the waits of the default one, it is slower than what Windows takes for a double click.
+        Ok(Mouse::new()
+            .interval(20)
+            .double_click_button(MouseButton::LEFT)?)
+    }
+
+    /// Drags the pointer from a point of a control to another point of it.
+    pub fn drag_in(&self, id: &str, from: [f64; 2], to: [f64; 2]) -> anyhow::Result<()> {
+        let end = self.point_in(id, to)?;
+        self.require_ours(end, id)?;
+        self.hover_at(id, from)?;
+        Ok(Mouse::new()
+            .move_time(1_000)
+            .drag_to(MouseButton::LEFT, &end)?)
+    }
+
+    fn point_in(&self, id: &str, [across, down]: [f64; 2]) -> anyhow::Result<Point> {
+        let bounds = self.find(id)?.get_bounding_rectangle()?;
+        let part = |from: i32, to: i32, part: f64| from + (f64::from(to - from) * part) as i32;
+        Ok(Point::new(
+            part(bounds.get_left(), bounds.get_right(), across),
+            part(bounds.get_top(), bounds.get_bottom(), down),
+        ))
+    }
+
     /// The middle of a control, if this Leview is what the pointer would find there.
     fn uncovered_point(&self, id: &str) -> anyhow::Result<Point> {
         let point = self.find(id)?.get_click_point()?;
@@ -201,8 +261,12 @@ impl Leview {
     }
 
     fn require_ours(&self, point: Point, id: &str) -> anyhow::Result<()> {
-        let under = self.automation.element_from_point(point)?;
-        if under.get_process_id()? != self.process.id() {
+        let under = self
+            .automation
+            .element_from_point(point)?
+            .get_process_id()?;
+        // The picture of a video is a window of its worker, inside the one of Leview.
+        if under != self.process.id() && !children(self.process.id())?.contains(&under) {
             bail!("another program covers {id}");
         }
         Ok(())
@@ -219,7 +283,7 @@ impl Leview {
     pub fn focused(&self) -> anyhow::Result<UIElement> {
         let focused = self.automation.get_focused_element()?;
         if focused.get_process_id()? != self.process.id() {
-            bail!("another program has the keyboard");
+            bail!("another program has the keyboard: {}", in_front());
         }
         Ok(focused)
     }
@@ -363,6 +427,12 @@ impl Leview {
         Ok(self.find(id)?.find_all(TreeScope::Descendants, &all)?)
     }
 
+    /// Everything inside a window.
+    pub fn parts_of_window(&self, window: &UIElement) -> anyhow::Result<Vec<UIElement>> {
+        let all = self.automation.create_true_condition()?;
+        Ok(window.find_all(TreeScope::Descendants, &all)?)
+    }
+
     /// How many pixels in and just around a control have this colour, given as `0xRRGGBB`.
     pub fn count_around(&self, id: &str, colour: u32) -> anyhow::Result<usize> {
         const MARGIN: i32 = 6;
@@ -418,20 +488,19 @@ impl Leview {
             |_| "in an unknown place".to_owned(),
             |point| format!("at {}, {}", point.get_x(), point.get_y()),
         );
-        // Not its title, which may say something of the user.
-        let front = front_program().map_or_else(
-            || "nobody knows".to_owned(),
-            |(path, process)| {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                format!("{name}, process {process}")
-            },
-        );
+        let front = in_front();
         anyhow!(
             "{what} did not appear in {} s\nPointer: {pointer}\nIn front: {front}\nThis Leview: process {}\nEvents:\n{}",
             TIMEOUT.as_secs(),
             self.process.id(),
             self.trace().unwrap_or_else(|error| error.to_string())
         )
+    }
+
+    /// What `settings.json` has now.
+    pub fn settings(&self) -> anyhow::Result<Value> {
+        let text = fs::read_to_string(self.folder.join("data/settings.json"))?;
+        Ok(serde_json::from_str(&text)?)
     }
 
     fn trace(&self) -> io::Result<String> {
@@ -459,6 +528,38 @@ impl Drop for Leview {
         let _ = self.process.kill();
         let _ = self.process.wait();
         let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// What Windows does now for the whole desktop, whoever asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Desktop {
+    pub shows_pointer: bool,
+    /// Some program asks for the screen not to turn off.
+    pub keeps_screen_on: bool,
+}
+
+impl Desktop {
+    /// It takes about a second.
+    pub fn now() -> anyhow::Result<Self> {
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("desktop-state.ps1"))
+            .output()?;
+        let said = String::from_utf8_lossy(&output.stdout);
+        match said.split_whitespace().collect::<Vec<_>>()[..] {
+            [
+                pointer @ ("shown" | "hidden"),
+                screen @ ("kept-on" | "free"),
+            ] => Ok(Self {
+                shows_pointer: pointer == "shown",
+                keeps_screen_on: screen == "kept-on",
+            }),
+            _ => bail!(
+                "the state of the desktop is not known: {said}{}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        }
     }
 }
 
@@ -504,6 +605,17 @@ impl Picture {
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         Ok(self.source.save_png(path)?)
     }
+}
+
+/// The program that has the keyboard. Not its title, which may say something of the user.
+fn in_front() -> String {
+    front_program().map_or_else(
+        || "nobody knows".to_owned(),
+        |(path, process)| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            format!("{name}, process {process}")
+        },
+    )
 }
 
 /// Repeats `attempt` until it gives something or the time is over.

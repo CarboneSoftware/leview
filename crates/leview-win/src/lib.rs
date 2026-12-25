@@ -2,11 +2,14 @@
 #![allow(unsafe_code)]
 
 pub mod file;
+pub mod graphics;
 pub mod instance;
 mod job;
+pub mod library;
 pub mod locale;
 pub mod process;
 pub mod shm;
+pub mod surface;
 pub mod window;
 
 use std::ffi::OsStr;

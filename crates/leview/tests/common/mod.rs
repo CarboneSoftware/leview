@@ -1,8 +1,11 @@
 //! What the tests with real workers share.
+#![allow(dead_code, reason = "not every test uses all of it")]
 
 #[path = "../../src/workers.rs"]
-#[allow(dead_code, reason = "not every test uses all of it")]
 pub mod workers;
+
+#[path = "../../src/media_worker.rs"]
+pub mod media_worker;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -14,6 +17,9 @@ use std::time::{Duration, Instant};
 
 use leview_core::Error;
 
+use futures_channel::mpsc::Receiver;
+use leview_core::ipc::{MediaCommand, MediaEvent, WidePath};
+use media_worker::{MediaWorker, News};
 use workers::{ImageWorker, Opened, Pending};
 
 pub const STAGE: [u32; 2] = [1280, 756];
@@ -25,8 +31,13 @@ pub fn worker() -> ImageWorker {
 }
 
 pub fn fixture(name: &str) -> PathBuf {
+    sample("image", name)
+}
+
+pub fn sample(kind: &str, name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/fixtures/image")
+        .join("../../target/fixtures")
+        .join(kind)
         .join(name);
     assert!(
         path.exists(),
@@ -37,6 +48,13 @@ pub fn fixture(name: &str) -> PathBuf {
 
 /// Waits for an answer. One that does not come makes the test fail.
 pub fn wait<T>(pending: Pending<T>) -> Result<T, Error> {
+    block_on(pending, LIMIT)
+        .expect("a request without an answer in a minute")
+        .expect("a request without an answer")
+}
+
+/// What the future gives, or nothing if it takes longer than `limit`.
+fn block_on<F: Future>(future: F, limit: Duration) -> Option<F::Output> {
     struct Unpark(Thread);
     impl Wake for Unpark {
         fn wake(self: Arc<Self>) {
@@ -45,17 +63,75 @@ pub fn wait<T>(pending: Pending<T>) -> Result<T, Error> {
     }
     let waker = Waker::from(Arc::new(Unpark(thread::current())));
     let mut context = Context::from_waker(&waker);
-    let mut pending = pin!(pending);
+    let mut future = pin!(future);
     let start = Instant::now();
     loop {
-        if let Poll::Ready(answer) = pending.as_mut().poll(&mut context) {
-            return answer.expect("a request without an answer");
+        if let Poll::Ready(answer) = future.as_mut().poll(&mut context) {
+            return Some(answer);
         }
-        let left = LIMIT.checked_sub(start.elapsed());
-        thread::park_timeout(left.expect("a request without an answer in a minute"));
+        thread::park_timeout(limit.checked_sub(start.elapsed())?);
     }
 }
 
 pub fn open(worker: &ImageWorker, name: &str) -> Result<Opened, Error> {
     wait(worker.open(fixture(name), STAGE))
+}
+
+/// A media worker without a window: it decodes the picture and shows it nowhere. It is always muted.
+pub struct Media {
+    worker: MediaWorker,
+    news: Receiver<News>,
+}
+
+impl Media {
+    /// Starts to play a file.
+    pub fn open(path: &Path) -> Self {
+        let (worker, news) = MediaWorker::start(env!("CARGO_BIN_EXE_leview").into());
+        worker.send(MediaCommand::Mute { value: true });
+        worker.send(MediaCommand::Load {
+            path: WidePath::from(path),
+            paused: false,
+            start_ms: 0,
+            video: true,
+            window: None,
+        });
+        Self { worker, news }
+    }
+
+    pub fn send(&self, command: MediaCommand) {
+        self.worker.send(command);
+    }
+
+    /// The next news, or nothing if there are none for that long.
+    pub fn next(&mut self, limit: Duration) -> Option<News> {
+        block_on(self.news.recv(), limit).map(|news| news.expect("the news have ended"))
+    }
+
+    /// Passes over the news until one of them says what is expected. A failure or a silence is not.
+    pub fn until<T>(&mut self, mut wanted: impl FnMut(&News) -> Option<T>) -> T {
+        loop {
+            let news = self.next(LIMIT).expect("the worker says nothing");
+            if let Some(found) = wanted(&news) {
+                return found;
+            }
+            if let News::Failed(error) = news {
+                panic!("it failed: {error}");
+            }
+        }
+    }
+
+    pub fn until_event<T>(&mut self, mut wanted: impl FnMut(&MediaEvent) -> Option<T>) -> T {
+        self.until(|news| match news {
+            News::Event(event) => wanted(event),
+            _ => None,
+        })
+    }
+
+    /// Why the file cannot be opened.
+    pub fn failure(&mut self) -> Error {
+        self.until(|news| match news {
+            News::Failed(error) => Some(error.clone()),
+            _ => None,
+        })
+    }
 }

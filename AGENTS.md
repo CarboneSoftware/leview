@@ -15,15 +15,15 @@ Run them from the repository root. Phase 01 creates them unless another phase is
 | Purpose | Command |
 | --- | --- |
 | Check that the tools are installed | `cargo xtask doctor` |
-| Download mpv and FFmpeg, prepare libheif | `cargo xtask fetch-native` (phase 03) |
-| Create the sample files for tests | `cargo xtask fixtures` (phase 02) |
+| Download mpv and FFmpeg, prepare libheif | `cargo xtask fetch-native` (libheif in phase 09) |
+| Create the sample files for tests | `cargo xtask fixtures` |
 | Run | `cargo run -p leview --release -- <file>` |
 | Format | `cargo fmt --all` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Unit, interface and integration tests | `cargo test --workspace --exclude leview-e2e` (needs the sample files) |
 | End-to-end tests | `cargo test -p leview-e2e -- --test-threads=1` |
 | Sample files and all of the above checks | `cargo xtask check` (`--no-e2e` skips the end-to-end tests) |
-| Measure speed and memory | `cargo xtask bench <scenario>`: `image` (phase 02). Opens windows |
+| Measure speed and memory | `cargo xtask bench <scenario>`: `image`, `video`. Opens windows |
 | Make the icon after changing `leview.svg` | `cargo xtask icon` |
 | Build the installer | `cargo xtask dist` (phase 07) |
 | Rehearse a release | `cargo xtask release <version> --dry-run` (phase 07) |

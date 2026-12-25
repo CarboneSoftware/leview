@@ -4,6 +4,10 @@ use gpui::{App, Div, ElementId, FocusHandle, InteractiveElement, Styled, Window,
 
 use super::tokens::{Theme, space};
 
+/// The key context of a control. While one has the focus, the keys that move or press it are not shortcuts
+/// of the view.
+pub const CONTROL: &str = "Control";
+
 /// Thickness of the ring, in design pixels.
 const WIDTH: f32 = space::S2;
 

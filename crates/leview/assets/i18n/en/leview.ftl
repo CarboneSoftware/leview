@@ -30,4 +30,26 @@ error-too-large-text = Leview opens images of up to 1 GB, 268 megapixels and 65,
 error-failed-title = Leview couldn’t open this file
 error-failed-text = Another program may be using it, or the computer is short of memory. Try again in a moment.
 
-image-loading = Opening…
+file-loading = Opening…
+
+notice-dismiss = Dismiss
+
+player-position = Position
+player-play = Play
+player-pause = Pause
+player-play-again = Play again
+player-elapsed = Elapsed time
+player-remaining = Remaining time. Click to show the total
+player-total = Total time. Click to show the remaining
+player-mute = Mute
+player-unmute = Unmute
+player-volume = Volume
+player-full-screen = Full screen
+player-exit-full-screen = Exit full screen
+player-sound-unsupported = The sound of this video isn’t supported. Only the picture will play.
+player-damaged = The video is damaged from { $time } and can’t continue.
+
+shortcut-play = Space
+shortcut-mute = M
+shortcut-full-screen = F11
+shortcut-exit-full-screen = Esc

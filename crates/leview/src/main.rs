@@ -4,6 +4,10 @@
 mod app;
 mod assets;
 mod i18n;
+mod media_worker;
+mod opening;
+mod player;
+mod preferences;
 mod ui;
 mod viewer;
 mod windows;
@@ -14,17 +18,19 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::{env, io, path};
 
-use gpui::{Application, QuitMode};
+use gpui::{Application, Platform, QuitMode};
 use gpui_platform_windows::WindowsPlatform;
 use leview_core::ipc::{OpenRequest, WidePath};
-use leview_core::trace;
+use leview_core::{Error, trace};
 use leview_win::instance::{self, Instance};
 use leview_win::process::{self, WORKER_ARGUMENT};
 use leview_win::window::main_screen;
 
-use crate::viewer::image::Opening;
+use crate::app::Start;
+use crate::opening::Opening;
+use crate::player::Pointer;
+use crate::preferences::{Reading, data_folder};
 use crate::windows::media::first_stage;
-use crate::workers::ImageWorker;
 
 fn main() -> anyhow::Result<()> {
     // Before anything that could load a library.
@@ -40,12 +46,22 @@ fn main() -> anyhow::Result<()> {
 
 /// A worker process, which has no window.
 fn work(kind: &OsString) -> anyhow::Result<()> {
-    if kind != "image" {
-        anyhow::bail!("there are no workers of that kind");
-    }
-    trace::init("image");
-    trace::event("process_start");
-    leview_image::run().inspect_err(|error| trace::failure("worker_failed", error))?;
+    let outcome = match kind.to_str() {
+        Some("image") => {
+            trace::init("image");
+            trace::event("process_start");
+            leview_image::run().map_err(Error::from)
+        }
+        Some("media") => {
+            trace::init("media");
+            trace::event("process_start");
+            let library = env::current_exe()?.with_file_name(leview_media::LIBRARY);
+            let cache = data_folder().map(|folder| folder.join("shaders"));
+            leview_media::run(&library, cache.as_deref())
+        }
+        _ => anyhow::bail!("there are no workers of that kind"),
+    };
+    outcome.inspect_err(|error| trace::failure("worker_failed", error))?;
     Ok(())
 }
 
@@ -75,23 +91,29 @@ fn show(paths: Vec<PathBuf>) -> anyhow::Result<()> {
     let handed = listener.map(app::listen);
 
     // Everything that takes time to be ready starts before GPUI, and goes on while it starts.
+    let settings = Reading::start();
     let mut files = Vec::new();
     if !paths.is_empty()
         && let Some(screen) = main_screen()
-        && let Ok(program) = env::current_exe()
     {
-        let worker = ImageWorker::start(program);
-        let path = paths.remove(0);
-        files.push(Opening::early(path, first_stage(screen), Box::new(worker)));
+        files.push(Opening::early(paths.remove(0), first_stage(screen)));
     }
     files.extend(paths.into_iter().map(Opening::from));
 
     let platform = WindowsPlatform::new(false)
         .inspect_err(|error| trace::failure("platform_failed", error))?;
-    Application::with_platform(Rc::new(platform))
+    let platform = Rc::new(platform);
+    let pointer = platform.clone();
+    let start = Start {
+        files,
+        handed,
+        settings,
+        pointer: Pointer(Rc::new(move || pointer.hide_cursor_until_mouse_moves())),
+    };
+    Application::with_platform(platform)
         .with_assets(assets::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| app::start(files, handed, cx));
+        .run(move |cx| app::start(start, cx));
     Ok(())
 }
 

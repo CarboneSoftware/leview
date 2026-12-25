@@ -1,3 +1,7 @@
 //! Plays video and audio with libmpv, and exports them with FFmpeg.
-//!
-//! Its first part arrives with the media worker.
+
+mod length;
+mod mpv;
+mod worker;
+
+pub use worker::{LIBRARY, run};

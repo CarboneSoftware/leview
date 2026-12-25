@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PWSTR;
 
-fn native(window: NonZeroIsize) -> HWND {
+pub(crate) fn native(window: NonZeroIsize) -> HWND {
     HWND(window.get() as *mut _)
 }
 

@@ -1,21 +1,24 @@
 //! The window of one file. Without a file it is the start screen.
 
-use gpui::prelude::FluentBuilder;
+use std::path::PathBuf;
+
 use gpui::{
-    App, AppContext, Bounds, Context, DragMoveEvent, Entity, ExternalPaths, FileDropEvent,
-    FocusHandle, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
-    SharedString, Size, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div,
-    px, size,
+    AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, ExternalPaths,
+    FileDropEvent, FocusHandle, InteractiveElement, IntoElement, ParentElement, PathPromptOptions,
+    Render, SharedString, Size, Styled, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    canvas, div, px, size,
 };
-use leview_core::{picture, trace};
+use leview_core::{Error, ErrorKind, picture, trace};
 use leview_win::window::Screen;
 
 use super::start::{drop_screen, start_screen};
 use crate::app::{self, FocusNext, FocusPrevious, OpenFiles, Origin};
-use crate::ui::frame::{WindowFrame, bring_to_front};
+use crate::opening::{Opening, Source, Sources, received};
+use crate::player::PlayerView;
+use crate::ui::frame::{WindowFrame, bring_to_front, stage};
 use crate::ui::tokens::{Theme, size as sizes};
-use crate::viewer::file_error::file_name;
-use crate::viewer::image::{ImageView, Opening};
+use crate::viewer::file_error::{file_error, file_name};
+use crate::viewer::image::{ImageView, LOADING_DELAY, loading, whole_stage};
 
 const APP_NAME: &str = "Leview";
 
@@ -48,10 +51,20 @@ pub fn first_stage(screen: Screen) -> picture::Size {
 
 enum Content {
     Start,
-    File {
-        name: SharedString,
-        view: Entity<ImageView>,
+    File { name: SharedString, view: View },
+}
+
+/// What a window with a file shows.
+enum View {
+    /// It is not known yet what the file is. `late` once it has taken long enough to say so.
+    Opening {
+        late: bool,
+        _tasks: [Task<()>; 2],
     },
+    Image(Entity<ImageView>),
+    /// It covers the whole window and has its own title bar.
+    Player(Entity<PlayerView>),
+    Failed(ErrorKind),
 }
 
 pub struct MediaWindow {
@@ -128,19 +141,100 @@ impl MediaWindow {
         }
     }
 
+    #[cfg(test)]
+    pub fn player(&self) -> Option<&Entity<PlayerView>> {
+        match &self.content {
+            Content::File {
+                view: View::Player(player),
+                ..
+            } => Some(player),
+            _ => None,
+        }
+    }
+
     pub fn is_start_screen(&self) -> bool {
         matches!(self.content, Content::Start)
     }
 
     /// Shows a file in this window, instead of what it had.
     pub fn show(&mut self, file: Opening, window: &mut Window, cx: &mut Context<Self>) {
-        let name = file_name(&file.path);
+        let Opening { path, early } = file;
+        let name = file_name(&path);
         window.set_window_title(&format!("{name} - {APP_NAME}"));
         // The control that had the focus may be gone.
         window.focus(&self.focus, cx);
         self.held_files = None;
-        let view = cx.new(|cx| ImageView::new(file, window, cx));
-        self.content = Content::File { name, view };
+        let mut source = early.unwrap_or_else(|| {
+            let sources = cx.global::<Sources>().0.clone();
+            sources(path.clone(), whole_stage(window))
+        });
+        // One that started before the window is usually known by now.
+        let known = source.try_recv().transpose();
+        self.content = Content::File {
+            name,
+            view: View::Opening {
+                late: false,
+                _tasks: [Task::ready(()), Task::ready(())],
+            },
+        };
+        if let Some(source) = known {
+            self.opened(path, received(source), window, cx);
+            return;
+        }
+        let waiting = cx.spawn_in(window, async move |this, cx| {
+            let source = received(source.await);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.opened(path, source, window, cx);
+            });
+        });
+        let slow = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LOADING_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Content::File {
+                    view: View::Opening { late, .. },
+                    ..
+                } = &mut this.content
+                {
+                    *late = true;
+                    cx.notify();
+                }
+            });
+        });
+        if let Content::File {
+            view: View::Opening { _tasks, .. },
+            ..
+        } = &mut self.content
+        {
+            *_tasks = [waiting, slow];
+        }
+        cx.notify();
+    }
+
+    /// Shows the file with what opens it.
+    fn opened(
+        &mut self,
+        path: PathBuf,
+        source: Result<Source, Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Content::File { name, view } = &mut self.content else {
+            return;
+        };
+        let late = matches!(view, View::Opening { late: true, .. });
+        *view = match source {
+            Ok(Source::Image(source, opened)) => {
+                let name = name.clone();
+                View::Image(cx.new(|cx| ImageView::new(name, source, opened, late, window, cx)))
+            }
+            Ok(Source::Video(worker, news)) => {
+                View::Player(cx.new(|cx| PlayerView::new(path, worker, news, late, window, cx)))
+            }
+            Err(error) => {
+                trace::failure("open_failed", &error);
+                View::Failed(error.kind)
+            }
+        };
         cx.notify();
     }
 
@@ -180,24 +274,37 @@ impl MediaWindow {
 
 impl Render for MediaWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = match &self.content {
-            Content::Start => APP_NAME.into(),
-            Content::File { name, .. } => name.clone(),
+        let in_frame = |title, view: AnyElement, cx: &App| {
+            WindowFrame::new(title, stage(cx).child(view)).into_any_element()
         };
-        let stage = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .justify_center()
-            .overflow_hidden()
-            .bg(Theme::of(cx).colours.stage)
-            .map(|stage| match (&self.content, self.held_files) {
-                (Content::Start, Some(files)) => stage.child(drop_screen(files, cx)),
-                (Content::Start, None) => stage.child(start_screen(cx)),
-                (Content::File { view, .. }, _) => stage.child(view.clone()),
-            });
+        let content = match &self.content {
+            Content::Start => {
+                let screen = match self.held_files {
+                    Some(files) => drop_screen(files, cx).into_any_element(),
+                    None => start_screen(cx).into_any_element(),
+                };
+                in_frame(APP_NAME.into(), screen, cx)
+            }
+            Content::File { name, view } => {
+                let view = match view {
+                    View::Player(player) => return self.whole(player.clone(), cx),
+                    View::Image(image) => image.clone().into_any_element(),
+                    View::Opening { late: true, .. } => loading(cx).into_any_element(),
+                    View::Opening { late: false, .. } => Empty.into_any_element(),
+                    View::Failed(reason) => {
+                        file_error(name.clone(), *reason, cx).into_any_element()
+                    }
+                };
+                in_frame(name.clone(), view, cx)
+            }
+        };
+        self.whole(content, cx)
+    }
+}
 
+impl MediaWindow {
+    /// What every window answers to, around what it shows.
+    fn whole(&self, content: impl IntoElement, cx: &mut Context<Self>) -> Div {
         div()
             .relative()
             .size_full()
@@ -212,7 +319,7 @@ impl Render for MediaWindow {
                 }),
             )
             .on_drop(cx.listener(Self::drop_files))
-            .child(WindowFrame::new(title, stage))
+            .child(content)
             .child(files_left(cx))
     }
 }
@@ -236,19 +343,15 @@ fn files_left(cx: &mut Context<MediaWindow>) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::path::PathBuf;
-    use std::rc::Rc;
-
     use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowAppearance, point};
     use leview_core::ErrorKind;
-    use serde_json::Value;
 
     use super::*;
     use crate::i18n::Language;
-    use crate::ui::testing::press;
+    use crate::opening::testing::{Fakes, use_fake_files};
+    use crate::ui::testing::{assert_announced, focused, press};
     use crate::ui::tokens::{Mode, STRONG, space};
-    use crate::viewer::image::testing::{Asked, answer, use_fake_images};
+    use crate::viewer::image::testing::{Shared, answer};
 
     fn open<'a>(
         path: Option<&str>,
@@ -262,14 +365,10 @@ mod tests {
     fn open_with_images<'a>(
         path: Option<&str>,
         cx: &'a mut TestAppContext,
-    ) -> (
-        Entity<MediaWindow>,
-        Rc<RefCell<Asked>>,
-        &'a mut VisualTestContext,
-    ) {
-        let asked = cx.update(|cx| {
+    ) -> (Entity<MediaWindow>, Shared, &'a mut VisualTestContext) {
+        let Fakes { images, .. } = cx.update(|cx| {
             app::init(Language::English, cx);
-            use_fake_images(cx)
+            use_fake_files(cx)
         });
         let (media, cx) = cx.add_window_view(|window, cx| {
             let mut media = MediaWindow::new(window, cx);
@@ -279,49 +378,7 @@ mod tests {
             media
         });
         cx.simulate_accessibility_activation();
-        (media, asked, cx)
-    }
-
-    fn accessibility_tree(cx: &mut VisualTestContext) -> Value {
-        cx.run_until_parked();
-        let tree = cx
-            .update(|window, _| window.debug_a11y_tree_json())
-            .unwrap();
-        serde_json::from_str(&tree).unwrap()
-    }
-
-    /// Role and name of what a screen reader finds, in order.
-    fn announced(cx: &mut VisualTestContext) -> Vec<(String, String)> {
-        let tree = accessibility_tree(cx);
-        let nodes = tree["nodes"].as_object().unwrap();
-        let text = |value: &Value| value.as_str().map(str::to_owned);
-        let mut all: Vec<_> = nodes
-            .values()
-            .filter_map(|node| {
-                let aria = &node["aria"];
-                let name = text(&aria["label"]).or_else(|| text(&aria["value"]))?;
-                Some((text(&aria["role"])?, name))
-            })
-            .collect();
-        all.sort();
-        all
-    }
-
-    fn assert_announced(cx: &mut VisualTestContext, role: &str, name: &str) {
-        let announced = announced(cx);
-        assert!(
-            announced.iter().any(|(r, n)| r == role && n == name),
-            "no {role} \"{name}\" in {announced:?}"
-        );
-    }
-
-    fn focused(cx: &mut VisualTestContext) -> String {
-        let tree = accessibility_tree(cx);
-        let node = &tree["nodes"][tree["gpui_focus"].as_str().unwrap_or_default()];
-        node["aria"]["label"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
+        (media, images, cx)
     }
 
     fn title(cx: &mut VisualTestContext) -> String {
@@ -441,15 +498,18 @@ mod tests {
         let stage = cx.debug_bounds("image").unwrap().size;
         let scale = cx.update(|window, _| window.scale_factor());
         let stage = [stage.width, stage.height].map(|side| (f32::from(side) * scale) as u32);
-        assert_eq!(asked.borrow().opened, [stage]);
-        assert!(asked.borrow().rendered.is_empty(), "it was already right");
+        assert_eq!(asked.lock().unwrap().opened, [stage]);
+        assert!(
+            asked.lock().unwrap().rendered.is_empty(),
+            "it was already right"
+        );
     }
 
     #[gpui::test]
     fn a_large_image_is_drawn_again_when_the_window_changes(cx: &mut TestAppContext) {
         let (_, asked, cx) = open_with_images(Some(r"C:\4000x3000.png"), cx);
         cx.run_until_parked();
-        asked.borrow_mut().hold = true;
+        asked.lock().unwrap().hold = true;
         let scale = cx.update(|window, _| window.scale_factor());
         let resize = |width: f32, cx: &mut VisualTestContext| {
             cx.simulate_resize(size(px(width), px(3000.0)));
@@ -459,11 +519,11 @@ mod tests {
         let first = resize(800.0, cx);
         resize(700.0, cx);
         let last = resize(600.0, cx);
-        assert_eq!(asked.borrow().rendered, [first], "one at a time");
+        assert_eq!(asked.lock().unwrap().rendered, [first], "one at a time");
         answer(&asked, Ok);
         cx.run_until_parked();
         assert_eq!(
-            asked.borrow().rendered,
+            asked.lock().unwrap().rendered,
             [first, last],
             "the ones between are left out"
         );
@@ -473,7 +533,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        assert_eq!(asked.borrow().rendered.len(), 2);
+        assert_eq!(asked.lock().unwrap().rendered.len(), 2);
         assert_announced(cx, "Image", "4000x3000.png");
     }
 

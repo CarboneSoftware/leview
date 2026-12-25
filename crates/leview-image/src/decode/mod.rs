@@ -50,6 +50,7 @@ pub fn decode(bytes: &[u8], extension: &str) -> Result<Decoded, Error> {
         }
         FormatId::Tiff => tiff::decode(bytes),
         FormatId::Ico => ico::decode(bytes),
+        _ => Err(failure(ErrorKind::Unsupported, "it is not an image")),
     }))
     .unwrap_or_else(|panic| {
         let text = panic

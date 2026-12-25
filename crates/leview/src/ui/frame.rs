@@ -3,13 +3,13 @@
 use std::num::NonZeroIsize;
 
 use gpui::{
-    AccessibleAction, AnyElement, App, ClickEvent, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea,
-    div, px, text,
+    AccessibleAction, AnyElement, App, ClickEvent, Div, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    WindowControlArea, div, px, text,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::focus::{TabOrder, focus_handle, focus_ring};
+use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
 use super::icon::{Icon, icon};
 use super::tokens::{BODY, STRONG, StyledText, Theme, size, space};
 use crate::i18n::t;
@@ -20,6 +20,18 @@ const CONTROL_WIDTH: f32 = 46.0;
 const CONTROL_ICON: f32 = 16.0;
 /// Their focus ring is drawn inside, because they touch the edge of the window.
 const CONTROL_RING: f32 = -1.0;
+
+/// The part of a window below its title bar, with something in the middle.
+pub fn stage(cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .bg(Theme::of(cx).colours.stage)
+}
 
 /// A title bar with a view below it, which takes the rest of the window.
 #[derive(IntoElement)]
@@ -38,7 +50,7 @@ impl WindowFrame {
 }
 
 impl RenderOnce for WindowFrame {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = Theme::of(cx).colours;
         div()
             .flex()
@@ -47,41 +59,55 @@ impl RenderOnce for WindowFrame {
             .bg(colours.surface)
             .text(BODY)
             .text_color(colours.text)
-            .child(title_bar(self.title, window, cx))
+            .child(TitleBar::new(self.title))
             .child(div().flex().flex_1().min_h_0().child(self.body))
     }
 }
 
-fn title_bar(title: SharedString, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(space::S4))
-        .h(px(size::TITLE_BAR))
-        .child(
-            // Only this part moves the window. GPUI takes the first area under the pointer, so an area
-            // around the buttons would hide theirs.
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .items_center()
-                .pl(px(space::S16))
-                .window_control_area(WindowControlArea::Drag)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text(STRONG)
-                        .child(text!(title)),
-                ),
-        )
-        .child(div().flex().flex_none().ml(px(space::S4)).children(
-            WindowControl::ALL.map(|control| control.render(window, cx).into_any_element()),
-        ))
+/// The name of what is in the window, and the buttons of the window.
+#[derive(IntoElement)]
+pub struct TitleBar {
+    title: SharedString,
+}
+
+impl TitleBar {
+    pub fn new(title: SharedString) -> Self {
+        Self { title }
+    }
+}
+
+impl RenderOnce for TitleBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(space::S4))
+            .h(px(size::TITLE_BAR))
+            .child(
+                // Only this part moves the window. GPUI takes the first area under the pointer, so an area
+                // around the buttons would hide theirs.
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .pl(px(space::S16))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text(STRONG)
+                            .child(text!(self.title)),
+                    ),
+            )
+            .child(div().flex().flex_none().ml(px(space::S4)).children(
+                WindowControl::ALL.map(|control| control.render(window, cx).into_any_element()),
+            ))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +159,7 @@ impl WindowControl {
             .aria_label(t(cx, label))
             .window_control_area(self.area())
             .track_focus(&focus)
+            .key_context(CONTROL)
             .relative()
             .flex()
             .items_center()
@@ -178,7 +205,7 @@ pub fn bring_to_front(window: &Window) {
     }
 }
 
-fn native_handle(window: &Window) -> Option<NonZeroIsize> {
+pub fn native_handle(window: &Window) -> Option<NonZeroIsize> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd),
         _ => None,

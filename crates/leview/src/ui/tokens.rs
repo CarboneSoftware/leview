@@ -8,7 +8,9 @@
     )
 )]
 
-use gpui::{App, FontWeight, Global, Rgba, Styled, WindowAppearance, px};
+use std::sync::Arc;
+
+use gpui::{App, BoxShadow, FontFeatures, FontWeight, Global, Rgba, Styled, WindowAppearance, px};
 
 /// Theme in use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,6 +343,14 @@ impl Theme {
         *cx.global::<Self>()
     }
 
+    /// The shadow of what is over a view.
+    pub fn shadow(&self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow::new(px(0.0), px(space::S2), self.colours.shadow.into())
+                .blur_radius(px(space::S8)),
+        ]
+    }
+
     /// Repaints every window if Windows changed between light and dark.
     pub fn follow(appearance: WindowAppearance, cx: &mut App) {
         let mode = Mode::from(appearance);
@@ -419,6 +429,11 @@ pub trait StyledText: Styled + Sized {
             .text_size(px(style.size))
             .line_height(px(style.line))
             .font_weight(FontWeight(style.weight))
+    }
+
+    /// Digits of the same width, so that a time does not move while it changes.
+    fn tabular(self) -> Self {
+        self.font_features(FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])))
     }
 }
 

@@ -12,8 +12,9 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{STAGE, fixture, open, wait, worker};
+use common::{Media, STAGE, fixture, open, sample, wait, worker};
 use leview_core::ErrorKind;
+use leview_core::ipc::MediaEvent;
 use leview_win::process;
 
 /// Waits until this many workers are running, and returns them.
@@ -66,4 +67,24 @@ fn a_worker_reserves_little_is_replaced_and_ends_with_its_window() {
     drop(worker);
     workers(0);
     drop(pending);
+
+    // Another program ends the worker of a video, and the other video goes on (P03/AC-4).
+    let path = sample("video", "long.mkv");
+    let mut first = Media::open(&path);
+    let ended = workers(1)[0];
+    let mut second = Media::open(&path);
+    let both = workers(2);
+    for media in [&mut first, &mut second] {
+        media.until_event(|event| matches!(event, MediaEvent::FirstFrame).then_some(()));
+    }
+    end(ended);
+    assert_eq!(first.failure().kind, ErrorKind::Damaged);
+    let left = workers(1);
+    assert!(both.contains(&left[0]) && left[0] != ended);
+    second.until_event(|event| match event {
+        MediaEvent::Time { ms } => (*ms >= 2_000).then_some(()),
+        _ => None,
+    });
+    drop(second);
+    workers(0);
 }

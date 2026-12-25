@@ -3,8 +3,11 @@
 mod bench;
 mod check;
 mod doctor;
+mod download;
+mod fetch_native;
 mod fixtures;
 mod icon;
+mod videos;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -14,6 +17,8 @@ Commands:
   cargo xtask doctor            Check that the tools are installed. Installs nothing
   cargo xtask check [--no-e2e]  Format, clippy, tests and end-to-end tests
   cargo xtask bench image       Time and memory of an image of 12 megapixels. Opens windows
+  cargo xtask bench video       First frame, dropped frames and memory of a 1080p video. Opens windows
+  cargo xtask fetch-native      Download libmpv and FFmpeg, and place them beside the program
   cargo xtask fixtures          Make and download the sample files of the tests
   cargo xtask icon              Make the .ico of the application from its SVG";
 
@@ -25,6 +30,8 @@ fn main() -> ExitCode {
         ["check"] => check::run(true),
         ["check", "--no-e2e"] => check::run(false),
         ["bench", "image"] => bench::image(),
+        ["bench", "video"] => bench::video(),
+        ["fetch-native"] => fetch_native::run(),
         ["fixtures"] => fixtures::run(),
         ["icon"] => icon::run(),
         _ => {

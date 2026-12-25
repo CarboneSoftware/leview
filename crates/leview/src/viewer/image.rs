@@ -1,29 +1,27 @@
 //! The view of an image: whole if it is larger than the stage, otherwise with its own pixels (FR-08).
 //! Design: `image-viewer-loading` and `image-viewer-transparent`.
 
-use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_channel::oneshot::Canceled;
 use gpui::{
-    App, Bounds, Context, Corners, Global, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, RenderImage, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    canvas, checkerboard, div, fill, point, px, relative, size, text,
+    App, Bounds, Context, Corners, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
+    RenderImage, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas,
+    checkerboard, div, fill, point, px, relative, size, text,
 };
 use image::{Frame, RgbaImage};
 use leview_core::ipc::ImageInfo;
 use leview_core::picture::{Size, fitted};
 use leview_core::{Error, ErrorKind, trace};
 
-use super::file_error::{file_error, file_name};
+use super::file_error::file_error;
 use crate::i18n::t;
+use crate::opening::received;
 use crate::ui::tokens::{Theme, radius, size as sizes, space};
 use crate::workers::{self, ImageWorker, Opened, Pending};
 
 /// An image that takes less than this shows nothing in the meantime, so that the text does not blink.
-const LOADING_DELAY: Duration = Duration::from_millis(200);
+pub const LOADING_DELAY: Duration = Duration::from_millis(200);
 const LOADING_WIDTH: f32 = 240.0;
 /// The line under the text and the thicker part of it.
 const RAIL: f32 = 2.0;
@@ -33,46 +31,12 @@ const GRID_CELL: f32 = 12.0;
 
 /// What draws the images of a window. The tests use another one.
 pub trait ImageSource {
-    fn open(&self, path: PathBuf, fit: Size) -> Pending<Opened>;
     fn render(&self, region: [u32; 4], out: Size) -> Pending<workers::Pixels>;
 }
 
 impl ImageSource for ImageWorker {
-    fn open(&self, path: PathBuf, fit: Size) -> Pending<Opened> {
-        Self::open(self, path, fit)
-    }
-
     fn render(&self, region: [u32; 4], out: Size) -> Pending<workers::Pixels> {
         Self::render(self, region, out)
-    }
-}
-
-/// How to start what draws images.
-pub struct ImageSources(pub Rc<dyn Fn() -> Box<dyn ImageSource>>);
-
-impl Global for ImageSources {}
-
-/// A file on its way to a window.
-pub struct Opening {
-    pub path: PathBuf,
-    /// Its worker and what it was asked, if it did not wait for the window.
-    early: Option<(Box<dyn ImageSource>, Pending<Opened>)>,
-}
-
-impl Opening {
-    /// Starts to open a file before there is a window, whose stage will have `stage` real pixels.
-    pub fn early(path: PathBuf, stage: Size, source: Box<dyn ImageSource>) -> Self {
-        let opened = source.open(path.clone(), stage);
-        Self {
-            path,
-            early: Some((source, opened)),
-        }
-    }
-}
-
-impl From<PathBuf> for Opening {
-    fn from(path: PathBuf) -> Self {
-        Self { path, early: None }
     }
 }
 
@@ -106,22 +70,20 @@ pub struct ImageView {
 }
 
 impl ImageView {
-    pub fn new(file: Opening, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = file_name(&file.path);
-        // The stage is all the window except its title bar.
-        let bounds = window.viewport_size();
-        let room = size(bounds.width, bounds.height - px(sizes::TITLE_BAR));
-        let stage = real_pixels(room, window);
-        let (source, opened) = file.early.unwrap_or_else(|| {
-            let source = (cx.global::<ImageSources>().0)();
-            let opened = source.open(file.path, stage);
-            (source, opened)
-        });
+    /// `opened` is what `source` was asked for this stage. `late` if the user already sees that it is opening.
+    pub fn new(
+        name: SharedString,
+        source: Box<dyn ImageSource>,
+        opened: Pending<Opened>,
+        late: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             name,
             source,
-            state: State::Loading { late: false },
-            stage,
+            state: State::Loading { late },
+            stage: whole_stage(window),
             drawing: None,
             _opening: cx.spawn_in(window, async move |this, cx| {
                 let opened = received(opened.await);
@@ -219,11 +181,6 @@ impl ImageView {
     }
 }
 
-/// An answer that never arrives is one more error.
-fn received<T>(answer: Result<Result<T, Error>, Canceled>) -> Result<T, Error> {
-    answer.unwrap_or_else(|_| Err(Error::new(ErrorKind::Internal, "there is no worker")))
-}
-
 fn to_image(pixels: workers::Pixels) -> Result<Arc<RenderImage>, Error> {
     let [width, height] = pixels.size;
     // GPUI takes blue, green and red in the place of red, green and blue.
@@ -232,7 +189,14 @@ fn to_image(pixels: workers::Pixels) -> Result<Arc<RenderImage>, Error> {
     Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
 }
 
-fn real_pixels(room: gpui::Size<Pixels>, window: &Window) -> Size {
+/// The real pixels of the stage of a window: all of it except its title bar.
+pub fn whole_stage(window: &Window) -> Size {
+    let bounds = window.viewport_size();
+    let room = size(bounds.width, bounds.height - px(sizes::TITLE_BAR));
+    real_pixels(room, window)
+}
+
+pub fn real_pixels(room: gpui::Size<Pixels>, window: &Window) -> Size {
     [room.width, room.height]
         .map(|side| (f32::from(side) * window.scale_factor()).round().max(1.0) as u32)
 }
@@ -307,9 +271,9 @@ fn centred(image: Size, stage: Size, bounds: Bounds<Pixels>, scale: f32) -> Boun
     )
 }
 
-fn loading(cx: &App) -> impl IntoElement {
+pub fn loading(cx: &App) -> impl IntoElement {
     let theme = Theme::of(cx);
-    let label = t(cx, "image-loading");
+    let label = t(cx, "file-loading");
     div()
         .id("loading")
         .debug_selector(|| "loading".to_owned())
@@ -344,7 +308,8 @@ fn loading(cx: &App) -> impl IntoElement {
 /// Images without workers or files, for the tests.
 #[cfg(test)]
 pub mod testing {
-    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
 
     use futures_channel::oneshot;
     use leview_core::formats::FormatId;
@@ -362,7 +327,9 @@ pub mod testing {
         pub hold: bool,
     }
 
-    struct FakeSource(Rc<RefCell<Asked>>);
+    pub type Shared = Arc<Mutex<Asked>>;
+
+    pub struct FakeSource(pub Shared);
 
     fn pixels(size: Size) -> workers::Pixels {
         workers::Pixels {
@@ -371,16 +338,16 @@ pub mod testing {
         }
     }
 
-    fn now<T>(answer: Result<T, Error>) -> Pending<T> {
+    pub fn now<T>(answer: Result<T, Error>) -> Pending<T> {
         let (sender, pending) = oneshot::channel();
         let _ = sender.send(answer);
         pending
     }
 
-    impl ImageSource for FakeSource {
+    impl FakeSource {
         /// The name of the file says what it is: `4000x3000.png`, or the reason of an error.
-        fn open(&self, path: PathBuf, fit: Size) -> Pending<Opened> {
-            self.0.borrow_mut().opened.push(fit);
+        pub fn open(&self, path: PathBuf, fit: Size) -> Pending<Opened> {
+            self.0.lock().unwrap().opened.push(fit);
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
             let failed = |kind| now(Err(Error::new(kind, "a test")));
             if path.extension().is_none_or(|extension| extension != "png") {
@@ -414,9 +381,11 @@ pub mod testing {
                 pixels: pixels(rendered),
             }))
         }
+    }
 
+    impl ImageSource for FakeSource {
         fn render(&self, _: [u32; 4], out: Size) -> Pending<workers::Pixels> {
-            let mut asked = self.0.borrow_mut();
+            let mut asked = self.0.lock().unwrap();
             asked.rendered.push(out);
             if asked.hold {
                 let (sender, pending) = oneshot::channel();
@@ -428,19 +397,9 @@ pub mod testing {
         }
     }
 
-    /// Makes the windows use images without workers. It returns what they ask.
-    pub fn use_fake_images(cx: &mut App) -> Rc<RefCell<Asked>> {
-        let asked = Rc::new(RefCell::new(Asked::default()));
-        let shared = asked.clone();
-        cx.set_global(ImageSources(Rc::new(move || {
-            Box::new(FakeSource(shared.clone()))
-        })));
-        asked
-    }
-
     /// The answer to a drawing that a test holds back.
-    pub fn answer(asked: &RefCell<Asked>, answer: impl FnOnce(Size) -> Result<Size, ErrorKind>) {
-        let mut asked = asked.borrow_mut();
+    pub fn answer(asked: &Mutex<Asked>, answer: impl FnOnce(Size) -> Result<Size, ErrorKind>) {
+        let mut asked = asked.lock().unwrap();
         let sender = asked.waiting.remove(0);
         let size = asked.rendered[asked.rendered.len() - 1 - asked.waiting.len()];
         let answer = answer(size)

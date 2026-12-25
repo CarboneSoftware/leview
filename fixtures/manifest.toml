@@ -2,8 +2,10 @@
 # make them. The rest are made by the command itself. They are used only by the tests and are neither in
 # the repository nor in the installer.
 #
-# Every address points to a fixed commit, and a file with another SHA-256 is refused.
-# "libtiff" is the licence of the same name: free use with its notice.
+# Every address of GitHub points to a fixed commit, and a file with another SHA-256 is refused.
+# "libtiff" is the licence of the same name: free use with its notice. "NASA" is not under copyright in the
+# United States and can be used with credit: NASA's Goddard Space Flight Center Scientific Visualization Studio.
+# That address has no commits; the SHA-256 is what fixes the file.
 
 [[file]]
 name = "image/lossy.webp"
@@ -136,3 +138,9 @@ name = "image/planes.tif"
 url = "https://raw.githubusercontent.com/image-rs/image-tiff/3302936b08e2260d4c66f40f51170efbb1fded4c/tests/images/planar-rgb-u8.tif"
 sha256 = "9dbb14b36318177a412d118dc5b25c96da2eef3eef09749e3eabf734479f6642"
 licence = "libtiff"
+
+[[file]]
+name = "video/wmv3.wmv"
+url = "https://assets.science.nasa.gov/content/dam/science/cds/svs/a010000/a010700/a010787/eclipse_sunset_wmv.wmv"
+sha256 = "3ee79efe04f3d611ce53933e88239a142b25d3a7c0e822816c2b52398183d756"
+licence = "NASA"

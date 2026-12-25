@@ -20,6 +20,7 @@ gpui_platform_windows.workspace = true
 image.workspace = true
 leview-core.workspace = true
 leview-image.workspace = true
+leview-media.workspace = true
 leview-win.workspace = true
 raw-window-handle.workspace = true
 serde.workspace = true

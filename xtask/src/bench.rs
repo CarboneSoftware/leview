@@ -9,11 +9,11 @@ use std::{fs, thread};
 use anyhow::{Context, bail};
 use serde::Deserialize;
 
-use crate::fixtures;
+use crate::{fixtures, videos};
 
 const RUNS: usize = 10;
-/// Longest wait for a window or an image.
-const PATIENCE: Duration = Duration::from_secs(30);
+/// Longest wait for a window, an image or the end of the video.
+const PATIENCE: Duration = Duration::from_secs(90);
 /// Time for a window to finish what it does after its image is on screen.
 const SETTLE: Duration = Duration::from_secs(1);
 
@@ -21,18 +21,17 @@ const SETTLE: Duration = Duration::from_secs(1);
 const COLD_MS: f64 = 1000.0;
 const WARM_MS: f64 = 500.0;
 const MEMORY_MB: f64 = 200.0;
+/// P03/AC-1, P03/AC-2 and P03/AC-3.
+const FIRST_FRAME_MS: f64 = 1500.0;
+const DROPPED_PERCENT: f64 = 0.5;
+const VIDEO_MEMORY_MB: f64 = 300.0;
+/// From here on, a video uses all the memory that it is going to use.
+const STEADY: Duration = Duration::from_secs(10);
 
 /// Time until an image of 12 megapixels is on screen, and the memory it takes.
 pub fn image() -> anyhow::Result<()> {
     fixtures::run()?;
-    let built = Command::new("cargo")
-        .args(["build", "--release", "-p", "leview"])
-        .current_dir(crate::root())
-        .status()
-        .context("cargo could not start")?;
-    if !built.success() {
-        bail!("Leview could not be built");
-    }
+    build()?;
     let images = fixtures::folder().join("image");
     let photo = images.join("photo-12mp.jpg");
     println!(
@@ -41,15 +40,15 @@ pub fn image() -> anyhow::Result<()> {
     );
 
     let (mut cold, mut memory) = (Vec::new(), Vec::new());
-    for run in 0..RUNS {
-        let leview = Leview::start(run, &photo)?;
+    for _ in 0..RUNS {
+        let leview = Leview::start(&photo)?;
         cold.push(leview.wait_for_images(1)? - leview.started);
         thread::sleep(SETTLE);
         memory.push(leview.private_memory()?);
     }
     let mut warm = Vec::new();
-    for run in 0..RUNS {
-        let leview = Leview::start(run, &images.join("sample.png"))?;
+    for _ in 0..RUNS {
+        let leview = Leview::start(&images.join("sample.png"))?;
         leview.wait_for_images(1)?;
         thread::sleep(SETTLE);
         let started = now_us();
@@ -77,6 +76,86 @@ pub fn image() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Time until the first frame of a 1080p video is on screen, and how well one of 60 frames per second plays.
+pub fn video() -> anyhow::Result<()> {
+    fixtures::run()?;
+    build()?;
+    let video = videos::smooth(&fixtures::folder().join("bench"))?;
+    println!(
+        "\nThis opens and closes windows of Leview {} times, for two minutes. Do not use the computer.",
+        RUNS + 2
+    );
+
+    // All the runs share a folder, as those of a user do: what mpv compiles for the graphics card the first
+    // time is kept there.
+    let data = Folder::new()?;
+    fs::write(data.0.join("settings.json"), r#"{"version":1,"volume":0}"#)?;
+    let first_frame = || -> anyhow::Result<u64> {
+        let leview = Leview::start_with(&data.0, &video)?;
+        let time = leview.wait_for("video_first_frame", 1)?.t_us - leview.started;
+        thread::sleep(SETTLE);
+        Ok(time)
+    };
+    let first_ever = first_frame()? as f64 / 1000.0;
+    let mut cold = Vec::new();
+    for _ in 0..RUNS {
+        cold.push(first_frame()? as f64 / 1000.0);
+    }
+
+    let leview = Leview::start_with(&data.0, &video)?;
+    leview.wait_for("video_first_frame", 1)?;
+    thread::sleep(STEADY);
+    let mut memory = Vec::new();
+    for _ in 0..RUNS {
+        memory.push(leview.private_memory()? as f64 / f64::from(1 << 20));
+        thread::sleep(SETTLE);
+    }
+    let dropped: f64 = leview.wait_for("frames_dropped", 1)?.detail.parse()?;
+    let percent = dropped * 100.0 / f64::from(videos::SMOOTH_FRAMES);
+
+    println!("\nH.264 video of 1080p at 60 frames per second, {RUNS} runs.\n");
+    let results = [
+        report(
+            "First frame, with Leview closed",
+            cold,
+            FIRST_FRAME_MS,
+            "ms",
+        ),
+        report(
+            "Private memory of all its processes",
+            memory,
+            VIDEO_MEMORY_MB,
+            "MB",
+        ),
+        percent < DROPPED_PERCENT,
+    ];
+    println!(
+        "{:36} {dropped:6} of {} ({percent:.2} %; target: less than {DROPPED_PERCENT} %)",
+        "Dropped frames",
+        videos::SMOOTH_FRAMES
+    );
+    println!(
+        "{:36} {first_ever:6.0} ms (no target)",
+        "First frame of the first video ever"
+    );
+    if results.contains(&false) {
+        bail!("a target is not met");
+    }
+    Ok(())
+}
+
+fn build() -> anyhow::Result<()> {
+    let built = Command::new("cargo")
+        .args(["build", "--release", "-p", "leview"])
+        .current_dir(crate::root())
+        .status()
+        .context("cargo could not start")?;
+    if !built.success() {
+        bail!("Leview could not be built");
+    }
+    Ok(())
+}
+
 /// Prints the median, which is what counts. It says whether it is under the target.
 fn report(name: &str, mut values: Vec<f64>, target: f64, unit: &str) -> bool {
     values.sort_by(f64::total_cmp);
@@ -90,10 +169,30 @@ fn report(name: &str, mut values: Vec<f64>, target: f64, unit: &str) -> bool {
     median < target
 }
 
-/// A Leview with its own data folder, so it is not the one of the user. It ends with this value.
+/// A temporary folder, which ends with this value.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> anyhow::Result<Self> {
+        let name = format!("leview-bench-{}-{}", std::process::id(), now_us());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir_all(&folder)?;
+        Ok(Self(folder))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A Leview whose data folder is not the one of the user. It ends with this value.
 struct Leview {
     first: Child,
-    folder: PathBuf,
+    /// Of its trace.
+    folder: Folder,
+    data: PathBuf,
     started: u64,
 }
 
@@ -103,31 +202,39 @@ struct Event {
     t_us: u64,
     pid: u32,
     event: String,
+    #[serde(default)]
+    detail: String,
 }
 
 impl Leview {
-    fn start(run: usize, file: &Path) -> anyhow::Result<Self> {
-        let folder = std::env::temp_dir().join(format!(
-            "leview-bench-{}-{run}-{}",
-            std::process::id(),
-            now_us()
-        ));
-        fs::create_dir_all(&folder)?;
+    /// With an empty data folder.
+    fn start(file: &Path) -> anyhow::Result<Self> {
+        let folder = Folder::new()?;
+        let data = folder.0.clone();
+        Self::start_in(folder, data, file)
+    }
+
+    fn start_with(data: &Path, file: &Path) -> anyhow::Result<Self> {
+        Self::start_in(Folder::new()?, data.to_owned(), file)
+    }
+
+    fn start_in(folder: Folder, data: PathBuf, file: &Path) -> anyhow::Result<Self> {
         let started = now_us();
-        let first = command(&folder, file).spawn()?;
+        let first = command(&folder.0, &data, file).spawn()?;
         Ok(Self {
             first,
             folder,
+            data,
             started,
         })
     }
 
     fn command(&self, file: &Path) -> Command {
-        command(&self.folder, file)
+        command(&self.folder.0, &self.data, file)
     }
 
     fn events(&self) -> Vec<Event> {
-        let trace = fs::read_to_string(self.folder.join("trace.jsonl")).unwrap_or_default();
+        let trace = fs::read_to_string(self.folder.0.join("trace.jsonl")).unwrap_or_default();
         // The last line may be half written.
         trace
             .lines()
@@ -137,19 +244,24 @@ impl Leview {
 
     /// When the image number `count` was on screen.
     fn wait_for_images(&self, count: usize) -> anyhow::Result<u64> {
+        Ok(self.wait_for("image_visible", count)?.t_us)
+    }
+
+    /// The event number `count` with this name.
+    fn wait_for(&self, name: &str, count: usize) -> anyhow::Result<Event> {
         let start = Instant::now();
         while start.elapsed() < PATIENCE {
             if let Some(event) = self
                 .events()
                 .into_iter()
-                .filter(|event| event.event == "image_visible")
+                .filter(|event| event.event == name)
                 .nth(count - 1)
             {
-                return Ok(event.t_us);
+                return Ok(event);
             }
             thread::sleep(Duration::from_millis(10));
         }
-        bail!("the image did not appear")
+        bail!("{name} did not happen")
     }
 
     fn private_memory(&self) -> anyhow::Result<usize> {
@@ -170,15 +282,14 @@ impl Drop for Leview {
         // Its workers end with it.
         let _ = self.first.kill();
         let _ = self.first.wait();
-        let _ = fs::remove_dir_all(&self.folder);
     }
 }
 
-fn command(folder: &Path, file: &Path) -> Command {
+fn command(folder: &Path, data: &Path, file: &Path) -> Command {
     let mut command = Command::new(crate::root().join("target/release/leview.exe"));
     command
         .arg(file)
-        .env("LEVIEW_DATA_DIR", folder)
+        .env("LEVIEW_DATA_DIR", data)
         .env("LEVIEW_TRACE", folder.join("trace.jsonl"));
     command
 }

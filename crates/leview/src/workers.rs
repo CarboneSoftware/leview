@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use futures_channel::oneshot;
-use leview_core::formats::{self, HEAD_BYTES};
+use leview_core::formats::{self, Family, FormatInfo, HEAD_BYTES};
 use leview_core::ipc::{Done, ImageCommand, ImageInfo, Reply, Request, read_line, write_message};
 use leview_core::limits::{IMAGE_WORKER_BYTES, check_file_size, check_image_size};
 use leview_core::picture::{self, Size};
@@ -22,11 +22,11 @@ use leview_win::process::{Pipes, Worker};
 use leview_win::shm::Section;
 use serde::de::DeserializeOwned;
 
-/// Processor time after which a worker is taken as lost in a broken file. The largest pictures need much
-/// less, and waiting for a slow disk does not count.
-const PATIENCE: Duration = Duration::from_secs(60);
+/// Processor time without an answer after which a worker is taken as lost in a broken file. The largest
+/// pictures need much less, and waiting for a slow disk does not count.
+pub const PATIENCE: Duration = Duration::from_secs(60);
 /// How often that time is looked at.
-const WATCH: Duration = Duration::from_secs(1);
+pub const WATCH: Duration = Duration::from_secs(1);
 
 /// Something that arrives later, or never if nobody can give it any more.
 pub type Pending<T> = oneshot::Receiver<Result<T, Error>>;
@@ -209,7 +209,10 @@ impl Supervisor {
     fn start(&mut self) -> Result<&mut Process, Error> {
         let (worker, Pipes { requests, replies }) =
             Worker::start(&self.program, "image", IMAGE_WORKER_BYTES)?;
-        listen(worker.id(), replies, self.events.clone())?;
+        let (process, events) = (worker.id(), self.events.clone());
+        listen(replies, move |line| {
+            events.send(Event::Said(process, line)).is_ok()
+        })?;
         Ok(self.process.insert(Process {
             worker,
             requests,
@@ -354,16 +357,20 @@ fn answer<T>(reply: oneshot::Sender<Result<T, Error>>, result: Result<T, Failure
     false
 }
 
-/// Reads what a process writes, in a thread of its own, until it closes.
-fn listen(process: u32, replies: PipeReader, events: Sender<Event>) -> std::io::Result<()> {
+/// Reads what a process writes, in a thread of its own, until it closes. `tell` gets each line, and nothing at
+/// the end. It says whether there is still someone to listen.
+pub fn listen(
+    replies: PipeReader,
+    tell: impl Fn(Option<Vec<u8>>) -> bool + Send + 'static,
+) -> std::io::Result<()> {
     thread::Builder::new()
-        .name("image worker replies".to_owned())
+        .name("worker replies".to_owned())
         .spawn(move || {
             let mut replies = BufReader::new(replies);
             loop {
                 let line = read_line(&mut replies).ok().flatten();
                 let closed = line.is_none();
-                if events.send(Event::Said(process, line)).is_err() || closed {
+                if !tell(line) || closed {
                     break;
                 }
             }
@@ -371,17 +378,30 @@ fn listen(process: u32, replies: PipeReader, events: Sender<Event>) -> std::io::
     Ok(())
 }
 
-/// Opens a file for a worker, if it seems one that Leview knows. Only its first bytes are read here.
+/// Says what a file is by its first bytes, which are the only ones that are read here.
+pub fn recognise(path: &Path) -> Result<&'static FormatInfo, Error> {
+    Ok(read_head(path)?.2)
+}
+
+/// Opens a file for a worker, if it seems an image that Leview knows.
 fn open_file(path: &Path) -> Result<(File, String), Error> {
-    let file = file::open(path)?;
+    let (file, extension, format) = read_head(path)?;
+    if format.family != Family::Image {
+        return Err(Error::new(ErrorKind::Unsupported, "it is not an image"));
+    }
     check_file_size(file.metadata()?.len())?;
+    Ok((file, extension))
+}
+
+fn read_head(path: &Path) -> Result<(File, String, &'static FormatInfo), Error> {
+    let file = file::open(path)?;
     let extension = path
         .extension()
         .map(|extension| extension.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     let mut head = Vec::with_capacity(HEAD_BYTES);
     (&file).take(HEAD_BYTES as u64).read_to_end(&mut head)?;
-    formats::identify(&head, &extension)
+    let format = formats::identify(&head, &extension)
         .map_err(|kind| Error::new(kind, "its first bytes are of no known format"))?;
-    Ok((file, extension))
+    Ok((file, extension, format))
 }

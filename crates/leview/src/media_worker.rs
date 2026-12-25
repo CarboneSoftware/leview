@@ -1,0 +1,289 @@
+//! The UI side of the media worker: starts it, sends it commands and passes on what it says
+//! (architecture, section 5.3).
+//!
+//! It depends only on `workers`, so that the tests can use it with real workers.
+
+use std::collections::VecDeque;
+use std::io::PipeWriter;
+use std::mem::{Discriminant, discriminant};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use futures_channel::mpsc::{Receiver as NewsReceiver, Sender as NewsSender, channel};
+use leview_core::ipc::{Done, MediaCommand, MediaEvent, Reply, Request, write_message};
+use leview_core::limits::MEDIA_WORKER_BYTES;
+use leview_core::{Error, ErrorKind, trace};
+use leview_win::process::{Pipes, Worker};
+use serde::Deserialize;
+
+use super::workers::{PATIENCE, WATCH, listen};
+
+/// Messages of the worker that can wait for this process. After them, the worker waits.
+const WAITING_NEWS: usize = 256;
+/// How long to wait before looking again whether there is room for another.
+const ROOM: Duration = Duration::from_millis(5);
+
+/// What the player needs to know.
+#[derive(Debug)]
+pub enum News {
+    Event(MediaEvent),
+    /// The last point that was asked for is on screen. From here on, positions are true again.
+    Arrived,
+    /// The file cannot be opened, or its worker has ended. Nothing comes after this.
+    Failed(Error),
+}
+
+/// A line of the worker.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Message {
+    Event(MediaEvent),
+    Reply(Reply<Done>),
+}
+
+enum Task {
+    Command(MediaCommand),
+    /// What the process writes: a line, or nothing if it has closed.
+    Said(Option<Vec<u8>>),
+}
+
+/// The process, which either side can end.
+#[derive(Default)]
+struct Shared {
+    worker: Option<Worker>,
+    closed: bool,
+}
+
+type Process = Arc<Mutex<Shared>>;
+
+/// The media worker of a window. Dropping it ends the process at once, whatever it is doing.
+pub struct MediaWorker {
+    tasks: Sender<Task>,
+    process: Process,
+}
+
+impl MediaWorker {
+    /// Starts `program` as a media worker. It waits for nothing: errors come as news.
+    pub fn start(program: PathBuf) -> (Self, NewsReceiver<News>) {
+        let (tasks, received) = mpsc::channel();
+        let (news, receiver) = channel(WAITING_NEWS);
+        let process = Process::default();
+        let supervisor = Supervisor {
+            process: process.clone(),
+            unread: Arc::default(),
+            news,
+            sent: Vec::new(),
+            waiting: VecDeque::new(),
+            last_id: 0,
+        };
+        let own_tasks = tasks.clone();
+        // If there is no thread, the news end, which is an error.
+        let _ = thread::Builder::new()
+            .name("media worker".to_owned())
+            .spawn(move || supervisor.run(program, own_tasks, received));
+        (Self { tasks, process }, receiver)
+    }
+
+    /// Sends a command. If there are others of its kind waiting, it takes their place.
+    pub fn send(&self, command: MediaCommand) {
+        // Without a thread, the news have ended too.
+        let _ = self.tasks.send(Task::Command(command));
+    }
+}
+
+impl Drop for MediaWorker {
+    fn drop(&mut self) {
+        let mut process = lock(&self.process);
+        process.closed = true;
+        process.worker = None;
+    }
+}
+
+fn lock(process: &Process) -> std::sync::MutexGuard<'_, Shared> {
+    process.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn is_jump(command: &MediaCommand) -> bool {
+    matches!(command, MediaCommand::Seek { .. })
+}
+
+/// A command without an answer yet.
+struct Sent {
+    id: u64,
+    kind: Discriminant<MediaCommand>,
+    is_load: bool,
+    is_jump: bool,
+    /// Processor time that the worker had used when it was sent.
+    at: Duration,
+}
+
+/// The thread that talks to the process.
+struct Supervisor {
+    process: Process,
+    /// Lines that were read and that this thread has not seen yet.
+    unread: Arc<AtomicUsize>,
+    news: NewsSender<News>,
+    /// One of each kind at most, so that the pipe is never full and a jump does not wait for older ones.
+    sent: Vec<Sent>,
+    waiting: VecDeque<MediaCommand>,
+    last_id: u64,
+}
+
+impl Supervisor {
+    fn run(mut self, program: PathBuf, tasks: Sender<Task>, received: Receiver<Task>) {
+        if let Err(error) = self.serve(program, tasks, &received) {
+            let closed = {
+                let mut process = lock(&self.process);
+                process.worker = None;
+                process.closed
+            };
+            // The window ends the process when it closes: that is not a failure.
+            if !closed {
+                trace::failure("media_failed", &error);
+                self.tell(News::Failed(error));
+            }
+        }
+    }
+
+    /// Works until the process ends or cannot go on, which is always an error.
+    fn serve(
+        &mut self,
+        program: PathBuf,
+        tasks: Sender<Task>,
+        received: &Receiver<Task>,
+    ) -> Result<(), Error> {
+        let (
+            worker,
+            Pipes {
+                mut requests,
+                replies,
+            },
+        ) = Worker::start(&program, "media", MEDIA_WORKER_BYTES)?;
+        {
+            let mut process = lock(&self.process);
+            if process.closed {
+                return Err(Error::new(ErrorKind::Internal, "the window has closed"));
+            }
+            process.worker = Some(worker);
+        }
+        let unread = self.unread.clone();
+        listen(replies, move |line| {
+            while unread.load(Ordering::Relaxed) >= WAITING_NEWS {
+                thread::sleep(ROOM);
+            }
+            unread.fetch_add(1, Ordering::Relaxed);
+            tasks.send(Task::Said(line)).is_ok()
+        })?;
+
+        loop {
+            match received.recv_timeout(WATCH) {
+                Ok(Task::Command(command)) => {
+                    self.waiting
+                        .retain(|other| discriminant(other) != discriminant(&command));
+                    self.waiting.push_back(command);
+                    self.send(&mut requests)?;
+                }
+                Ok(Task::Said(line)) => {
+                    self.unread.fetch_sub(1, Ordering::Relaxed);
+                    let line =
+                        line.ok_or_else(|| Error::new(ErrorKind::Damaged, "the worker has ended"))?;
+                    self.hear(&line)?;
+                    self.send(&mut requests)?;
+                }
+                Err(RecvTimeoutError::Timeout) => self.watch()?,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(Error::new(ErrorKind::Internal, "nobody is listening"));
+                }
+            }
+        }
+    }
+
+    /// Sends the commands that wait, except those of a kind that has one without an answer.
+    fn send(&mut self, requests: &mut PipeWriter) -> Result<(), Error> {
+        let mut index = 0;
+        while let Some(command) = self.waiting.get(index) {
+            let kind = discriminant(command);
+            if self.sent.iter().any(|sent| sent.kind == kind) {
+                index += 1;
+                continue;
+            }
+            let Some(command) = self.waiting.remove(index) else {
+                break;
+            };
+            self.last_id += 1;
+            let id = self.last_id;
+            let sent = Sent {
+                id,
+                kind,
+                is_load: matches!(command, MediaCommand::Load { .. }),
+                is_jump: is_jump(&command),
+                at: self.processor_time(),
+            };
+            write_message(requests, &Request { id, command })
+                .map_err(|error| Error::new(ErrorKind::Damaged, error))?;
+            self.sent.push(sent);
+        }
+        Ok(())
+    }
+
+    fn hear(&mut self, line: &[u8]) -> Result<(), Error> {
+        let nonsense = || Error::new(ErrorKind::Damaged, "the worker makes no sense");
+        match serde_json::from_slice(line).map_err(|_| nonsense())? {
+            Message::Event(event) => self.tell(News::Event(event)),
+            Message::Reply(Reply { id, outcome }) => {
+                let index = self
+                    .sent
+                    .iter()
+                    .position(|sent| sent.id == id)
+                    .ok_or_else(nonsense)?;
+                let sent = self.sent.remove(index);
+                if let Err(error) = Result::<Done, Error>::from(outcome) {
+                    if sent.is_load {
+                        return Err(error);
+                    }
+                    // The rest are changes that can be asked for again.
+                    trace::failure("media_command_failed", &error);
+                }
+                if sent.is_jump && !self.waiting.iter().any(is_jump) {
+                    self.tell(News::Arrived);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives up if a command has no answer after much work. Playing also uses the processor, but it does not
+    /// keep the worker from answering.
+    fn watch(&self) -> Result<(), Error> {
+        let Some(oldest) = self.sent.iter().map(|sent| sent.at).min() else {
+            return Ok(());
+        };
+        if self.processor_time().saturating_sub(oldest) > PATIENCE {
+            return Err(Error::new(ErrorKind::Damaged, "the worker does not answer"));
+        }
+        Ok(())
+    }
+
+    fn processor_time(&self) -> Duration {
+        lock(&self.process)
+            .worker
+            .as_ref()
+            .and_then(|worker| worker.processor_time().ok())
+            .unwrap_or_default()
+    }
+
+    /// Waits if the window has too much to read.
+    fn tell(&mut self, mut news: News) {
+        while let Err(error) = self.news.try_send(news) {
+            if !error.is_full() || lock(&self.process).closed {
+                break;
+            }
+            news = error.into_inner();
+            thread::sleep(ROOM);
+        }
+    }
+}

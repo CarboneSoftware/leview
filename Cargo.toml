@@ -16,6 +16,7 @@ publish = false
 [workspace.dependencies]
 leview-core = { path = "crates/leview-core" }
 leview-image = { path = "crates/leview-image" }
+leview-media = { path = "crates/leview-media" }
 leview-win = { path = "crates/leview-win" }
 
 anyhow = "=1.0.105"

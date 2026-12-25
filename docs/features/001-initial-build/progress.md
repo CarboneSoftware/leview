@@ -8,7 +8,7 @@ Base: main · Branch: main
 | --- | --- | --- | --- | --- |
 | 01 Walking skeleton | done | pass | pass | review: general only; 1 review round, 1 test fix round. Dark, English and a live theme change tested on a copy with faked Windows settings |
 | 02 Open an image | done | pass | pass | review: general, security, performance; 2 review rounds (1 fix), 1 test round. Bench medians: 718 ms closed (one run over 1 s), 117 ms with a window open, 86 MB |
-| 03 Play a video | pending | — | — | |
+| 03 Play a video | done | pass | pass | review: general, security, performance; 2 review rounds (1 fix) and 1 review of the test fix; 2 test rounds. Bench medians on mains: video 1065 ms, 0.27 % of frames dropped, 186 MB. |
 | 04 Zoom and folder browsing | pending | — | — | |
 | 05 Music and queue | pending | — | — | |
 | 06 Settings | pending | — | — | |
@@ -46,6 +46,25 @@ Base: main · Branch: main
 - 02: `cargo xtask check` makes the sample files first, and `cargo xtask bench image` fails when a target is missed. The bench measures with the files already in the disk cache.
 - 02: the single instance refuses a request 1.5 s after the connection, so that a file is not opened twice when the later process gives up at 2 s.
 - 02: `leview-win` is a normal dependency of `leview-e2e`, whose failed waits report the pointer, the program in front and the trace.
+- 03: worker protocol: `load` has one more field, `window`; `load` is answered when the file is open and `seek` when the point is on screen.
+- 03: in MPEG transport and program streams every jump is exact and reads from 3 s earlier, also while dragging, because mpv otherwise lands late or without a picture. A stream whose key frames are further apart could still land late.
+- 03: libmpv is loaded through own run-time bindings, with its full path and only in the media worker, instead of the `libmpv2` crate.
+- 03: extra mpv options close off web addresses, playlists, scripts and referenced files; the worker refuses paths that are not absolute.
+- 03: the limit of 60 s of processor time applies in the media worker only to a command without an answer, not to playback.
+- 03: the kind of file is recognised by its first bytes on a background thread, before choosing the worker.
+- 03: the media worker loads the graphics driver at start, and mpv keeps its compiled shaders in `<data folder>\shaders`, which the architecture's list of files does not have. The first video ever opened takes 1779 ms, because the shaders are compiled that one time.
+- 03: a playback failure that closes the file shows the file error screen; a video cut short stops where it is, with a notice.
+- 03: `native/cache` files go beside the program as hard links, or copies if that fails.
+- 03: xtask uses the `windows` crate, because the VC-1 sample is made with Windows' own transcoder. The WMV3 sample is a NASA video pinned by SHA-256 whose address has no fixed version. Downloads check certificates against the Windows store.
+- 03: texts that the design lacks were written in both languages: play again, unmute, exit full screen, total time, dismiss and the two notices.
+- 03: the end-to-end harness always starts Leview with volume 0; trace events such as `first_frame` and `frames_dropped` were added for the bench.
+- 03: the media worker has a memory limit of 4 GB; architecture section 4 has one only for the image worker.
+- 03: `FormatInfo` has a new field, `demuxers`: mpv may open only those demuxers and `srt`, `ass` and `webvtt`, because an ffconcat text could otherwise lead it to other files or to a remote server. A disguised file shows the "damaged" error, not "unsupported". `formats::demuxers()` gives the list for the `-format_whitelist` of ffmpeg.
+- 03: mpv reads at most 80 MiB ahead and keeps 16 MiB behind. Not measured with a file on a network drive.
+- 03: a file that ends more than 2 s early is reported as damaged only if the demuxer reported a fault or no unplayed track explains the length. The faults are recognised by mpv's text: check them when libmpv is upgraded.
+- 03: the settings file is applied when it arrives; until then the default values are used, and the user's changes are merged with it.
+- 03: when playback ends, the media worker reads the header of an AVI or WMV file itself (`crates/leview-media/src/length.rs`), because neither FFmpeg nor mpv says that these files are cut. A cut file is one smaller than its header says that ended more than 2 s before its declared length.
+- 03: while an accessibility tool is connected, the hidden controls are redrawn at most once per second, so that the timeline value stays current.
 
 ## Non-blocking review notes
 
@@ -56,3 +75,7 @@ Base: main · Branch: main
 - 02 (performance): for phase 04, `fast_image_resize` premultiplies the whole source on every render of a transparent picture, even for a small region (`crates/leview-image/src/render.rs:90`).
 - 02 (test): the cold start went from 373 ms in the first measure to about 700 ms, near the 730 ms budget; the time goes to the first GPUI window, and the cause of the difference is unknown. A start after a reboot was not measured.
 - 02 (test): `the_window_buttons_answer_to_the_pointer_and_without_it` timed out once, and the drop onto a window with an image failed twice while the end-to-end tests of another project were starting on the same desktop. Neither came back in later runs; the cause is not confirmed.
+- 03 (security): for phase 05, each audio demuxer added to the list needs the question "does it open files that its content names?".
+- 03 (test): the image cold start depends on the computer, not on Leview's code: phase 02 and phase 03 builds take the same time in turns. About 680 of 800 ms are one call, `D3D11CreateDevice` on the AMD adapter, which takes as long in a program that does nothing else. Bench median 671 ms on mains; 1555 to 1726 ms in 6 starts on battery, over the 1 s target.
+- 03 (test): cut `.ts`, `.mpg` and `.ogv` files still end as if they were complete; their length is worked out from what is left and no fault is logged.
+- 03: `crates/leview-media/src/worker.rs:498` — a whole file with one picture and one sound track whose header declares a length more than 2 s too long is still called damaged. For AVI and WMV, `length.rs` could decide when the demuxer reported no fault.

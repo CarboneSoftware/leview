@@ -11,11 +11,12 @@ use leview_core::trace;
 use leview_win::instance::Listener;
 
 use crate::i18n::{Language, Texts};
+use crate::opening::{Opening, Sources};
+use crate::player::{self, Pointer};
+use crate::preferences::{Preferences, Reading};
 use crate::ui::frame::bring_to_front;
 use crate::ui::tokens::{Mode, Theme};
-use crate::viewer::image::{ImageSources, Opening};
 use crate::windows::media::MediaWindow;
-use crate::workers::ImageWorker;
 
 actions!(leview, [OpenFiles, FocusNext, FocusPrevious]);
 
@@ -56,12 +57,33 @@ pub fn listen(listener: Listener) -> UnboundedReceiver<Handed> {
     handed
 }
 
+/// What was made ready before GPUI.
+pub struct Start {
+    pub files: Vec<Opening>,
+    pub handed: Option<UnboundedReceiver<Handed>>,
+    pub settings: Reading,
+    pub pointer: Pointer,
+}
+
 /// Prepares the program and opens its first windows.
-pub fn start(files: Vec<Opening>, handed: Option<UnboundedReceiver<Handed>>, cx: &mut App) {
+pub fn start(start: Start, cx: &mut App) {
+    let Start {
+        files,
+        handed,
+        settings,
+        pointer,
+    } = start;
     init(
         Language::for_windows(&leview_win::locale::display_languages()),
         cx,
     );
+    settings.apply(cx);
+    cx.set_global(pointer);
+    cx.on_app_quit(|cx| {
+        cx.global::<Preferences>().flush();
+        async {}
+    })
+    .detach();
     if files.is_empty() {
         MediaWindow::open(None, false, cx);
     }
@@ -107,16 +129,15 @@ fn receive(mut handed: UnboundedReceiver<Handed>, cx: &mut App) {
 pub fn init(language: Language, cx: &mut App) {
     cx.set_global(Texts::new(language));
     cx.set_global(Theme::new(Mode::from(cx.window_appearance())));
-    cx.set_global(ImageSources(Rc::new(|| {
-        // Without the path of the program, every file says that it could not be opened.
-        let program = std::env::current_exe().unwrap_or_default();
-        Box::new(ImageWorker::start(program))
-    })));
+    cx.set_global(Sources::default());
+    cx.set_global(Preferences::default());
+    cx.set_global(Pointer(Rc::new(|| {})));
     cx.bind_keys([
         KeyBinding::new("ctrl-o", OpenFiles, None),
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrevious, None),
     ]);
+    cx.bind_keys(player::keys());
 }
 
 /// Opens files. Every way of opening one while Leview is running ends here.
@@ -171,14 +192,14 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::viewer::image::testing::use_fake_images;
+    use crate::opening::testing::use_fake_files;
 
     #[gpui::test]
     fn files_that_come_too_late_are_left_to_the_process_that_brought_them(cx: &mut TestAppContext) {
         let (sender, handed) = unbounded();
         cx.update(|cx| {
             init(Language::English, cx);
-            use_fake_images(cx);
+            use_fake_files(cx);
             receive(handed, cx);
         });
         let hand = |until: Instant, cx: &mut TestAppContext| {

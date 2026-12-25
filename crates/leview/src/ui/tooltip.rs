@@ -1,8 +1,8 @@
 //! The name of a control and its shortcut, shown when the pointer rests on it.
 
 use gpui::{
-    AnyView, App, AppContext, BoxShadow, Context, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, Window, div, px,
+    AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, Styled, Window, div, px,
 };
 
 use super::tokens::{CAPTION, StyledText, Theme, radius, space};
@@ -42,10 +42,7 @@ impl Render for Tooltip {
                 .border_1()
                 .border_color(colours.line)
                 .rounded(px(radius::CONTROL))
-                .shadow(vec![
-                    BoxShadow::new(px(0.0), px(space::S2), colours.shadow.into())
-                        .blur_radius(px(space::S8)),
-                ])
+                .shadow(Theme::of(cx).shadow())
                 .text(CAPTION)
                 .text_color(colours.text)
                 .whitespace_nowrap()

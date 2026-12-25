@@ -6,7 +6,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::focus::{TabOrder, focus_handle, focus_ring};
+use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
 use super::icon::{Icon, icon};
 use super::tokens::{STRONG, StyledText, Theme, radius, size, space};
 use super::tooltip::Tooltip;
@@ -15,6 +15,9 @@ use super::tooltip::Tooltip;
 const BORDER: f32 = 1.0;
 /// Distance from the outer edge of a control to the outer edge of its focus ring.
 const RING: f32 = space::S4;
+/// Side of a small button with an icon, and of its icon.
+const SMALL: f32 = 28.0;
+const SMALL_ICON: f32 = 16.0;
 /// Size of the icon that goes before a text.
 const LEADING_ICON: f32 = 18.0;
 
@@ -80,7 +83,7 @@ impl Button {
 
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "no button of phase 01 can be disabled")
+        expect(dead_code, reason = "no button with text can be disabled yet")
     )]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
@@ -174,6 +177,7 @@ impl RenderOnce for Button {
         let focus = focus_handle(self.id, TabOrder::Content, window, cx);
         button
             .track_focus(&focus)
+            .key_context(CONTROL)
             .cursor_pointer()
             .hover(|style| style.bg(look.hover))
             .active(|style| style.bg(look.pressed))
@@ -195,24 +199,19 @@ impl RenderOnce for Button {
 
 /// A button with only an icon. Its name is in the tooltip and in the accessibility tree.
 #[derive(IntoElement)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first one is Settings, in phase 06")
-)]
 pub struct IconButton {
     id: &'static str,
     icon: Icon,
     label: SharedString,
     shortcut: Option<SharedString>,
+    small: bool,
+    main: bool,
     active: bool,
     disabled: bool,
+    unseen: bool,
     on_click: Option<ClickHandler>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first one is Settings, in phase 06")
-)]
 impl IconButton {
     /// `id` is also the identifier that UI Automation reports, whatever the language.
     pub fn new(id: &'static str, icon: Icon, label: SharedString) -> Self {
@@ -221,8 +220,11 @@ impl IconButton {
             icon,
             label,
             shortcut: None,
+            small: false,
+            main: false,
             active: false,
             disabled: false,
+            unseen: false,
             on_click: None,
         }
     }
@@ -233,7 +235,29 @@ impl IconButton {
         self
     }
 
+    /// The size of the button that closes a notice.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    /// The one of a player that plays: round, larger and with the accent.
+    pub fn main(mut self) -> Self {
+        self.main = true;
+        self
+    }
+
+    /// Whether its view hides it for now. GPUI paints the tooltips apart, so this one would stay.
+    pub fn unseen(mut self, unseen: bool) -> Self {
+        self.unseen = unseen;
+        self
+    }
+
     /// Marks that what the button opens is on screen.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the first one is Settings, in phase 06")
+    )]
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
@@ -255,13 +279,34 @@ impl IconButton {
 
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = Theme::of(cx);
         let Theme {
             colours, accent, ..
-        } = Theme::of(cx);
-        let colour = if self.disabled {
-            colours.text_off
+        } = theme;
+        let look = if self.main {
+            Look::of(ButtonKind::Primary, self.disabled, &theme)
         } else {
-            colours.text
+            Look {
+                fill: None,
+                hover: colours.hover,
+                pressed: colours.pressed,
+                border: Rgba::default(),
+                text: if self.disabled {
+                    colours.text_off
+                } else {
+                    colours.text
+                },
+            }
+        };
+        let (side, image) = match (self.main, self.small) {
+            (true, _) => (size::PLAY, size::ICON),
+            (false, true) => (SMALL, SMALL_ICON),
+            (false, false) => (size::ICON_BUTTON, size::ICON),
+        };
+        let (corner, border) = if self.main {
+            (radius::FULL, BORDER)
+        } else {
+            (radius::CONTROL, 0.0)
         };
         let button = div()
             .id(self.id)
@@ -274,9 +319,14 @@ impl RenderOnce for IconButton {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(size::ICON_BUTTON))
-            .rounded(px(radius::CONTROL))
-            .tooltip(Tooltip::builder(self.label, self.shortcut.clone()))
+            .size(px(side))
+            .rounded(px(corner))
+            .border(px(border))
+            .border_color(look.border)
+            .when_some(look.fill, |button, fill| button.bg(fill))
+            .when(!self.unseen, |button| {
+                button.tooltip(Tooltip::builder(self.label, self.shortcut.clone()))
+            })
             .when_some(self.shortcut, |button, keys| button.aria_keyshortcuts(keys))
             .when(self.active, |button| {
                 button.bg(colours.hover).child(
@@ -290,7 +340,7 @@ impl RenderOnce for IconButton {
                         .bg(accent.ui),
                 )
             })
-            .child(icon(self.icon, size::ICON, colour));
+            .child(icon(self.icon, image, look.text));
         if self.disabled {
             return button;
         }
@@ -298,11 +348,12 @@ impl RenderOnce for IconButton {
         let focus = focus_handle(self.id, TabOrder::Content, window, cx);
         button
             .track_focus(&focus)
+            .key_context(CONTROL)
             .cursor_pointer()
-            .hover(|style| style.bg(colours.hover))
-            .active(|style| style.bg(colours.pressed))
+            .hover(|style| style.bg(look.hover))
+            .active(|style| style.bg(look.pressed))
             .when_some(self.on_click, |button, handler| button.on_click(handler))
-            .children(focus_ring(&focus, RING, radius::CONTROL + RING, window, cx))
+            .children(focus_ring(&focus, border + RING, corner + RING, window, cx))
     }
 }
 

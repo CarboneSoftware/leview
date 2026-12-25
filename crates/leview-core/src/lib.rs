@@ -5,6 +5,7 @@ pub mod formats;
 pub mod ipc;
 pub mod limits;
 pub mod picture;
+pub mod settings;
 pub mod trace;
 
 pub use error::{Error, ErrorKind};
