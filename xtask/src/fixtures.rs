@@ -21,10 +21,10 @@ use serde::Deserialize;
 use tiff::encoder::{TiffEncoder, colortype};
 
 use crate::download::{digest, download};
-use crate::{fetch_native, videos};
+use crate::{fetch_native, folders, videos};
 
 /// Change it when this file makes other samples, so that the old ones are made again.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 /// More than any sample needs.
 const DOWNLOAD_BYTES: u64 = 32 << 20;
 
@@ -74,6 +74,8 @@ pub fn run() -> anyhow::Result<()> {
         println!("Downloading {}…", sample.name);
         fetch(sample, &folder).with_context(|| sample.url.clone())?;
     }
+    println!("Making the folders…");
+    folders::make(&folder)?;
     fs::write(stamp, made)?;
     println!("The sample files are in {}", folder.display());
     Ok(())
@@ -104,9 +106,18 @@ fn make_images(folder: &Path) -> anyhow::Result<()> {
     rgb.save_with_format(folder.join("sample.tif"), ImageFormat::Tiff)?;
     let jpeg = jpeg(&card, None, None)?;
     fs::write(folder.join("sample.jpg"), &jpeg)?;
-    animation(&folder.join("sample.gif"), std::slice::from_ref(&card))?;
+    animation(&folder.join("sample.gif"), std::slice::from_ref(&card), 100)?;
     let frames: Vec<_> = (0..6).map(moving_dot).collect();
-    animation(&folder.join("animated.gif"), &frames)?;
+    animation(&folder.join("animated.gif"), &frames, 100)?;
+    videos::ffmpeg(
+        "",
+        &[&folder.join("animated.gif")],
+        "-plays 0 -f apng",
+        &folder.join("animated.png"),
+    )?;
+    // The dot comes and goes 50 times.
+    let frames: Vec<_> = (0..500).map(|step| frames[step % 10 % 6].clone()).collect();
+    animation(&folder.join("many-frames.gif"), &frames, 40)?;
     icon(&folder.join("sample.ico"), &card)?;
     icons_with_other_png(folder, &card)?;
     pages(&folder.join("pages.tif"), &card)?;
@@ -145,7 +156,7 @@ fn make_images(folder: &Path) -> anyhow::Result<()> {
 }
 
 /// A picture in which any turn, cut or change of colour shows: each corner has its own colour.
-fn card(width: u32, height: u32) -> RgbImage {
+pub fn card(width: u32, height: u32) -> RgbImage {
     let corner = width.min(height) / 5;
     RgbImage::from_fn(width, height, |x, y| {
         let (left, right) = (x < corner, x >= width - corner);
@@ -185,7 +196,7 @@ fn moving_dot(step: u32) -> RgbImage {
 }
 
 /// Soft shapes with fine grain, so that it takes as long to read as a real photograph.
-fn photo(width: u32, height: u32) -> RgbImage {
+pub fn photo(width: u32, height: u32) -> RgbImage {
     let mut random = 0x2545_F491_u32;
     RgbImage::from_fn(width, height, |x, y| {
         random ^= random << 13;
@@ -206,7 +217,7 @@ fn photo(width: u32, height: u32) -> RgbImage {
     })
 }
 
-fn jpeg(
+pub fn jpeg(
     picture: &RgbImage,
     exif: Option<Vec<u8>>,
     profile: Option<Vec<u8>>,
@@ -249,12 +260,12 @@ fn in_adobe_rgb(picture: &RgbImage) -> anyhow::Result<RgbImage> {
     Ok(converted)
 }
 
-fn animation(path: &Path, frames: &[RgbImage]) -> anyhow::Result<()> {
+fn animation(path: &Path, frames: &[RgbImage], delay_ms: u32) -> anyhow::Result<()> {
     let mut encoder = GifEncoder::new(BufWriter::new(File::create(path)?));
     encoder.set_repeat(Repeat::Infinite)?;
     for frame in frames {
         let frame = DynamicImage::from(frame.clone()).to_rgba8();
-        let delay = Delay::from_numer_denom_ms(100, 1);
+        let delay = Delay::from_numer_denom_ms(delay_ms, 1);
         encoder.encode_frame(Frame::from_parts(frame, 0, 0, delay))?;
     }
     Ok(())

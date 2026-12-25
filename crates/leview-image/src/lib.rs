@@ -1,5 +1,6 @@
 //! Reads, edits and writes images. Runs in the image and export workers, never in the UI process.
 
+mod animate;
 mod colour;
 mod decode;
 mod render;

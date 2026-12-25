@@ -1,26 +1,31 @@
-//! The view of an image: whole if it is larger than the stage, otherwise with its own pixels (FR-08).
-//! Design: `image-viewer-loading` and `image-viewer-transparent`.
+//! The view of an image: which part of it is seen and how large (FR-08), and its movement (FR-09).
+//! Design: `image-viewer-*`.
 
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use futures_channel::oneshot;
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Bounds, Context, Corners, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
-    RenderImage, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas,
-    checkerboard, div, fill, point, px, relative, size, text,
+    App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, canvas, checkerboard, div, fill, point, px,
+    relative, rgb, size, text,
 };
 use image::{Frame, RgbaImage};
 use leview_core::ipc::ImageInfo;
-use leview_core::picture::{Size, fitted};
-use leview_core::{Error, ErrorKind, trace};
+use leview_core::picture::Size;
+use leview_core::viewport::{Drawing, Viewport, ZOOM_STEP};
+use leview_core::{Error, trace};
 
-use super::file_error::file_error;
 use crate::i18n::t;
 use crate::opening::received;
 use crate::ui::tokens::{Theme, radius, size as sizes, space};
-use crate::workers::{self, ImageWorker, Opened, Pending};
+use crate::workers::{self, Frames, ImageWorker, Opened, Pending};
 
-/// An image that takes less than this shows nothing in the meantime, so that the text does not blink.
+/// A file that takes less than this shows nothing in the meantime, so that the text does not blink.
 pub const LOADING_DELAY: Duration = Duration::from_millis(200);
 const LOADING_WIDTH: f32 = 240.0;
 /// The line under the text and the thicker part of it.
@@ -28,123 +33,154 @@ const RAIL: f32 = 2.0;
 const RAIL_MARK: f32 = 4.0;
 /// Side of a cell of the grid behind a transparent image, in design pixels.
 const GRID_CELL: f32 = 12.0;
+/// Behind an image in full screen there is black in both themes.
+const BLACK: u32 = 0x000000;
+
+/// Lines that Windows says for a notch of the wheel, unless the user has chosen others.
+const NOTCH_LINES: f32 = 3.0;
+/// The movement of two fingers over a touchpad that is worth a line, in design pixels.
+const LINE: f32 = 20.0;
+/// Part of the stage that Ctrl and an arrow move.
+const PAN: f64 = 0.125;
+/// The largest frames of an animation, in real pixels: they are not drawn again for each zoom.
+const FRAME: Size = [2560, 1440];
 
 /// What draws the images of a window. The tests use another one.
-pub trait ImageSource {
+pub trait ImageSource: Send + Sync {
+    fn open(&self, path: PathBuf, fit: Size) -> Pending<Opened>;
     fn render(&self, region: [u32; 4], out: Size) -> Pending<workers::Pixels>;
+    fn prefetch(&self, paths: Vec<PathBuf>, fit: Size);
+    fn animate(&self, fit: Size) -> Frames;
+    /// Frees the image that is open.
+    fn close(&self);
 }
 
 impl ImageSource for ImageWorker {
+    fn open(&self, path: PathBuf, fit: Size) -> Pending<Opened> {
+        Self::open(self, path, fit)
+    }
+
     fn render(&self, region: [u32; 4], out: Size) -> Pending<workers::Pixels> {
         Self::render(self, region, out)
     }
+
+    fn prefetch(&self, paths: Vec<PathBuf>, fit: Size) {
+        Self::prefetch(self, paths, fit);
+    }
+
+    fn animate(&self, fit: Size) -> Frames {
+        Self::animate(self, fit)
+    }
+
+    fn close(&self) {
+        Self::close(self);
+    }
 }
 
-enum State {
-    /// `late` once it has taken long enough to say so.
-    Loading {
-        late: bool,
-    },
-    Shown(Picture),
-    Failed(ErrorKind),
-}
-
-struct Picture {
-    info: ImageInfo,
+/// Pixels ready to be painted, and the part of the image that they are.
+struct Layer {
     pixels: Arc<RenderImage>,
-    /// The size of `pixels`, and the last one that could not be drawn.
-    drawn: Size,
-    failed: Option<Size>,
+    drawing: Drawing,
+}
+
+/// What an animation is doing.
+enum Movement {
+    Playing(Task<()>),
+    /// The task waits for this to go on.
+    Paused(Task<()>, Option<oneshot::Sender<()>>),
+    /// It has played as many times as its file says.
+    Ended,
 }
 
 pub struct ImageView {
     name: SharedString,
-    source: Box<dyn ImageSource>,
-    state: State,
-    /// Room for the image, in real pixels.
-    stage: Size,
+    source: Arc<dyn ImageSource>,
+    info: ImageInfo,
+    viewport: Viewport,
+    /// The whole image. It is under `detail`, so that there is always something to see.
+    base: Layer,
+    /// The part that is seen, with its exact size.
+    detail: Option<Layer>,
     /// The drawing in progress. There is only one at a time.
     drawing: Option<Task<()>>,
-    _opening: Task<()>,
-    _late: Task<()>,
+    /// The last one that could not be made.
+    failed: Option<Drawing>,
+    movement: Option<Movement>,
+    /// Where the pointer was, while it drags the image.
+    dragged: Option<Point<Pixels>>,
 }
 
 impl ImageView {
-    /// `opened` is what `source` was asked for this stage. `late` if the user already sees that it is opening.
+    /// `opened` is what `source` has just opened.
     pub fn new(
         name: SharedString,
-        source: Box<dyn ImageSource>,
-        opened: Pending<Opened>,
-        late: bool,
+        source: Arc<dyn ImageSource>,
+        opened: Opened,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self {
+        let Opened { info, pixels } = opened;
+        let picture = [info.width, info.height];
+        // It is on screen when the frame after the next one starts.
+        window.on_next_frame(|window, _| {
+            window.on_next_frame(|_, _| trace::event("image_visible"));
+        });
+        let mut this = Self {
             name,
             source,
-            state: State::Loading { late },
-            stage: whole_stage(window),
+            viewport: Viewport::new(picture, whole_stage(window)),
+            base: Layer {
+                drawing: Drawing::whole(picture, pixels.size),
+                pixels: to_image(pixels),
+            },
+            detail: None,
             drawing: None,
-            _opening: cx.spawn_in(window, async move |this, cx| {
-                let opened = received(opened.await);
-                let _ = this.update_in(cx, |this, window, cx| this.opened(opened, window, cx));
-            }),
-            _late: cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(LOADING_DELAY).await;
-                let _ = this.update(cx, |this, cx| {
-                    if let State::Loading { late } = &mut this.state {
-                        *late = true;
-                        cx.notify();
-                    }
-                });
-            }),
+            failed: None,
+            movement: None,
+            dragged: None,
+            info,
+        };
+        // Its pixels are also in the memory of the graphics card.
+        cx.on_release_in(window, |this, window, cx| {
+            let detail = this.detail.take().map(|layer| layer.pixels);
+            for pixels in [Some(this.base.pixels.clone()), detail]
+                .into_iter()
+                .flatten()
+            {
+                cx.drop_image(pixels, Some(window));
+            }
+        })
+        .detach();
+        if this.info.animated {
+            this.play(window, cx);
         }
+        this
     }
 
-    fn opened(
-        &mut self,
-        opened: Result<Opened, Error>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let picture = opened.and_then(|Opened { info, pixels }| {
-            Ok(Picture {
-                info,
-                drawn: pixels.size,
-                pixels: to_image(pixels)?,
-                failed: None,
-            })
-        });
-        self.state = match picture {
-            Ok(picture) => {
-                // It is on screen when the frame after the next one starts.
-                window.on_next_frame(|window, _| {
-                    window.on_next_frame(|_, _| trace::event("image_visible"));
-                });
-                State::Shown(picture)
-            }
-            Err(error) => {
-                trace::failure("open_failed", &error);
-                State::Failed(error.kind)
-            }
-        };
-        cx.notify();
-    }
-
-    /// Asks for a new drawing if the one on screen has not the size it should have.
-    fn draw(&mut self, stage: Size, window: &mut Window, cx: &mut Context<Self>) {
-        self.stage = stage;
-        let State::Shown(picture) = &self.state else {
-            return;
-        };
-        let info = &picture.info;
-        let wanted = fitted([info.width, info.height], stage);
-        if self.drawing.is_some() || wanted == picture.drawn || picture.failed == Some(wanted) {
+    /// Goes with the window, and asks for a new drawing if the one on screen has not the size it should have.
+    /// Whoever shows the view calls it before each frame.
+    pub fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.viewport.set_stage(whole_stage(window));
+        if self.viewport.is_served_by(self.base.drawing)
+            && let Some(old) = self.detail.take()
+        {
+            cx.drop_image(old.pixels, Some(window));
+        }
+        let mut layers = [Some(&self.base), self.detail.as_ref()]
+            .into_iter()
+            .flatten();
+        let is_exact = layers.any(|layer| self.viewport.is_served_by(layer.drawing));
+        // The frames of an animation are never drawn again.
+        if is_exact || self.drawing.is_some() || self.movement.is_some() {
             return;
         }
-        let pixels = self.source.render([0, 0, info.width, info.height], wanted);
+        let wanted = self.viewport.drawing();
+        if self.failed == Some(wanted) {
+            return;
+        }
+        let pixels = self.source.render(wanted.region, wanted.out);
         self.drawing = Some(cx.spawn_in(window, async move |this, cx| {
-            let pixels = received(pixels.await).and_then(to_image);
+            let pixels = received(pixels.await);
             let _ = this.update_in(cx, |this, window, cx| {
                 this.drawn(wanted, pixels, window, cx)
             });
@@ -153,47 +189,350 @@ impl ImageView {
 
     fn drawn(
         &mut self,
-        size: Size,
-        pixels: Result<Arc<RenderImage>, Error>,
+        drawing: Drawing,
+        pixels: Result<workers::Pixels, Error>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.drawing = None;
-        let State::Shown(picture) = &mut self.state else {
-            return;
-        };
         match pixels {
             Ok(pixels) => {
-                picture.drawn = size;
-                picture.failed = None;
-                let old = std::mem::replace(&mut picture.pixels, pixels);
-                cx.drop_image(old, Some(window));
+                self.failed = None;
+                let layer = Layer {
+                    pixels: to_image(pixels),
+                    drawing,
+                };
+                let is_whole = drawing.region == self.base.drawing.region;
+                let old = if is_whole {
+                    Some(std::mem::replace(&mut self.base, layer))
+                } else {
+                    self.detail.replace(layer)
+                };
+                if let Some(old) = old {
+                    cx.drop_image(old.pixels, Some(window));
+                }
             }
-            // The one on screen stays, stretched.
+            // What is on screen stays, stretched.
             Err(error) => {
                 trace::failure("render_failed", &error);
-                picture.failed = Some(size);
+                self.failed = Some(drawing);
             }
         }
-        // The window may have changed again in the meantime.
-        self.draw(self.stage, window, cx);
+        // The next frame asks for another one if something has changed in the meantime.
         cx.notify();
+    }
+
+    fn play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut frames = self.source.animate(FRAME);
+        let playing = cx.spawn_in(window, async move |this, cx| {
+            let mut is_first = true;
+            let mut until = cx.background_executor().now();
+            while let Ok(frame) = frames.recv().await {
+                let clock = cx.background_executor().clone();
+                clock
+                    .timer(until.saturating_duration_since(clock.now()))
+                    .await;
+                // Again after each pause, because there may already be another one.
+                loop {
+                    match this.update(cx, |this, _| this.pause_point()) {
+                        Ok(Some(resumed)) => {
+                            let _ = resumed.await;
+                        }
+                        Ok(None) => break,
+                        Err(_) => return,
+                    }
+                }
+                // After a pause or a slow frame, the rest keep their own time.
+                until = next_time(until, clock.now(), frame.delay);
+                let shown = this.update_in(cx, |this, window, cx| {
+                    this.show_frame(frame.pixels, window, cx);
+                });
+                if shown.is_err() {
+                    return;
+                }
+                is_first = false;
+            }
+            let _ = this.update(cx, |this, cx| {
+                // Without any frame there is nothing to play again: it is a still image.
+                this.movement = (!is_first).then_some(Movement::Ended);
+                cx.notify();
+            });
+        });
+        self.movement = Some(Movement::Playing(playing));
+        cx.notify();
+    }
+
+    /// What the next frame has to wait for, if the animation is paused.
+    fn pause_point(&mut self) -> Option<oneshot::Receiver<()>> {
+        let Some(Movement::Paused(_, resume)) = &mut self.movement else {
+            return None;
+        };
+        let (sender, resumed) = oneshot::channel();
+        *resume = Some(sender);
+        Some(resumed)
+    }
+
+    fn show_frame(&mut self, pixels: workers::Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        let layer = Layer {
+            drawing: Drawing::whole([self.info.width, self.info.height], pixels.size),
+            pixels: to_image(pixels),
+        };
+        let old = std::mem::replace(&mut self.base, layer);
+        cx.drop_image(old.pixels, Some(window));
+        cx.notify();
+    }
+
+    /// Whether the animation is playing, if the image is one.
+    pub fn is_playing(&self) -> Option<bool> {
+        self.movement
+            .as_ref()
+            .map(|movement| matches!(movement, Movement::Playing(_)))
+    }
+
+    pub fn play_or_pause(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.movement.take() {
+            Some(Movement::Playing(task)) => self.movement = Some(Movement::Paused(task, None)),
+            Some(Movement::Paused(task, resume)) => {
+                if let Some(resume) = resume {
+                    let _ = resume.send(());
+                }
+                self.movement = Some(Movement::Playing(task));
+            }
+            Some(Movement::Ended) => self.play(window, cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// 1 is 100 %.
+    pub fn zoom(&self) -> f64 {
+        self.viewport.zoom()
+    }
+
+    pub fn min_zoom(&self) -> f64 {
+        self.viewport.min_zoom()
+    }
+
+    pub fn is_fitted(&self) -> bool {
+        self.viewport.is_fitted()
+    }
+
+    pub fn fit(&mut self, cx: &mut Context<Self>) {
+        self.viewport.fit();
+        cx.notify();
+    }
+
+    pub fn show_actual_size(&mut self, cx: &mut Context<Self>) {
+        self.viewport.show_actual_size();
+        cx.notify();
+    }
+
+    pub fn zoom_to(&mut self, zoom: f64, cx: &mut Context<Self>) {
+        self.viewport.zoom_to(zoom, self.viewport.middle());
+        cx.notify();
+    }
+
+    /// One step larger, or smaller if `steps` is -1.
+    pub fn zoom_by_steps(&mut self, steps: i32, cx: &mut Context<Self>) {
+        let times = ZOOM_STEP.powi(steps);
+        self.viewport.zoom_by(times, self.viewport.middle());
+        cx.notify();
+    }
+
+    /// Looks further to one side: `towards` is -1, 0 or 1 across and down.
+    pub fn pan(&mut self, towards: [f64; 2], cx: &mut Context<Self>) {
+        let stage = self.viewport.stage();
+        let by = [0, 1].map(|axis| -towards[axis] * PAN * f64::from(stage[axis]));
+        if self.viewport.pan(by) {
+            cx.notify();
+        }
+    }
+
+    fn turn_wheel(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        let notches = match event.delta {
+            ScrollDelta::Lines(lines) => lines.y / NOTCH_LINES,
+            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / LINE / NOTCH_LINES,
+        };
+        // Two fingers can also move only to one side.
+        if notches != 0.0 {
+            self.zoom_over(ZOOM_STEP.powf(notches.into()), event.position, window, cx);
+        }
+    }
+
+    fn zoom_over(
+        &mut self,
+        times: f64,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = at - stage_origin(window);
+        let scale = window.scale_factor();
+        let at = [at.x, at.y].map(|side| f64::from(f32::from(side) * scale));
+        self.viewport.zoom_by(times, at);
+        cx.notify();
+    }
+
+    fn drag(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        let Some(from) = self.dragged else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.let_go(cx);
+        }
+        self.dragged = Some(event.position);
+        let by = event.position - from;
+        let scale = window.scale_factor();
+        let by = [by.x, by.y].map(|side| f64::from(f32::from(side) * scale));
+        if self.viewport.pan(by) {
+            cx.notify();
+        }
+    }
+
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        if self.dragged.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Paints the layers on whole real pixels, so that they stay sharp.
+    fn paint(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let layer = |layer: &Layer| {
+            let place = self.viewport.place(layer.drawing);
+            (layer.pixels.clone(), place, layer.drawing.out)
+        };
+        let base = layer(&self.base);
+        let detail = self.detail.as_ref().map(layer);
+        let colours = Theme::of(cx).colours;
+        let transparent = self.info.has_alpha;
+        let this = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |stage, (), window, _| {
+                let scale = window.scale_factor();
+                let on_screen = |[left, top, width, height]: [f64; 4]| {
+                    let start = |stage: Pixels, side: f64| {
+                        px(((f32::from(stage) * scale).round() + side as f32) / scale)
+                    };
+                    Bounds::new(
+                        point(start(stage.origin.x, left), start(stage.origin.y, top)),
+                        size(px(width as f32 / scale), px(height as f32 / scale)),
+                    )
+                };
+                let place = on_screen(base.1).intersect(&stage);
+                if transparent {
+                    window.paint_quad(fill(place, colours.check_a));
+                    let cell = GRID_CELL * scale;
+                    window.paint_quad(fill(place, checkerboard(colours.check_b, cell)));
+                }
+                // One over another, what is transparent in both would be seen twice.
+                let covered = detail
+                    .as_ref()
+                    .map(|(_, place, _)| on_screen(*place).intersect(&stage));
+                for part in around(place, covered) {
+                    paint_layer(&base, &on_screen, part, window);
+                }
+                if let Some((detail, covered)) = detail.as_ref().zip(covered) {
+                    paint_layer(detail, &on_screen, covered, window);
+                }
+
+                let dragging = this.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = dragging.update(cx, |this, cx| this.drag(event, window, cx));
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let _ = this.update(cx, |this, cx| this.let_go(cx));
+                    }
+                });
+            },
+        )
+        .size_full()
     }
 }
 
-fn to_image(pixels: workers::Pixels) -> Result<Arc<RenderImage>, Error> {
-    let [width, height] = pixels.size;
-    // GPUI takes blue, green and red in the place of red, green and blue.
-    let pixels = RgbaImage::from_raw(width, height, pixels.bytes)
-        .ok_or_else(|| Error::new(ErrorKind::Internal, "pixels are missing"))?;
-    Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
+/// When the frame that comes after one that is shown `now` has to be. `due` is when this one had to be.
+fn next_time(due: Instant, now: Instant, delay: Duration) -> Instant {
+    // The clock is late by some milliseconds, which would add up.
+    let is_late = now.saturating_duration_since(due) > delay;
+    (if is_late { now } else { due }) + delay
 }
 
-/// The real pixels of the stage of a window: all of it except its title bar.
+fn paint_layer(
+    (pixels, place, out): &(Arc<RenderImage>, [f64; 4], Size),
+    on_screen: &impl Fn([f64; 4]) -> Bounds<Pixels>,
+    part: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    // The border of the pixels goes out of the place of the image.
+    let [left, top, width, height] = *place;
+    let [across, down] = [width / f64::from(out[0]), height / f64::from(out[1])];
+    let whole = on_screen([
+        left - across,
+        top - down,
+        width + 2.0 * across,
+        height + 2.0 * down,
+    ]);
+    let mask = Some(ContentMask { bounds: part });
+    let painted = window.with_content_mask(mask, |window| {
+        window.paint_image(whole, whole, Corners::default(), pixels.clone(), 0, false)
+    });
+    if let Err(error) = painted {
+        trace::failure("paint_failed", &error);
+    }
+}
+
+/// The parts of `whole` that `covered` leaves in sight: above, below, at the left and at the right.
+fn around(
+    whole: Bounds<Pixels>,
+    covered: Option<Bounds<Pixels>>,
+) -> impl Iterator<Item = Bounds<Pixels>> {
+    let parts = match covered.map(|covered| covered.intersect(&whole)) {
+        Some(hole) if hole.size.width > px(0.0) && hole.size.height > px(0.0) => {
+            let (left, top) = (whole.left(), whole.top());
+            let (right, bottom) = (whole.right(), whole.bottom());
+            vec![
+                Bounds::from_corners(point(left, top), point(right, hole.top())),
+                Bounds::from_corners(point(left, hole.bottom()), point(right, bottom)),
+                Bounds::from_corners(point(left, hole.top()), point(hole.left(), hole.bottom())),
+                Bounds::from_corners(point(hole.right(), hole.top()), point(right, hole.bottom())),
+            ]
+        }
+        _ => vec![whole],
+    };
+    parts
+        .into_iter()
+        .filter(|part| part.size.width > px(0.0) && part.size.height > px(0.0))
+}
+
+/// Pixels for GPUI, which takes blue, green and red in the place of red, green and blue. It copies nothing.
+fn to_image(pixels: workers::Pixels) -> Arc<RenderImage> {
+    let [width, height] = pixels.whole_size();
+    let pixels = RgbaImage::from_raw(width, height, pixels.bytes).unwrap_or_default();
+    Arc::new(RenderImage::new([Frame::new(pixels)]))
+}
+
+/// Where the stage of a window starts. In full screen it is the whole window.
+fn stage_origin(window: &Window) -> Point<Pixels> {
+    let top = if window.is_fullscreen() {
+        0.0
+    } else {
+        sizes::TITLE_BAR
+    };
+    point(px(0.0), px(top))
+}
+
+/// The real pixels of the stage of a window: all of it except its two bars.
 pub fn whole_stage(window: &Window) -> Size {
     let bounds = window.viewport_size();
-    let room = size(bounds.width, bounds.height - px(sizes::TITLE_BAR));
-    real_pixels(room, window)
+    let bars = if window.is_fullscreen() {
+        0.0
+    } else {
+        sizes::TITLE_BAR + sizes::BAR_IMAGE
+    };
+    real_pixels(size(bounds.width, bounds.height - px(bars)), window)
 }
 
 pub fn real_pixels(room: gpui::Size<Pixels>, window: &Window) -> Size {
@@ -202,73 +541,39 @@ pub fn real_pixels(room: gpui::Size<Pixels>, window: &Window) -> Size {
 }
 
 impl Render for ImageView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let cursor = match self.dragged {
+            Some(_) => Some(CursorStyle::ClosedHand),
+            None => self.viewport.is_cut().then_some(CursorStyle::OpenHand),
+        };
+        div()
+            .id("image")
+            .debug_selector(|| "image".to_owned())
+            .role(Role::Image)
+            .accessibility_id("image")
+            .aria_label(self.name.clone())
             .size_full()
-            .items_center()
-            .justify_center();
-        match &self.state {
-            State::Loading { late: false } => view,
-            State::Loading { late: true } => view.child(loading(cx)),
-            State::Failed(reason) => view.child(file_error(self.name.clone(), *reason, cx)),
-            State::Shown(picture) => view.child(
-                div()
-                    .id("image")
-                    .debug_selector(|| "image".to_owned())
-                    .role(Role::Image)
-                    .accessibility_id("image")
-                    .aria_label(self.name.clone())
-                    .size_full()
-                    .child(paint(picture, cx)),
-            ),
-        }
+            .overflow_hidden()
+            .when(window.is_fullscreen(), |view| view.bg(rgb(BLACK)))
+            .when_some(cursor, |view, cursor| view.cursor(cursor))
+            .on_scroll(cx.listener(|this, event, window, cx| {
+                this.turn_wheel(event, window, cx);
+            }))
+            .on_pinch(cx.listener(|this, event: &PinchEvent, window, cx| {
+                let times = f64::from(1.0 + event.delta);
+                this.zoom_over(times, event.position, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if this.viewport.is_cut() {
+                        this.dragged = Some(event.position);
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(self.paint(cx))
     }
-}
-
-/// Paints the picture in the middle of the stage, on whole real pixels so that it stays sharp.
-fn paint(picture: &Picture, cx: &mut Context<ImageView>) -> impl IntoElement {
-    let this = cx.entity().downgrade();
-    let whole = [picture.info.width, picture.info.height];
-    let pixels = picture.pixels.clone();
-    let colours = Theme::of(cx).colours;
-    let transparent = picture.info.has_alpha;
-    canvas(
-        move |bounds, window, cx| {
-            let stage = real_pixels(bounds.size, window);
-            let _ = this.update(cx, |this, cx| this.draw(stage, window, cx));
-            centred(fitted(whole, stage), stage, bounds, window.scale_factor())
-        },
-        move |_, place, window, _| {
-            if transparent {
-                let cell = GRID_CELL * window.scale_factor();
-                window.paint_quad(fill(place, colours.check_a));
-                window.paint_quad(fill(place, checkerboard(colours.check_b, cell)));
-            }
-            let painted = window.paint_image(place, place, Corners::default(), pixels, 0, false);
-            if let Err(error) = painted {
-                trace::failure("paint_failed", &error);
-            }
-        },
-    )
-    .size_full()
-}
-
-/// The place of an image of that many real pixels, in design pixels.
-fn centred(image: Size, stage: Size, bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
-    let start = |bounds: Pixels, stage: u32, image: u32| {
-        let start = (f32::from(bounds) * scale).round() + (stage.saturating_sub(image) / 2) as f32;
-        px(start / scale)
-    };
-    Bounds::new(
-        point(
-            start(bounds.origin.x, stage[0], image[0]),
-            start(bounds.origin.y, stage[1], image[1]),
-        ),
-        size(px(image[0] as f32 / scale), px(image[1] as f32 / scale)),
-    )
 }
 
 pub fn loading(cx: &App) -> impl IntoElement {
@@ -308,33 +613,42 @@ pub fn loading(cx: &App) -> impl IntoElement {
 /// Images without workers or files, for the tests.
 #[cfg(test)]
 pub mod testing {
-    use std::path::PathBuf;
     use std::sync::Mutex;
 
-    use futures_channel::oneshot;
+    use futures_channel::mpsc::{UnboundedSender, unbounded};
+    use leview_core::ErrorKind;
     use leview_core::formats::FormatId;
-    use leview_core::picture::byte_length;
+    use leview_core::picture::{byte_length, fitted};
 
     use super::*;
+
+    type Answer = Result<Opened, Error>;
 
     /// What was asked of every source, in order.
     #[derive(Default)]
     pub struct Asked {
         pub opened: Vec<Size>,
-        pub rendered: Vec<Size>,
+        pub rendered: Vec<Drawing>,
+        pub prefetched: Vec<Vec<String>>,
+        /// Who receives the frames of each animation.
+        pub animations: Vec<UnboundedSender<workers::Frame>>,
         /// Answers that a test holds back.
         pub waiting: Vec<oneshot::Sender<Result<workers::Pixels, Error>>>,
         pub hold: bool,
+        pub closed: usize,
+        /// The same with files.
+        pub opening: Vec<(oneshot::Sender<Answer>, Answer)>,
+        pub hold_opening: bool,
     }
 
     pub type Shared = Arc<Mutex<Asked>>;
 
     pub struct FakeSource(pub Shared);
 
-    fn pixels(size: Size) -> workers::Pixels {
+    pub fn pixels(size: Size) -> workers::Pixels {
         workers::Pixels {
             size,
-            bytes: vec![0; byte_length(size)],
+            bytes: vec![0; byte_length(size.map(|side| side + 2))],
         }
     }
 
@@ -344,49 +658,59 @@ pub mod testing {
         pending
     }
 
-    impl FakeSource {
-        /// The name of the file says what it is: `4000x3000.png`, or the reason of an error.
-        pub fn open(&self, path: PathBuf, fit: Size) -> Pending<Opened> {
-            self.0.lock().unwrap().opened.push(fit);
-            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-            let failed = |kind| now(Err(Error::new(kind, "a test")));
-            if path.extension().is_none_or(|extension| extension != "png") {
-                return failed(ErrorKind::Unsupported);
-            }
-            let Some((width, height)) = name.split_once('x') else {
-                return match name.as_str() {
-                    "slow" => {
-                        // An answer that never comes, but that someone still has to give.
-                        let (sender, pending) = oneshot::channel();
-                        std::mem::forget(sender);
-                        pending
-                    }
-                    "nobody" => oneshot::channel().1,
-                    name => failed(serde_json::from_value(serde_json::Value::from(name)).unwrap()),
-                };
-            };
-            let [width, height] = [width, height].map(|side| side.parse().unwrap());
-            let rendered = fitted([width, height], fit);
-            now(Ok(Opened {
-                info: ImageInfo {
-                    format: FormatId::Png,
-                    width,
-                    height,
-                    bit_depth: 8,
-                    has_alpha: false,
-                    pages: 1,
-                    animated: false,
-                    rendered,
-                },
-                pixels: pixels(rendered),
-            }))
-        }
+    /// An answer that never comes, but that someone still has to give.
+    pub fn never<T>() -> Pending<T> {
+        let (sender, pending) = oneshot::channel();
+        std::mem::forget(sender);
+        pending
+    }
+
+    /// The name of a file says what it is: `4000x3000.png`, or the reason of an error. A GIF moves.
+    fn answer_of(name: &str, animated: bool, fit: Size) -> Answer {
+        let Some((width, height)) = name.split_once('x') else {
+            let kind = serde_json::from_value(serde_json::Value::from(name)).unwrap();
+            return Err(Error::new(kind, "a test"));
+        };
+        let [width, height] = [width, height].map(|side| side.parse().unwrap());
+        let rendered = fitted([width, height], fit);
+        Ok(Opened {
+            info: ImageInfo {
+                format: FormatId::Png,
+                width,
+                height,
+                bit_depth: 8,
+                has_alpha: false,
+                pages: 1,
+                animated,
+                rendered,
+            },
+            pixels: pixels(rendered),
+        })
     }
 
     impl ImageSource for FakeSource {
-        fn render(&self, _: [u32; 4], out: Size) -> Pending<workers::Pixels> {
+        fn open(&self, path: PathBuf, fit: Size) -> Pending<Opened> {
             let mut asked = self.0.lock().unwrap();
-            asked.rendered.push(out);
+            asked.opened.push(fit);
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            match name.as_str() {
+                "slow" => return never(),
+                "nobody" => return oneshot::channel().1,
+                _ => {}
+            }
+            let animated = path.extension().is_some_and(|extension| extension == "gif");
+            let answer = answer_of(&name, animated, fit);
+            if !asked.hold_opening {
+                return now(answer);
+            }
+            let (sender, pending) = oneshot::channel();
+            asked.opening.push((sender, answer));
+            pending
+        }
+
+        fn render(&self, region: [u32; 4], out: Size) -> Pending<workers::Pixels> {
+            let mut asked = self.0.lock().unwrap();
+            asked.rendered.push(Drawing { region, out });
             if asked.hold {
                 let (sender, pending) = oneshot::channel();
                 asked.waiting.push(sender);
@@ -395,17 +719,41 @@ pub mod testing {
                 now(Ok(pixels(out)))
             }
         }
+
+        fn prefetch(&self, paths: Vec<PathBuf>, _: Size) {
+            let name = |path: PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+            let names = paths.into_iter().map(name).collect();
+            self.0.lock().unwrap().prefetched.push(names);
+        }
+
+        fn animate(&self, _: Size) -> Frames {
+            let (sender, frames) = unbounded();
+            self.0.lock().unwrap().animations.push(sender);
+            frames
+        }
+
+        fn close(&self) {
+            self.0.lock().unwrap().closed += 1;
+        }
     }
 
     /// The answer to a drawing that a test holds back.
     pub fn answer(asked: &Mutex<Asked>, answer: impl FnOnce(Size) -> Result<Size, ErrorKind>) {
         let mut asked = asked.lock().unwrap();
         let sender = asked.waiting.remove(0);
-        let size = asked.rendered[asked.rendered.len() - 1 - asked.waiting.len()];
+        let size = asked.rendered[asked.rendered.len() - 1 - asked.waiting.len()].out;
         let answer = answer(size)
             .map(pixels)
             .map_err(|kind| Error::new(kind, "a test"));
         let _ = sender.send(answer);
+    }
+
+    /// The answer to every file that a test holds back.
+    pub fn answer_openings(asked: &Mutex<Asked>) {
+        let opening = std::mem::take(&mut asked.lock().unwrap().opening);
+        for (sender, answer) in opening {
+            let _ = sender.send(answer);
+        }
     }
 }
 
@@ -414,12 +762,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_image_is_in_the_middle_on_whole_pixels() {
-        let bounds = Bounds::new(point(px(0.0), px(44.0)), size(px(1000.0), px(701.0)));
-        let place = centred([333, 100], [1500, 1052], bounds, 1.5);
-        let real = |value: Pixels| f32::from(value) * 1.5;
-        assert!((real(place.origin.x) - 583.0).abs() < 0.01);
-        assert!((real(place.origin.y) - (66.0 + 476.0)).abs() < 0.01);
-        assert!((real(place.size.width) - 333.0).abs() < 0.01);
+    fn the_parts_around_a_drawing_leave_nothing_out_and_repeat_nothing() {
+        let area = |left: f32, top: f32, right: f32, bottom: f32| {
+            Bounds::from_corners(point(px(left), px(top)), point(px(right), px(bottom)))
+        };
+        let whole = area(10.0, 10.0, 110.0, 60.0);
+        let surface = |parts: Vec<Bounds<Pixels>>| -> f32 {
+            let sides =
+                |part: Bounds<Pixels>| f32::from(part.size.width) * f32::from(part.size.height);
+            parts.into_iter().map(sides).sum()
+        };
+        for (hole, left) in [
+            (None, 5000.0),
+            (Some(area(20.0, 20.0, 30.0, 30.0)), 4900.0),
+            (Some(area(0.0, 0.0, 200.0, 200.0)), 0.0),
+            (Some(area(60.0, 0.0, 200.0, 200.0)), 2500.0),
+            (Some(area(300.0, 0.0, 400.0, 60.0)), 5000.0),
+        ] {
+            let parts: Vec<_> = around(whole, hole).collect();
+            for part in &parts {
+                assert!(hole.is_none_or(|hole| {
+                    let both = part.intersect(&hole);
+                    both.size.width <= px(0.0) || both.size.height <= px(0.0)
+                }));
+            }
+            assert_eq!(surface(parts), left, "{hole:?}");
+        }
+    }
+
+    #[test]
+    fn frames_keep_their_time_when_the_clock_is_a_little_late() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let delay = Duration::from_millis(40);
+        assert_eq!(next_time(at(0), at(12), delay), at(40));
+        // After a pause it does not run to make up for it.
+        assert_eq!(next_time(at(40), at(5_000), delay), at(5_040));
     }
 }

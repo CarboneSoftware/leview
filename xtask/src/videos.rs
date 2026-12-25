@@ -86,7 +86,7 @@ const VIDEOS: [(&str, &str); 28] = [
 ];
 
 /// Runs FFmpeg with arguments separated by spaces, and with files, whose names may have them.
-fn ffmpeg(before: &str, from: &[&Path], args: &str, to: &Path) -> anyhow::Result<()> {
+pub fn ffmpeg(before: &str, from: &[&Path], args: &str, to: &Path) -> anyhow::Result<()> {
     let mut command = Command::new(fetch_native::ffmpeg());
     command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
     command.args(before.split_whitespace());

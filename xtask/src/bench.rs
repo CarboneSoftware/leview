@@ -8,8 +8,12 @@ use std::{fs, thread};
 
 use anyhow::{Context, bail};
 use serde::Deserialize;
+use uiautomation::UIAutomation;
+use uiautomation::patterns::UIInvokePattern;
+use uiautomation::types::{TreeScope, UIProperty};
+use uiautomation::variants::Variant;
 
-use crate::{fixtures, videos};
+use crate::{fixtures, folders, videos};
 
 const RUNS: usize = 10;
 /// Longest wait for a window, an image or the end of the video.
@@ -25,6 +29,8 @@ const MEMORY_MB: f64 = 200.0;
 const FIRST_FRAME_MS: f64 = 1500.0;
 const DROPPED_PERCENT: f64 = 0.5;
 const VIDEO_MEMORY_MB: f64 = 300.0;
+/// P04/AC-1.
+const CHANGE_MS: f64 = 200.0;
 /// From here on, a video uses all the memory that it is going to use.
 const STEADY: Duration = Duration::from_secs(10);
 
@@ -139,6 +145,53 @@ pub fn video() -> anyhow::Result<()> {
         "First frame of the first video ever"
     );
     if results.contains(&false) {
+        bail!("a target is not met");
+    }
+    Ok(())
+}
+
+/// Time from the press of Next until the next image of 12 megapixels is on screen, once per second. The button
+/// is pressed as a screen reader does, without the pointer.
+pub fn browse() -> anyhow::Result<()> {
+    fixtures::run()?;
+    build()?;
+    println!("\nThis opens two windows of Leview, for half a minute. Do not use the computer.");
+
+    let leview = Leview::start(&fixtures::folder().join("folder-12mp/IMG_1.jpg"))?;
+    leview.wait_for_images(1)?;
+    leview.wait_for("folder_read", 1)?;
+    thread::sleep(SETTLE);
+    let next = leview.next_button()?;
+    let mut changes = Vec::new();
+    for change in 1..folders::PHOTOS as usize {
+        next.invoke()?;
+        let shown = leview.wait_for_images(change + 1)?;
+        let asked = leview.wait_for("input", change)?.t_us;
+        changes.push((shown - asked) as f64 / 1000.0);
+        thread::sleep(SETTLE);
+    }
+    drop(leview);
+
+    let many = Leview::start(&fixtures::folder().join("folder-10000/IMG_1.jpg"))?;
+    let shown = many.wait_for_images(1)? - many.started;
+    let read = many.wait_for("folder_read", 1)?.t_us - many.started;
+    many.next_button()?.invoke()?;
+    let second = many.wait_for_images(2)?;
+    let asked = many.wait_for("input", 1)?.t_us;
+
+    println!(
+        "\nFolder of images of 12 megapixels, {} changes.\n",
+        changes.len()
+    );
+    let is_met = report("Next image visible", changes, CHANGE_MS, "ms");
+    let ms = |time: u64| time as f64 / 1000.0;
+    println!(
+        "Folder of 10,000 images: visible at {:.0} ms, folder read at {:.0} ms, next image in {:.0} ms (no target)",
+        ms(shown),
+        ms(read),
+        ms(second - asked)
+    );
+    if !is_met {
         bail!("a target is not met");
     }
     Ok(())
@@ -262,6 +315,33 @@ impl Leview {
             thread::sleep(Duration::from_millis(10));
         }
         bail!("{name} did not happen")
+    }
+
+    /// The button that goes to the next file. The window makes what UI Automation sees when it is first asked
+    /// for it.
+    fn next_button(&self) -> anyhow::Result<UIInvokePattern> {
+        let automation = UIAutomation::new()?;
+        let start = Instant::now();
+        loop {
+            match self.find_next_button(&automation) {
+                Err(_) if start.elapsed() < PATIENCE => thread::sleep(Duration::from_millis(50)),
+                found => return found.context("the button Next"),
+            }
+        }
+    }
+
+    fn find_next_button(&self, automation: &UIAutomation) -> anyhow::Result<UIInvokePattern> {
+        let is = |property, value| automation.create_property_condition(property, value, None);
+        let process = i32::try_from(self.first.id())?;
+        let window = automation.get_root_element()?.find_first(
+            TreeScope::Children,
+            &is(UIProperty::ProcessId, Variant::from(process))?,
+        )?;
+        let button = window.find_first(
+            TreeScope::Descendants,
+            &is(UIProperty::AutomationId, Variant::from("next"))?,
+        )?;
+        Ok(button.get_pattern()?)
     }
 
     fn private_memory(&self) -> anyhow::Result<usize> {

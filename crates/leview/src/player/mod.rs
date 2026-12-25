@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use futures_channel::mpsc::Receiver;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, DispatchPhase, FocusHandle, Global, InteractiveElement,
-    IntoElement, KeyBinding, KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render,
-    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    WindowBackgroundAppearance, actions, canvas, div, px, rgb, text,
+    AnyElement, App, ClickEvent, Context, DispatchPhase, EventEmitter, FocusHandle, Global,
+    InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseMoveEvent, ParentElement,
+    Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, Window, WindowBackgroundAppearance, actions, canvas, div, px, rgb, text,
 };
 use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo, PlayState, WidePath};
 use leview_core::settings::TimeDisplay;
@@ -26,13 +26,13 @@ use crate::opening::Playing;
 use crate::preferences::Preferences;
 use crate::ui::button::{Button, ButtonKind, IconButton};
 use crate::ui::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
-use crate::ui::frame::{TitleBar, WindowFrame, stage};
+use crate::ui::frame::TitleBar;
 use crate::ui::icon::Icon;
 use crate::ui::notice::Notice;
 use crate::ui::slider::{self, Move, Slider, pending_rail};
 use crate::ui::tokens::{BODY, StyledText, Theme, radius, size as sizes, space};
 use crate::ui::tooltip::Tooltip;
-use crate::viewer::file_error::{file_error, file_name};
+use crate::viewer::file_error::file_name;
 use crate::viewer::image::LOADING_DELAY;
 
 actions!(
@@ -97,7 +97,23 @@ enum Status {
         late: bool,
     },
     Ready,
+}
+
+/// What the window of a player has to do.
+pub enum PlayerEvent {
+    /// The file cannot be played, or its worker has ended. The view is of no more use.
     Failed(ErrorKind),
+    /// The user wants another file, that many further on.
+    Browse(isize),
+}
+
+impl EventEmitter<PlayerEvent> for PlayerView {}
+
+/// The volume, and whether it is muted. They belong to the window and go from one video to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sound {
+    volume: u8,
+    muted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +139,8 @@ pub struct PlayerView {
     /// The volume is that of the settings, or the one that the user has given it. Until then, it is a default one.
     volume_known: bool,
     muted: bool,
+    /// Whether there is a previous file and a next one.
+    can_go: [bool; 2],
     message: Option<Message>,
     controls_hidden: bool,
     /// The last time that the user did something, and where the pointer was.
@@ -136,11 +154,13 @@ pub struct PlayerView {
 }
 
 impl PlayerView {
-    /// `late` if the user already sees that it is opening.
+    /// `sound` is that of the video that was before in the window. `late` if the user already sees that it is
+    /// opening.
     pub fn new(
         path: PathBuf,
         worker: Box<dyn Playing>,
         news: Receiver<News>,
+        sound: Option<Sound>,
         late: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -159,9 +179,10 @@ impl PlayerView {
             state: PlayState::default(),
             position_ms: 0,
             jumping: false,
-            volume: Preferences::of(cx).volume,
-            volume_known: !Preferences::are_coming(cx),
-            muted: false,
+            volume: sound.map_or(Preferences::of(cx).volume, |sound| sound.volume),
+            volume_known: sound.is_some() || !Preferences::are_coming(cx),
+            muted: sound.is_some_and(|sound| sound.muted),
+            can_go: [false; 2],
             message: None,
             controls_hidden: false,
             stirred: cx.background_executor().now(),
@@ -186,9 +207,24 @@ impl PlayerView {
                 this.surface = surface;
                 this.load(&path);
             }
-            Err(error) => this.fail(error.into(), window, cx),
+            Err(error) => this.fail(error.into(), cx),
         }
         this
+    }
+
+    pub fn sound(&self) -> Sound {
+        Sound {
+            volume: self.volume,
+            muted: self.muted,
+        }
+    }
+
+    /// `can_go` says whether there is a previous file and a next one.
+    pub fn set_neighbours(&mut self, can_go: [bool; 2], cx: &mut Context<Self>) {
+        if self.can_go != can_go {
+            self.can_go = can_go;
+            cx.notify();
+        }
     }
 
     fn listen(mut news: Receiver<News>, window: &Window, cx: &mut Context<Self>) -> Task<()> {
@@ -208,6 +244,9 @@ impl PlayerView {
 
     fn load(&self, path: &Path) {
         self.send(MediaCommand::Volume { value: self.volume });
+        if self.muted {
+            self.send(MediaCommand::Mute { value: true });
+        }
         self.send(MediaCommand::Load {
             path: WidePath::from(path),
             paused: false,
@@ -275,7 +314,7 @@ impl PlayerView {
             }
             News::Event(MediaEvent::Stopped { ms, kind }) => {
                 if matches!(self.status, Status::Loading { .. }) {
-                    self.fail(Error::new(kind, "it has no first picture"), window, cx);
+                    self.fail(Error::new(kind, "it has no first picture"), cx);
                 } else {
                     self.state.paused = true;
                     self.position_ms = ms;
@@ -287,7 +326,7 @@ impl PlayerView {
                 self.jumping = false;
                 return;
             }
-            News::Failed(error) => self.fail(error, window, cx),
+            News::Failed(error) => self.fail(error, cx),
         }
         cx.notify();
     }
@@ -297,19 +336,16 @@ impl PlayerView {
         self.stir(window, cx);
     }
 
-    fn fail(&mut self, error: Error, window: &mut Window, cx: &mut Context<Self>) {
+    fn fail(&mut self, error: Error, cx: &mut Context<Self>) {
         trace::failure("open_failed", &error);
-        self.status = Status::Failed(error.kind);
+        self.status = Status::Loading { late: false };
         self.hiding = None;
         self.controls_hidden = false;
         self.worker = None;
         self.surface = None;
-        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
-        // Its controls are in the title bar.
-        if window.is_fullscreen() {
-            window.toggle_fullscreen();
-        }
-        cx.notify();
+        // Later, because it may still be on its way to its window, which does not listen yet.
+        let this = cx.entity();
+        cx.defer(move |cx| this.update(cx, |_, cx| cx.emit(PlayerEvent::Failed(error.kind))));
     }
 
     fn is_playing(&self) -> bool {
@@ -450,10 +486,8 @@ impl PlayerView {
     }
 
     fn full_screen(&mut self, _: &FullScreen, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.status, Status::Failed(_)) {
-            window.toggle_fullscreen();
-            self.stir(window, cx);
-        }
+        window.toggle_fullscreen();
+        self.stir(window, cx);
     }
 
     fn leave_full_screen(
@@ -571,6 +605,7 @@ impl PlayerView {
                     .right(px(space::S16))
                     .children(self.timeline(cx)),
             )
+            .child(self.browse_button(-1, cx))
             .child(
                 IconButton::new("play", icon, t(cx, label))
                     .main()
@@ -581,10 +616,40 @@ impl PlayerView {
                         this.play_or_pause(&PlayOrPause, window, cx);
                     })),
             )
+            .child(self.browse_button(1, cx))
             .when(ready, |bar| bar.child(self.times(window, cx)))
             .child(div().flex_1())
             .child(self.volume(is_wide, cx))
             .child(self.full_screen_button(window, cx))
+    }
+
+    /// The button of the previous file, if `steps` is -1, or of the next one, if it is 1.
+    fn browse_button(&self, steps: isize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let [has_previous, has_next] = self.can_go;
+        let (id, icon, label, keys, can_go) = if steps < 0 {
+            (
+                "previous",
+                Icon::PreviousTrack,
+                "media-previous",
+                "shortcut-page-up",
+                has_previous,
+            )
+        } else {
+            (
+                "next",
+                Icon::NextTrack,
+                "media-next",
+                "shortcut-page-down",
+                has_next,
+            )
+        };
+        IconButton::new(id, icon, t(cx, label))
+            .unseen(self.controls_hidden)
+            .shortcut(t(cx, keys))
+            .disabled(!can_go)
+            .on_click(Self::press(cx, move |_, _, cx| {
+                cx.emit(PlayerEvent::Browse(steps));
+            }))
     }
 
     fn timeline(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -814,14 +879,6 @@ impl PlayerView {
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Status::Failed(reason) = self.status {
-            let error = file_error(self.name.clone(), reason, cx);
-            return div()
-                .size_full()
-                .track_focus(&self.focus)
-                .child(WindowFrame::new(self.name.clone(), stage(cx).child(error)))
-                .into_any_element();
-        }
         if let Some(surface) = &mut self.surface
             && let Err(error) = surface.follow(window)
         {
@@ -865,7 +922,6 @@ impl Render for PlayerView {
                 )
                 .absolute(),
             )
-            .into_any_element()
     }
 }
 

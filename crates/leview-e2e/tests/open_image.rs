@@ -231,7 +231,7 @@ fn each_format_shows_its_picture() {
     }
     let leview = Leview::start(&[fixture("sample.ico")]).unwrap();
     assert_shows(&leview, "sample.ico", [256, 256], &CARD, 12).unwrap();
-    // An animation shows its first frame, whose dot is at the left.
+    // An animation passes by its first frame, whose dot is at the left.
     let leview = Leview::start(&[fixture("animated.gif")]).unwrap();
     let dots = [([0.125, 0.5], [230, 60, 60]), ([0.875, 0.5], [30, 40, 60])];
     assert_shows(&leview, "animated.gif", [160, 100], &dots, 12).unwrap();

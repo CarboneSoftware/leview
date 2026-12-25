@@ -19,6 +19,7 @@ image = { workspace = true, features = ["bmp", "gif", "ico", "png", "webp"] }
 leview-core.workspace = true
 leview-win.workspace = true
 moxcms.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tiff.workspace = true
 zune-jpeg.workspace = true

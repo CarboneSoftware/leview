@@ -1942,6 +1942,7 @@ dependencies = [
  "leview-core",
  "leview-win",
  "moxcms",
+ "serde",
  "serde_json",
  "tiff",
  "zune-jpeg",
@@ -4600,6 +4601,7 @@ dependencies = [
  "sha2",
  "tiff",
  "toml",
+ "uiautomation",
  "ureq",
  "windows 0.62.2",
 ]

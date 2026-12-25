@@ -13,7 +13,8 @@ use image::codecs::bmp::BmpDecoder;
 use image::codecs::gif::GifDecoder;
 use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
-use image::{ColorType, ExtendedColorType, ImageDecoder, ImageError};
+use image::metadata::LoopCount;
+use image::{AnimationDecoder, ColorType, ExtendedColorType, ImageDecoder, ImageError};
 use leview_core::formats::{self, FormatId, HEAD_BYTES};
 use leview_core::limits::{IMAGE_WORKER_BYTES, check_image_size};
 use leview_core::picture::Size;
@@ -94,6 +95,75 @@ fn webp(bytes: &[u8]) -> Result<Decoded, Error> {
         animated,
         ..still(FormatId::Webp, decoder)?
     })
+}
+
+/// The frames of a file, one after another: only the last one is in memory.
+pub struct Frames<'a> {
+    frames: image::Frames<'a>,
+    profile: Option<Vec<u8>>,
+    orientation: u16,
+    /// How many times the file says that it plays. Nothing if it never ends.
+    pub times: Option<u32>,
+}
+
+/// Starts to read an animation from its beginning. A broken file may make it panic, also later.
+pub fn frames(bytes: &[u8], format: FormatId) -> Result<Frames<'_>, Error> {
+    let bytes = Cursor::new(bytes);
+    match format {
+        FormatId::Gif => all_frames(GifDecoder::new(bytes).map_err(from_image)?, Ok),
+        FormatId::Webp => all_frames(WebPDecoder::new(bytes).map_err(from_image)?, |webp| {
+            Ok(webp)
+        }),
+        FormatId::Png => {
+            let decoder = PngDecoder::with_limits(bytes, limits()).map_err(from_image)?;
+            all_frames(decoder, |png| png.apng().map_err(from_image))
+        }
+        _ => Err(failure(ErrorKind::Internal, "it has only one picture")),
+    }
+}
+
+fn all_frames<'a, D: ImageDecoder, A: AnimationDecoder<'a>>(
+    mut decoder: D,
+    animated: impl FnOnce(D) -> Result<A, Error>,
+) -> Result<Frames<'a>, Error> {
+    let (width, height) = decoder.dimensions();
+    check_image_size(width, height)?;
+    decoder.set_limits(limits()).map_err(from_image)?;
+    let profile = decoder.icc_profile().ok().flatten();
+    let orientation = decoder.orientation().map_or(1, |turn| turn.to_exif());
+    let decoder = animated(decoder)?;
+    Ok(Frames {
+        profile,
+        orientation: orientation.into(),
+        times: match decoder.loop_count() {
+            LoopCount::Infinite => None,
+            LoopCount::Finite(times) => Some(times.get()),
+        },
+        frames: decoder.into_frames(),
+    })
+}
+
+/// A frame, and the milliseconds that it stays.
+impl Iterator for Frames<'_> {
+    type Item = Result<(Picture, u32), Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let frame = match self.frames.next()? {
+            Ok(frame) => frame,
+            Err(error) => return Some(Err(from_image(error))),
+        };
+        let (numerator, denominator) = frame.delay().numer_denom_ms();
+        let pixels = frame.into_buffer();
+        let size = pixels.dimensions().into();
+        let picture = Picture::new(
+            size,
+            Channels::Rgba,
+            pixels.into_raw(),
+            self.profile.as_deref(),
+            self.orientation,
+        );
+        Some(picture.map(|picture| (picture, numerator / denominator.max(1))))
+    }
 }
 
 /// Reads one picture with a decoder of the `image` library.

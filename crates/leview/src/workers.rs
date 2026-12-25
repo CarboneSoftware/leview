@@ -9,17 +9,21 @@ use std::io::{BufReader, PipeReader, PipeWriter, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
-use futures_channel::oneshot;
+use futures_channel::{mpsc as stream, oneshot};
 use leview_core::formats::{self, Family, FormatInfo, HEAD_BYTES};
-use leview_core::ipc::{Done, ImageCommand, ImageInfo, Reply, Request, read_line, write_message};
+use leview_core::ipc::{
+    Done, FRAME_SLOTS, ImageCommand, ImageEvent, ImageInfo, PREFETCHED, Reply, Request, read_line,
+    write_message,
+};
 use leview_core::limits::{IMAGE_WORKER_BYTES, check_file_size, check_image_size};
 use leview_core::picture::{self, Size};
 use leview_core::{Error, ErrorKind, trace};
 use leview_win::file;
 use leview_win::process::{Pipes, Worker};
 use leview_win::shm::Section;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 /// Processor time without an answer after which a worker is taken as lost in a broken file. The largest
@@ -27,6 +31,10 @@ use serde::de::DeserializeOwned;
 pub const PATIENCE: Duration = Duration::from_secs(60);
 /// How often that time is looked at.
 pub const WATCH: Duration = Duration::from_secs(1);
+/// How long a file waits for what nobody needs any more. Starting another worker takes about the same.
+const GRACE: Duration = Duration::from_millis(250);
+/// How often that is looked at.
+const HURRY: Duration = Duration::from_millis(50);
 
 /// Something that arrives later, or never if nobody can give it any more.
 pub type Pending<T> = oneshot::Receiver<Result<T, Error>>;
@@ -34,7 +42,17 @@ pub type Pending<T> = oneshot::Receiver<Result<T, Error>>;
 /// Pixels for the screen: blue, green, red and alpha, without space between rows.
 pub struct Pixels {
     pub size: Size,
+    /// With their edges repeated around them, one pixel wide. When a picture is stretched, the graphics card
+    /// mixes each pixel with the next one, which at the edge would be one of another picture. It is done here
+    /// because the UI thread has no time for it.
     pub bytes: Vec<u8>,
+}
+
+impl Pixels {
+    /// The size of what is in `bytes`.
+    pub fn whole_size(&self) -> Size {
+        self.size.map(|side| side + 2)
+    }
 }
 
 /// A picture that the worker has open, already drawn to fit the stage.
@@ -42,6 +60,53 @@ pub struct Opened {
     pub info: ImageInfo,
     pub pixels: Pixels,
 }
+
+/// A picture of an animation. While it exists, the worker does not write in its place.
+pub struct Frame {
+    pub pixels: Pixels,
+    pub delay: Duration,
+    _place: Option<Place>,
+    #[cfg(test)]
+    gone: Option<oneshot::Sender<()>>,
+}
+
+#[cfg(test)]
+impl Frame {
+    /// One that comes from no worker.
+    pub fn free(pixels: Pixels, delay: Duration) -> Self {
+        Self {
+            pixels,
+            delay,
+            _place: None,
+            gone: None,
+        }
+    }
+
+    /// `gone` closes with the frame.
+    pub fn tell_when_gone(&mut self, gone: oneshot::Sender<()>) {
+        self.gone = Some(gone);
+    }
+}
+
+/// The section of a frame, which goes back to the worker with this value.
+struct Place {
+    animation: u64,
+    slot: usize,
+    events: Sender<Event>,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        // Without a thread there is no worker that waits for it.
+        let _ = self.events.send(Event::Release {
+            animation: self.animation,
+            slot: self.slot,
+        });
+    }
+}
+
+/// The frames of an animation, until it ends or its worker does.
+pub type Frames = stream::UnboundedReceiver<Frame>;
 
 enum Job {
     Open {
@@ -54,10 +119,22 @@ enum Job {
         out: Size,
         reply: oneshot::Sender<Result<Pixels, Error>>,
     },
+    Animate {
+        fit: Size,
+        frames: stream::UnboundedSender<Frame>,
+    },
+    Close,
 }
 
 enum Event {
     Job(Job),
+    /// Files to have ready, the most likely one first, instead of those that were asked for before.
+    Prefetch(Vec<PathBuf>, Size),
+    /// Nobody uses that frame any more.
+    Release {
+        animation: u64,
+        slot: usize,
+    },
     /// What the process with this number writes: a line, or nothing if it has closed.
     Said(u32, Option<Vec<u8>>),
     /// The window has closed.
@@ -78,9 +155,13 @@ impl ImageWorker {
             events: events.clone(),
             received,
             waiting: VecDeque::new(),
+            likely: VecDeque::new(),
             process: None,
+            prefetched: VecDeque::new(),
+            animation: None,
             last_id: 0,
             file: None,
+            stamp: None,
         };
         // If there is no thread, every request ends without an answer, which is an error.
         let _ = thread::Builder::new()
@@ -104,6 +185,23 @@ impl ImageWorker {
         pending
     }
 
+    /// Prepares files that may be opened next, drawn to fit that stage, when there is nothing else to do.
+    pub fn prefetch(&self, paths: Vec<PathBuf>, fit: Size) {
+        let _ = self.events.send(Event::Prefetch(paths, fit));
+    }
+
+    /// Plays the open file from its first frame, until another one is opened.
+    pub fn animate(&self, fit: Size) -> Frames {
+        let (frames, receiver) = stream::unbounded();
+        self.ask(Job::Animate { fit, frames });
+        receiver
+    }
+
+    /// Forgets the open file, whose picture may be large. Those that were prepared stay.
+    pub fn close(&self) {
+        self.ask(Job::Close);
+    }
+
     fn ask(&self, job: Job) {
         // Without a thread, the job is lost and its answer with it.
         let _ = self.events.send(Event::Job(job));
@@ -123,23 +221,60 @@ struct Supervisor {
     received: Receiver<Event>,
     /// Requests that arrived while another was in progress.
     waiting: VecDeque<Job>,
+    /// Files to prefetch when nothing waits.
+    likely: VecDeque<(PathBuf, Size)>,
     process: Option<Process>,
+    /// What the process has prefetched, the oldest one first.
+    prefetched: VecDeque<Prefetched>,
+    animation: Option<Animation>,
     last_id: u64,
     /// The file that was asked for last.
     file: Option<PathBuf>,
+    /// How it was when its picture was given to whoever asked.
+    stamp: Option<Stamp>,
+}
+
+struct Prefetched {
+    key: u64,
+    path: PathBuf,
+    fit: Size,
+    stamp: Stamp,
+}
+
+/// What changes in a file when another program writes in it.
+type Stamp = (u64, Option<SystemTime>);
+
+struct Animation {
+    id: u64,
+    size: Size,
+    sections: [Section; FRAME_SLOTS],
+    frames: stream::UnboundedSender<Frame>,
+    /// Processor time of the worker when it gave the last frame.
+    at: Duration,
+}
+
+/// A line of the worker.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Message<T> {
+    Event(ImageEvent),
+    Reply(Reply<T>),
 }
 
 struct Process {
     worker: Worker,
     requests: PipeWriter,
-    /// Whether it has the current file open. A new one has nothing.
-    has_file: bool,
+    /// The size of the picture of the current file, if it has the whole of it. A new process has nothing, and
+    /// a file that was prefetched is not whole.
+    picture: Option<Size>,
 }
 
 /// Why there is no answer.
 enum Failure {
     /// The worker says so, or the request makes no sense.
     Error(Error),
+    /// Another file waits and nobody needs this any more.
+    Needless,
     /// The window has closed.
     Quit,
 }
@@ -161,14 +296,21 @@ impl Supervisor {
                 // Nobody waits for it any more.
                 Job::Open { reply, .. } if reply.is_canceled() => false,
                 Job::Render { reply, .. } if reply.is_canceled() => false,
+                Job::Animate { frames, .. } if frames.is_closed() => false,
                 Job::Open { path, fit, reply } => {
-                    let result = self.open(path, fit);
+                    // They were for the file before it.
+                    self.likely.clear();
+                    let result = self.open(path, fit, &|_| reply.is_canceled());
                     answer(reply, result)
                 }
                 Job::Render { region, out, reply } => {
-                    let result = self.render(region, out);
+                    let result = self.render(region, out, &|_| reply.is_canceled());
                     answer(reply, result)
                 }
+                Job::Animate { fit, frames } => {
+                    matches!(self.animate(fit, frames), Err(Failure::Quit))
+                }
+                Job::Close => matches!(self.close(), Err(Failure::Quit)),
             };
             if quit {
                 break;
@@ -182,22 +324,76 @@ impl Supervisor {
             return Some(job);
         }
         loop {
-            match self.received.recv().ok()? {
+            // What is prefetched would stop an animation: the worker does one thing at a time, and may crash.
+            let is_moving = self
+                .animation
+                .as_ref()
+                .is_some_and(|animation| !animation.frames.is_closed());
+            let event = if !self.likely.is_empty() && !is_moving {
+                match self.received.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => {
+                        if matches!(self.prefetch(), Err(Failure::Quit)) {
+                            return None;
+                        }
+                        if let Some(job) = self.waiting.pop_front() {
+                            return Some(job);
+                        }
+                        continue;
+                    }
+                    event => event.ok()?,
+                }
+            } else if self.animation.is_some() {
+                match self.received.recv_timeout(WATCH) {
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.watch_animation();
+                        continue;
+                    }
+                    event => event.ok()?,
+                }
+            } else {
+                self.received.recv().ok()?
+            };
+            match event {
                 Event::Job(job) => return Some(job),
                 Event::Quit => return None,
-                Event::Said(process, said) => {
-                    // It speaks only when it is asked, so either it has ended or it is broken.
-                    if self.is_current(process) {
-                        trace::event(if said.is_some() {
-                            "worker_broken"
-                        } else {
-                            "worker_ended"
-                        });
-                        self.process = None;
+                Event::Prefetch(paths, fit) => self.like(paths, fit),
+                Event::Release { animation, slot } => self.release(animation, slot),
+                Event::Said(process, said) if self.is_current(process) => {
+                    let event = said.as_deref().map(serde_json::from_slice);
+                    match event {
+                        Some(Ok(event)) => self.hear(event),
+                        // Either it has ended or it is broken.
+                        _ => {
+                            trace::event(if event.is_some() {
+                                "worker_broken"
+                            } else {
+                                "worker_ended"
+                            });
+                            self.lose_process();
+                        }
                     }
                 }
+                Event::Said(..) => {}
             }
         }
+    }
+
+    fn like(&mut self, paths: Vec<PathBuf>, fit: Size) {
+        self.likely = paths.into_iter().map(|path| (path, fit)).collect();
+    }
+
+    /// Ends the process, if it has not ended, and forgets what it had.
+    fn lose_process(&mut self) {
+        self.process = None;
+        self.prefetched.clear();
+        self.animation = None;
+    }
+
+    fn processor_time(&self) -> Duration {
+        self.process
+            .as_ref()
+            .and_then(|process| process.worker.processor_time().ok())
+            .unwrap_or_default()
     }
 
     fn is_current(&self, process: u32) -> bool {
@@ -216,75 +412,327 @@ impl Supervisor {
         Ok(self.process.insert(Process {
             worker,
             requests,
-            has_file: false,
+            picture: None,
         }))
     }
 
-    fn open(&mut self, path: PathBuf, fit: Size) -> Result<Opened, Failure> {
+    /// `is_needless` says whether the answer is no use any more if the file that it is given waits.
+    fn open(
+        &mut self,
+        path: PathBuf,
+        fit: Size,
+        is_needless: &dyn Fn(&Path) -> bool,
+    ) -> Result<Opened, Failure> {
         self.file = Some(path.clone());
+        self.stamp = None;
+        self.animation = None;
         if let Some(process) = &mut self.process {
-            process.has_file = false;
+            process.picture = None;
         }
         let (file, extension) = open_file(&path)?;
+        let stamp = stamp_of(&file)?;
+        self.stamp = Some(stamp);
+        if let Some(opened) = self.use_prefetched(&path, stamp, is_needless)? {
+            return Ok(opened);
+        }
+        self.read(&file, &extension, fit, is_needless)
+    }
 
+    /// Has the worker read the whole picture of a file.
+    fn read(
+        &mut self,
+        file: &File,
+        extension: &str,
+        fit: Size,
+        is_needless: &dyn Fn(&Path) -> bool,
+    ) -> Result<Opened, Failure> {
         let fit = fit.map(|side| side.max(1));
         let section = Section::new(picture::byte_length(fit))?;
-        let info: ImageInfo = self.request(|worker| {
-            Ok(ImageCommand::Open {
-                file: worker.give_file(&file)?,
-                extension: extension.clone(),
-                fit,
-                section: worker.give_section(&section)?,
-            })
-        })?;
+        let info = self.request(
+            |worker| {
+                Ok(ImageCommand::Open {
+                    file: worker.give_file(file)?,
+                    extension: extension.to_owned(),
+                    fit,
+                    section: worker.give_section(&section)?,
+                })
+            },
+            is_needless,
+        )?;
+        let opened = self.opened(info, fit, &section)?;
+        if let Some(process) = &mut self.process {
+            process.picture = Some([opened.info.width, opened.info.height]);
+        }
+        Ok(opened)
+    }
+
+    /// Frees the picture of the open file.
+    fn close(&mut self) -> Result<(), Failure> {
+        self.animation = None;
+        self.file = None;
+        self.stamp = None;
+        let Some(process) = &mut self.process else {
+            return Ok(());
+        };
+        process.picture = None;
+        let closed = self.request(|_| Ok(ImageCommand::Close), &|_| false);
+        closed.map(|Done {}| ())
+    }
+
+    /// The file as it was prefetched, if it was and has not changed. It may have been for another stage.
+    fn use_prefetched(
+        &mut self,
+        path: &Path,
+        current: Stamp,
+        is_needless: &dyn Fn(&Path) -> bool,
+    ) -> Result<Option<Opened>, Failure> {
+        let place = self.prefetched.iter().position(|file| file.path == path);
+        let Some(Prefetched {
+            key, fit, stamp, ..
+        }) = place.and_then(|place| self.prefetched.remove(place))
+        else {
+            return Ok(None);
+        };
+        if stamp != current {
+            return Ok(None);
+        }
+        let section = Section::new(picture::byte_length(fit))?;
+        let info = self.request(
+            |worker| {
+                Ok(ImageCommand::UsePrefetched {
+                    key,
+                    section: worker.give_section(&section)?,
+                })
+            },
+            is_needless,
+        );
+        match info {
+            Ok(info) => self.opened(info, fit, &section).map(Some),
+            // Its process may have ended. The file is still there.
+            Err(Failure::Error(_)) => Ok(None),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    /// Takes the picture of a file that the worker has just opened.
+    fn opened(&mut self, info: ImageInfo, fit: Size, section: &Section) -> Result<Opened, Failure> {
         // A worker could be saying anything: the size of what is copied is worked out here.
         let size = picture::fitted([info.width, info.height], fit);
         if check_image_size(info.width, info.height).is_err() || info.rendered != size {
-            self.process = None;
-            return Err(Error::new(ErrorKind::Damaged, "the reply makes no sense").into());
+            return Err(self.give_up("the reply makes no sense"));
         }
-        if let Some(process) = &mut self.process {
-            process.has_file = true;
-        }
-        let bytes = section.copy(picture::byte_length(size))?;
+        let bytes = section.copy_bordered(size)?;
         Ok(Opened {
             info,
             pixels: Pixels { size, bytes },
         })
     }
 
-    fn render(&mut self, region: [u32; 4], out: Size) -> Result<Pixels, Failure> {
+    /// Gives the file that was opened last to a worker that does not have the whole of it, because it was
+    /// prefetched or because the one that had it crashed.
+    fn open_again(&mut self, is_needless: &dyn Fn(&Path) -> bool) -> Result<(), Failure> {
         let has_file = self
             .process
             .as_ref()
-            .is_some_and(|process| process.has_file);
+            .is_some_and(|process| process.picture.is_some());
         if !has_file {
-            // The worker that had it crashed.
             let path = self
                 .file
-                .clone()
+                .as_ref()
                 .ok_or_else(|| Error::new(ErrorKind::Internal, "no file is open"))?;
-            self.open(path, [1, 1])?;
+            let (file, extension) = open_file(path)?;
+            if self.stamp != Some(stamp_of(&file)?) {
+                // Another program has written in it. What is on screen must not be mixed with the new picture.
+                return Err(Error::new(ErrorKind::Damaged, "the file has changed").into());
+            }
+            self.read(&file, &extension, [1, 1], is_needless)?;
         }
-        let length = picture::byte_length(out);
-        let section = Section::new(length)?;
-        let Done {} = self.request(|worker| {
-            Ok(ImageCommand::Render {
-                region,
-                out,
-                section: worker.give_section(&section)?,
-            })
-        })?;
+        Ok(())
+    }
+
+    fn render(
+        &mut self,
+        region: [u32; 4],
+        out: Size,
+        is_needless: &dyn Fn(&Path) -> bool,
+    ) -> Result<Pixels, Failure> {
+        self.open_again(is_needless)?;
+        let section = Section::new(picture::byte_length(out))?;
+        let Done {} = self.request(
+            |worker| {
+                Ok(ImageCommand::Render {
+                    region,
+                    out,
+                    section: worker.give_section(&section)?,
+                })
+            },
+            is_needless,
+        )?;
         Ok(Pixels {
             size: out,
-            bytes: section.copy(length)?,
+            bytes: section.copy_bordered(out)?,
         })
+    }
+
+    /// Prepares the first of the likely files.
+    fn prefetch(&mut self) -> Result<(), Failure> {
+        let Some((path, fit)) = self.likely.pop_front() else {
+            return Ok(());
+        };
+        if self.prefetched.iter().any(|file| file.path == path) {
+            return Ok(());
+        }
+        let (file, extension) = open_file(&path)?;
+        let stamp = stamp_of(&file)?;
+        let fit = fit.map(|side| side.max(1));
+        // The worker forgets the same one.
+        if self.prefetched.len() >= PREFETCHED {
+            self.prefetched.pop_front();
+        }
+        let key = self.last_id + 1;
+        let Done {} = self.request(
+            |worker| {
+                Ok(ImageCommand::Prefetch {
+                    key,
+                    file: worker.give_file(&file)?,
+                    extension: extension.clone(),
+                    fit,
+                })
+            },
+            &|next| next != path,
+        )?;
+        self.prefetched.push_back(Prefetched {
+            key,
+            path,
+            fit,
+            stamp,
+        });
+        Ok(())
+    }
+
+    fn animate(
+        &mut self,
+        fit: Size,
+        frames: stream::UnboundedSender<Frame>,
+    ) -> Result<(), Failure> {
+        self.animation = None;
+        let is_needless = {
+            let frames = frames.clone();
+            move |_: &Path| frames.is_closed()
+        };
+        self.open_again(&is_needless)?;
+        let Some([width, height]) = self.process.as_ref().and_then(|process| process.picture)
+        else {
+            return Ok(());
+        };
+        let size = picture::fitted([width, height], fit.map(|side| side.max(1)));
+        let section = || Section::new(picture::byte_length(size));
+        // The first frames can come before the answer.
+        self.animation = Some(Animation {
+            id: self.last_id + 1,
+            size,
+            sections: [section()?, section()?, section()?, section()?],
+            frames,
+            at: self.processor_time(),
+        });
+        let Some(process) = &self.process else {
+            return Ok(());
+        };
+        let mut given = [0; FRAME_SLOTS];
+        if let Some(animation) = &self.animation {
+            for (given, section) in given.iter_mut().zip(&animation.sections) {
+                *given = process.worker.give_section(section)?;
+            }
+        }
+        let started = self.request(
+            |_| {
+                Ok(ImageCommand::Animate {
+                    fit: size,
+                    sections: given,
+                })
+            },
+            &is_needless,
+        );
+        if started.is_err() {
+            self.animation = None;
+        }
+        started.map(|Done {}| ())
+    }
+
+    fn hear(&mut self, event: ImageEvent) {
+        let at = self.processor_time();
+        let Some(animation) = &mut self.animation else {
+            return;
+        };
+        let ImageEvent::Frame { slot, delay_ms, .. } = event else {
+            // Without who gives them, the frames end.
+            self.animation = None;
+            return;
+        };
+        animation.at = at;
+        let Some(section) = animation.sections.get(slot) else {
+            return;
+        };
+        match section.copy_bordered(animation.size) {
+            Ok(bytes) => {
+                // If nobody looks at them any more, the place never goes back and the worker waits.
+                let _ = animation.frames.unbounded_send(Frame {
+                    pixels: Pixels {
+                        size: animation.size,
+                        bytes,
+                    },
+                    delay: Duration::from_millis(delay_ms.into()),
+                    _place: Some(Place {
+                        animation: animation.id,
+                        slot,
+                        events: self.events.clone(),
+                    }),
+                    #[cfg(test)]
+                    gone: None,
+                });
+            }
+            Err(error) => {
+                trace::failure("frame_failed", &error);
+                self.animation = None;
+            }
+        }
+    }
+
+    fn release(&mut self, animation: u64, slot: usize) {
+        let is_current = self
+            .animation
+            .as_ref()
+            .is_some_and(|current| current.id == animation && !current.frames.is_closed());
+        if !is_current {
+            return;
+        }
+        self.last_id += 1;
+        let request = Request {
+            id: self.last_id,
+            command: ImageCommand::Release { slot },
+        };
+        if let Some(process) = &mut self.process {
+            // If it has ended, the supervisor is about to know.
+            let _ = write_message(&mut process.requests, &request);
+        }
+    }
+
+    /// Gives up if the next frame needs too much work.
+    fn watch_animation(&mut self) {
+        let now = self.processor_time();
+        if let Some(animation) = &self.animation
+            && now.saturating_sub(animation.at) > PATIENCE
+        {
+            trace::event("animation_stuck");
+            self.lose_process();
+        }
     }
 
     /// Sends a request and waits for its reply. `command` gives the worker what it needs for it.
     fn request<T: DeserializeOwned>(
         &mut self,
         command: impl Fn(&Worker) -> std::io::Result<ImageCommand>,
+        is_needless: &dyn Fn(&Path) -> bool,
     ) -> Result<T, Failure> {
         self.last_id += 1;
         let id = self.last_id;
@@ -298,39 +746,54 @@ impl Supervisor {
             .as_mut()
             .is_some_and(|process| send(process).is_ok());
         if !sent {
-            self.process = None;
+            self.lose_process();
             send(self.start()?)?;
         }
 
-        let result = self.wait(id);
+        let result = self.wait(id, is_needless);
         if let Err(Failure::Error(error)) = &result {
             trace::failure("image_failed", error);
         }
         result
     }
 
-    fn wait<T: DeserializeOwned>(&mut self, id: u64) -> Result<T, Failure> {
-        let used = |process: &Option<Process>| {
-            let process = process.as_ref()?;
-            process.worker.processor_time().ok()
-        };
-        let before = used(&self.process).unwrap_or_default();
+    fn wait<T: DeserializeOwned>(
+        &mut self,
+        id: u64,
+        is_needless: &dyn Fn(&Path) -> bool,
+    ) -> Result<T, Failure> {
+        let (start, before) = (Instant::now(), self.processor_time());
         loop {
-            match self.received.recv_timeout(WATCH) {
+            let next = self.waiting.iter().rev().find_map(|job| match job {
+                Job::Open { path, reply, .. } if !reply.is_canceled() => Some(path),
+                _ => None,
+            });
+            let hurry = next.is_some_and(|next| is_needless(next));
+            if hurry && start.elapsed() > GRACE {
+                trace::event("worker_left");
+                self.lose_process();
+                return Err(Failure::Needless);
+            }
+            let watch = if hurry { HURRY } else { WATCH };
+            match self.received.recv_timeout(watch) {
                 Ok(Event::Job(job)) => self.waiting.push_back(job),
+                Ok(Event::Prefetch(paths, fit)) => self.like(paths, fit),
+                Ok(Event::Release { animation, slot }) => self.release(animation, slot),
                 Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => return Err(Failure::Quit),
                 Ok(Event::Said(process, _)) if !self.is_current(process) => {}
                 Ok(Event::Said(_, Some(line))) => {
-                    match serde_json::from_slice::<Reply<T>>(&line) {
-                        Ok(reply) if reply.id == id => return Ok(Result::from(reply.outcome)?),
+                    match serde_json::from_slice::<Message<T>>(&line) {
+                        Ok(Message::Event(event)) => self.hear(event),
+                        Ok(Message::Reply(reply)) if reply.id == id => {
+                            return Ok(Result::from(reply.outcome)?);
+                        }
                         // It answers in order, so any other thing comes from a broken worker.
                         _ => return Err(self.give_up("the reply makes no sense")),
                     }
                 }
                 Ok(Event::Said(_, None)) => return Err(self.give_up("the worker crashed")),
                 Err(RecvTimeoutError::Timeout) => {
-                    let spent = used(&self.process).unwrap_or_default();
-                    if spent.saturating_sub(before) > PATIENCE {
+                    if self.processor_time().saturating_sub(before) > PATIENCE {
                         return Err(self.give_up("the worker does not finish"));
                     }
                 }
@@ -340,7 +803,7 @@ impl Supervisor {
 
     /// Ends the process because of the file it was reading. The next request starts another one.
     fn give_up(&mut self, reason: &str) -> Failure {
-        self.process = None;
+        self.lose_process();
         Error::new(ErrorKind::Damaged, reason).into()
     }
 }
@@ -350,6 +813,7 @@ fn answer<T>(reply: oneshot::Sender<Result<T, Error>>, result: Result<T, Failure
     let result = match result {
         Ok(value) => Ok(value),
         Err(Failure::Error(error)) => Err(error),
+        Err(Failure::Needless) => return false,
         Err(Failure::Quit) => return true,
     };
     // Whoever asked may have changed their mind: then it is ignored.
@@ -391,6 +855,11 @@ fn open_file(path: &Path) -> Result<(File, String), Error> {
     }
     check_file_size(file.metadata()?.len())?;
     Ok((file, extension))
+}
+
+fn stamp_of(file: &File) -> std::io::Result<Stamp> {
+    let data = file.metadata()?;
+    Ok((data.len(), data.modified().ok()))
 }
 
 fn read_head(path: &Path) -> Result<(File, String, &'static FormatInfo), Error> {

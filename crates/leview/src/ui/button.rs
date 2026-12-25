@@ -1,4 +1,4 @@
-//! Buttons with a text and buttons with only an icon.
+//! Buttons with a border and a text, and those of a bar, which have only an icon or a word.
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -6,9 +6,10 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use super::disabled::Disabled;
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
 use super::icon::{Icon, icon};
-use super::tokens::{STRONG, StyledText, Theme, radius, size, space};
+use super::tokens::{BODY, STRONG, StyledText, Theme, radius, size, space};
 use super::tooltip::Tooltip;
 
 /// Thickness of the border of a button, in design pixels.
@@ -171,7 +172,7 @@ impl RenderOnce for Button {
             .children(self.icon.map(|name| icon(name, LEADING_ICON, look.text)))
             .child(self.label.clone());
         if self.disabled {
-            return button;
+            return Disabled(button).into_any_element();
         }
 
         let focus = focus_handle(self.id, TabOrder::Content, window, cx);
@@ -194,14 +195,21 @@ impl RenderOnce for Button {
                 window,
                 cx,
             ))
+            .into_any_element()
     }
 }
 
-/// A button with only an icon. Its name is in the tooltip and in the accessibility tree.
+/// What is seen of a button of a bar.
+enum Face {
+    Icon(Icon),
+    Text(SharedString),
+}
+
+/// A button with only an icon, or a word. Its name is in the tooltip and in the accessibility tree.
 #[derive(IntoElement)]
 pub struct IconButton {
     id: &'static str,
-    icon: Icon,
+    face: Face,
     label: SharedString,
     shortcut: Option<SharedString>,
     small: bool,
@@ -215,9 +223,18 @@ pub struct IconButton {
 impl IconButton {
     /// `id` is also the identifier that UI Automation reports, whatever the language.
     pub fn new(id: &'static str, icon: Icon, label: SharedString) -> Self {
+        Self::with(id, Face::Icon(icon), label)
+    }
+
+    /// One with a word that is shorter than its name.
+    pub fn text(id: &'static str, text: SharedString, label: SharedString) -> Self {
+        Self::with(id, Face::Text(text), label)
+    }
+
+    fn with(id: &'static str, face: Face, label: SharedString) -> Self {
         Self {
             id,
-            icon,
+            face,
             label,
             shortcut: None,
             small: false,
@@ -253,11 +270,7 @@ impl IconButton {
         self
     }
 
-    /// Marks that what the button opens is on screen.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the first one is Settings, in phase 06")
-    )]
+    /// Marks that what the button does or opens is what is on screen.
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
@@ -319,7 +332,16 @@ impl RenderOnce for IconButton {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(side))
+            .map(|button| match self.face {
+                Face::Icon(name) => button.size(px(side)).child(icon(name, image, look.text)),
+                Face::Text(text) => button
+                    .h(px(side))
+                    .px(px(space::S8))
+                    .text(BODY)
+                    .text_color(look.text)
+                    .whitespace_nowrap()
+                    .child(text),
+            })
             .rounded(px(corner))
             .border(px(border))
             .border_color(look.border)
@@ -339,10 +361,9 @@ impl RenderOnce for IconButton {
                         .rounded_b(px(radius::CONTROL))
                         .bg(accent.ui),
                 )
-            })
-            .child(icon(self.icon, image, look.text));
+            });
         if self.disabled {
-            return button;
+            return Disabled(button).into_any_element();
         }
 
         let focus = focus_handle(self.id, TabOrder::Content, window, cx);
@@ -354,6 +375,7 @@ impl RenderOnce for IconButton {
             .active(|style| style.bg(look.pressed))
             .when_some(self.on_click, |button, handler| button.on_click(handler))
             .children(focus_ring(&focus, border + RING, corner + RING, window, cx))
+            .into_any_element()
     }
 }
 

@@ -9,7 +9,7 @@ Base: main · Branch: main
 | 01 Walking skeleton | done | pass | pass | review: general only; 1 review round, 1 test fix round. Dark, English and a live theme change tested on a copy with faked Windows settings |
 | 02 Open an image | done | pass | pass | review: general, security, performance; 2 review rounds (1 fix), 1 test round. Bench medians: 718 ms closed (one run over 1 s), 117 ms with a window open, 86 MB |
 | 03 Play a video | done | pass | pass | review: general, security, performance; 2 review rounds (1 fix) and 1 review of the test fix; 2 test rounds. Bench medians on mains: video 1065 ms, 0.27 % of frames dropped, 186 MB. |
-| 04 Zoom and folder browsing | pending | — | — | |
+| 04 Zoom and folder browsing | done | pass | pass | review: general, performance; 2 review rounds (1 fix), 1 test round. Bench medians on mains: next 12-megapixel image 17 ms, image 338 ms closed and 114 ms with a window open, video 789 ms with no frames dropped |
 | 05 Music and queue | pending | — | — | |
 | 06 Settings | pending | — | — | |
 | 07 Installer and Windows integration | pending | — | — | |
@@ -65,6 +65,18 @@ Base: main · Branch: main
 - 03: the settings file is applied when it arrives; until then the default values are used, and the user's changes are merged with it.
 - 03: when playback ends, the media worker reads the header of an AVI or WMV file itself (`crates/leview-media/src/length.rs`), because neither FFmpeg nor mpv says that these files are cut. A cut file is one smaller than its header says that ended more than 2 s before its declared length.
 - 03: while an accessibility tool is connected, the hidden controls are redrawn at most once per second, so that the timeline value stays current.
+- 04: xtask uses `uiautomation`, already in the workspace, because `bench browse` presses Next as a screen reader does; leview-image uses `serde`, and leview-win the Windows feature `Win32_UI_Shell` for `StrCmpLogicalW`.
+- 04: the protocol of the image worker has one more event, `animation_end`, and the `release` command has no reply.
+- 04: animations play as many times as their file says, and then Play starts them again; delays of 10 ms or less become 100 ms, as in browsers.
+- 04: a prepared image is used even if the window changed size since then; the exact drawing replaces it.
+- 04: the error of a video is shown by the window, with the same bar as the error of an image, and it leaves full screen.
+- 04: the volume and mute of a video go on to the next video of the same window.
+- 04: a small wrapper announces disabled buttons to screen readers, because GPUI has no way to do it (`crates/leview/src/ui/disabled.rs`).
+- 04: one comment of an end-to-end test of phase 02 was corrected, because GIF files now animate.
+- 04: an animation is drawn once, to fit at most 2560 x 1440, and zooming does not replace its frames with an exact drawing, also when paused; a larger one looks soft at 100 % and above.
+- 04: the image worker has one more command, `close`, which frees the open picture when a video takes its place.
+- 04: the worker keeps no file open, so an image prepared in advance is read again from its path at the first zoom; if another program changed the file (length or modification time), the picture on screen stays, stretched, until the file is opened again.
+- 04: neighbours are not prepared while an animation plays or is paused, so the image after an animation opens without that advantage.
 
 ## Non-blocking review notes
 
@@ -79,3 +91,8 @@ Base: main · Branch: main
 - 03 (test): the image cold start depends on the computer, not on Leview's code: phase 02 and phase 03 builds take the same time in turns. About 680 of 800 ms are one call, `D3D11CreateDevice` on the AMD adapter, which takes as long in a program that does nothing else. Bench median 671 ms on mains; 1555 to 1726 ms in 6 starts on battery, over the 1 s target.
 - 03 (test): cut `.ts`, `.mpg` and `.ogv` files still end as if they were complete; their length is worked out from what is left and no fault is logged.
 - 03: `crates/leview-media/src/worker.rs:498` — a whole file with one picture and one sound track whose header declares a length more than 2 s too long is still called damaged. For AVI and WMV, `length.rs` could decide when the demuxer reported no fault.
+- 04: `crates/leview/src/viewer/image.rs` (`drawn`) — if an image prepared in advance is moved or deleted before its first zoom, it stays blurred when zoomed and nothing tells the user why.
+- 04: `architecture.md:237` says that the worker decodes the full picture for the first `render` after `use_prefetched`; in the code the UI process sends `open` again. The table of the image worker also lacks `close`.
+- 04 (performance): one Next from an animation to a 12-megapixel JPEG is not covered by `bench browse`, because nothing is prepared next to an animation.
+- 04 (test): `the_controls_and_the_pointer_hide_when_it_is_still_and_come_back_when_it_moves` (`crates/leview-e2e/tests/play_video.rs:386`, FR-21/AC-5) failed once in 8 runs, because the pointer was still shown over the timeline; cause unknown. It made the only full `cargo xtask check` of the phase stop; afterwards the whole end-to-end suite passed, 41 of 41.
+- 04 (test): not checked: the comparison of the bar with the design by eye in the final build, the speed of `animated.webp` on screen, a touchpad and a second monitor.

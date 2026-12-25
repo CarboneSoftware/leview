@@ -1,18 +1,23 @@
-//! The image worker: a process that reads one file, keeps its picture and draws what is asked.
+//! The image worker: a process that reads one file, keeps its picture and draws what is asked. It also reads
+//! those that may come next.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
+use std::sync::Arc;
 
 use leview_core::ipc::{
-    Done, HandleValue, ImageCommand, ImageInfo, Outcome, Reply, Request, read_message,
-    write_message,
+    Done, FRAME_SLOTS, HandleValue, ImageCommand, ImageEvent, ImageInfo, Outcome, PREFETCHED,
+    Reply, Request, read_message, write_message,
 };
 use leview_core::limits::{IMAGE_FILE_BYTES, check_file_size};
 use leview_core::picture::{self, Size};
-use leview_core::{Error, ErrorKind};
+use leview_core::{Error, ErrorKind, trace};
 use leview_win::process;
 use leview_win::shm::Canvas;
+use serde::Serialize;
 
+use crate::animate::Animation;
 use crate::decode::{Decoded, decode};
 use crate::failure;
 use crate::render::Picture;
@@ -21,7 +26,6 @@ use crate::render::Picture;
 pub fn run() -> io::Result<()> {
     process::prepare_worker();
     let mut requests = BufReader::new(io::stdin().lock());
-    let mut replies = io::stdout().lock();
     let mut worker = ImageWorker::default();
     while let Some(Request { id, command }) = read_message(&mut requests)? {
         match command {
@@ -30,75 +34,192 @@ pub fn run() -> io::Result<()> {
                 extension,
                 fit,
                 section,
-            } => {
-                let outcome = worker.open(file, &extension, fit, section).into();
-                write_message(&mut replies, &Reply { id, outcome })?;
-            }
+            } => reply(id, worker.open(file, extension, fit, section))?,
             ImageCommand::Render {
                 region,
                 out,
                 section,
-            } => {
-                let outcome: Outcome<Done> = worker.render(region, out, section).into();
-                write_message(&mut replies, &Reply { id, outcome })?;
+            } => reply(id, worker.render(region, out, section))?,
+            ImageCommand::Prefetch {
+                key,
+                file,
+                extension,
+                fit,
+            } => reply(id, worker.prefetch(key, file, extension, fit))?,
+            ImageCommand::UsePrefetched { key, section } => {
+                reply(id, worker.use_prefetched(key, section))?;
+            }
+            ImageCommand::Animate { fit, sections } => reply(id, worker.animate(fit, sections))?,
+            ImageCommand::Release { slot } => worker.release(slot),
+            ImageCommand::Close => {
+                worker.close();
+                reply(id, Ok(Done {}))?;
             }
         }
     }
     Ok(())
 }
 
+fn reply<T: Serialize>(id: u64, result: Result<T, Error>) -> io::Result<()> {
+    let outcome = Outcome::from(result);
+    // An animation writes too, from its own thread: each message is written at once.
+    write_message(&mut io::stdout(), &Reply { id, outcome })
+}
+
+fn tell(event: ImageEvent) {
+    // If nobody listens, the UI process has ended and this one is about to.
+    if let Err(error) = write_message(&mut io::stdout(), &event) {
+        trace::failure("event_failed", &error);
+    }
+}
+
 #[derive(Default)]
 struct ImageWorker {
-    picture: Option<Picture>,
+    // First, so that its thread has ended when the rest goes away.
+    animation: Option<Animation>,
+    open: Option<Opened>,
+    /// The oldest one is the first.
+    prefetched: VecDeque<Prefetched>,
+}
+
+/// The picture on screen. Nothing keeps its file open, so that other programs can move it or its folder.
+struct Opened {
+    info: ImageInfo,
+    picture: Picture,
+    /// The file, if it is an animation: its frames are decoded while it plays.
+    bytes: Option<Arc<Vec<u8>>>,
+}
+
+struct Prefetched {
+    key: u64,
+    info: ImageInfo,
+    /// The picture reduced to fit.
+    pixels: Vec<u8>,
 }
 
 impl ImageWorker {
     fn open(
         &mut self,
         file: HandleValue,
-        extension: &str,
+        extension: String,
         fit: Size,
         section: HandleValue,
     ) -> Result<ImageInfo, Error> {
-        // Its memory may be needed for the next one.
-        self.picture = None;
-        let Decoded {
-            format,
-            picture,
-            bit_depth,
-            pages,
-            animated,
-        } = decode(&read(process::receive_file(file)?)?, extension)?;
-
-        let [width, height] = picture.size();
-        let rendered = picture::fitted([width, height], fit);
-        let mut canvas = Canvas::receive(section, picture::byte_length(rendered))?;
-        picture.render([0, 0, width, height], rendered, canvas.bytes())?;
-        let info = ImageInfo {
-            format,
-            width,
-            height,
-            bit_depth,
-            has_alpha: picture.is_transparent(),
-            pages,
-            animated,
-            rendered,
-        };
-        self.picture = Some(picture);
+        // Their memory may be needed for the next one.
+        self.close();
+        let bytes = read(process::receive_file(file)?)?;
+        let decoded = decode(&bytes, &extension)?;
+        let info = describe(&decoded, fit);
+        let mut canvas = Canvas::receive(section, picture::byte_length(info.rendered))?;
+        draw_whole(&decoded.picture, info.rendered, canvas.bytes())?;
+        self.open = Some(Opened {
+            info: info.clone(),
+            picture: decoded.picture,
+            bytes: info.animated.then(|| Arc::new(bytes)),
+        });
         Ok(info)
     }
 
-    fn render(&self, region: [u32; 4], out: Size, section: HandleValue) -> Result<Done, Error> {
+    fn close(&mut self) {
+        self.animation = None;
+        self.open = None;
+    }
+
+    fn render(&mut self, region: [u32; 4], out: Size, section: HandleValue) -> Result<Done, Error> {
         let mut canvas = Canvas::receive(section, picture::byte_length(out))?;
-        let picture = self
-            .picture
-            .as_ref()
-            .ok_or_else(|| failure(ErrorKind::Internal, "no picture is open"))?;
-        picture.render(region, out, canvas.bytes())?;
+        let opened = self.open.as_ref().ok_or_else(nothing_open)?;
+        opened.picture.render(region, out, canvas.bytes())?;
         Ok(Done {})
+    }
+
+    fn prefetch(
+        &mut self,
+        key: u64,
+        file: HandleValue,
+        extension: String,
+        fit: Size,
+    ) -> Result<Done, Error> {
+        let file = process::receive_file(file)?;
+        while self.prefetched.len() >= PREFETCHED {
+            self.prefetched.pop_front();
+        }
+        let decoded = decode(&read(file)?, &extension)?;
+        let info = describe(&decoded, fit);
+        let mut pixels = Vec::new();
+        let length = picture::byte_length(info.rendered);
+        pixels
+            .try_reserve_exact(length)
+            .map_err(|error| failure(ErrorKind::TooLarge, error))?;
+        pixels.resize(length, 0);
+        draw_whole(&decoded.picture, info.rendered, &mut pixels)?;
+        self.prefetched.push_back(Prefetched { key, info, pixels });
+        Ok(Done {})
+    }
+
+    fn use_prefetched(&mut self, key: u64, section: HandleValue) -> Result<ImageInfo, Error> {
+        self.close();
+        let place = self.prefetched.iter().position(|file| file.key == key);
+        let Prefetched { info, pixels, .. } = place
+            .and_then(|place| self.prefetched.remove(place))
+            .ok_or_else(|| failure(ErrorKind::Internal, "it is not prefetched"))?;
+        Canvas::receive(section, pixels.len())?
+            .bytes()
+            .copy_from_slice(&pixels);
+        Ok(info)
+    }
+
+    fn animate(&mut self, fit: Size, sections: [HandleValue; FRAME_SLOTS]) -> Result<Done, Error> {
+        self.animation = None;
+        let Opened { info, bytes, .. } = self.open.as_ref().ok_or_else(nothing_open)?;
+        let bytes = bytes
+            .clone()
+            .ok_or_else(|| failure(ErrorKind::Internal, "it does not move"))?;
+        let out = picture::fitted([info.width, info.height], fit);
+        let length = picture::byte_length(out);
+        let [first, second, third, fourth] =
+            sections.map(|section| Canvas::receive(section, length));
+        let animation = Animation::start(
+            bytes,
+            info.format,
+            out,
+            [first?, second?, third?, fourth?],
+            tell,
+        )?;
+        self.animation = Some(animation);
+        Ok(Done {})
+    }
+
+    fn release(&self, slot: usize) {
+        if let Some(animation) = &self.animation {
+            animation.release(slot);
+        }
     }
 }
 
+fn nothing_open() -> Error {
+    failure(ErrorKind::Internal, "no picture is open")
+}
+
+fn describe(decoded: &Decoded, fit: Size) -> ImageInfo {
+    let [width, height] = decoded.picture.size();
+    ImageInfo {
+        format: decoded.format,
+        width,
+        height,
+        bit_depth: decoded.bit_depth,
+        has_alpha: decoded.picture.is_transparent(),
+        pages: decoded.pages,
+        animated: decoded.animated,
+        rendered: picture::fitted([width, height], fit),
+    }
+}
+
+fn draw_whole(picture: &Picture, out: Size, canvas: &mut [u8]) -> Result<(), Error> {
+    let [width, height] = picture.size();
+    picture.render([0, 0, width, height], out, canvas)
+}
+
+/// The file closes at the end.
 fn read(mut file: File) -> Result<Vec<u8>, Error> {
     let length = file.metadata()?.len();
     check_file_size(length)?;

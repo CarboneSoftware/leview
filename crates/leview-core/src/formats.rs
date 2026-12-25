@@ -357,6 +357,14 @@ impl FormatInfo {
     }
 }
 
+/// What a file seems to be by its name alone. `extension` is in lower case.
+pub fn family_of(extension: &str) -> Option<Family> {
+    let format = FORMATS
+        .iter()
+        .find(|format| format.extensions.contains(&extension))?;
+    Some(format.family)
+}
+
 /// Recognises a file by its first [`HEAD_BYTES`]. The extension, in lower case, only tells apart formats
 /// with the same content and explains why a file is not recognised.
 pub fn identify(head: &[u8], extension: &str) -> Result<&'static FormatInfo, ErrorKind> {

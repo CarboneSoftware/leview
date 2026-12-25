@@ -20,7 +20,7 @@ use leview_core::Error;
 use futures_channel::mpsc::Receiver;
 use leview_core::ipc::{MediaCommand, MediaEvent, WidePath};
 use media_worker::{MediaWorker, News};
-use workers::{ImageWorker, Opened, Pending};
+use workers::{Frame, Frames, ImageWorker, Opened, Pending};
 
 pub const STAGE: [u32; 2] = [1280, 756];
 /// More than any request can take, also without optimisation and with every processor busy.
@@ -75,6 +75,13 @@ fn block_on<F: Future>(future: F, limit: Duration) -> Option<F::Output> {
 
 pub fn open(worker: &ImageWorker, name: &str) -> Result<Opened, Error> {
     wait(worker.open(fixture(name), STAGE))
+}
+
+/// The next frame of an animation, or nothing if it has ended.
+pub fn next_frame(frames: &mut Frames) -> Option<Frame> {
+    block_on(frames.recv(), LIMIT)
+        .expect("an animation without frames in a minute")
+        .ok()
 }
 
 /// A media worker without a window: it decodes the picture and shows it nowhere. It is always muted.

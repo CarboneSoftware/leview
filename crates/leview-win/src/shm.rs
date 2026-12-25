@@ -4,6 +4,7 @@ use std::os::windows::io::{AsHandle, BorrowedHandle, FromRawHandle, OwnedHandle}
 use std::{io, ptr, slice};
 
 use leview_core::ipc::HandleValue;
+use leview_core::picture::{self, PIXEL_BYTES, Size};
 use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS,
@@ -42,9 +43,10 @@ impl Section {
         Ok(Self { handle, length })
     }
 
-    /// Copies the first `length` bytes. A worker could go on writing in the section, so nothing reads it
-    /// directly.
-    pub fn copy(&self, length: usize) -> io::Result<Vec<u8>> {
+    /// Copies a picture of this size with its edges repeated around it, one pixel wide. The result has two
+    /// more pixels in each direction. A worker could go on writing in the section, so nothing reads it directly.
+    pub fn copy_bordered(&self, size: Size) -> io::Result<Vec<u8>> {
+        let length = picture::byte_length(size);
         if length > self.length {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -52,13 +54,29 @@ impl Section {
             ));
         }
         let view = View::new(self.handle.as_handle(), FILE_MAP_READ, length)?;
-        let mut bytes = Vec::with_capacity(length);
-        // SAFETY: the view and the vector have `length` bytes each and do not overlap. If the worker
-        // writes meanwhile, the bytes are other ones, and any byte is valid.
-        unsafe {
-            ptr::copy_nonoverlapping(view.start(), bytes.as_mut_ptr(), length);
-            bytes.set_len(length);
+        let row = size[0] as usize * PIXEL_BYTES;
+        let whole_row = row + 2 * PIXEL_BYTES;
+        let mut bytes = Vec::with_capacity(picture::byte_length(size.map(|side| side + 2)));
+        for number in 0..size[1] as usize {
+            let start = bytes.len();
+            // In the place of the pixel at the left, which is known after the row.
+            bytes.extend_from_slice(&[0; PIXEL_BYTES]);
+            bytes.reserve(row);
+            // SAFETY: the view has all the rows, and the vector has just reserved one more. They do not
+            // overlap. If the worker writes meanwhile, the bytes are other ones, and any byte is valid.
+            unsafe {
+                let source = view.start().add(number * row);
+                ptr::copy_nonoverlapping(source, bytes.as_mut_ptr().add(bytes.len()), row);
+                bytes.set_len(bytes.len() + row);
+            }
+            let first = start + PIXEL_BYTES;
+            bytes.copy_within(first..first + PIXEL_BYTES, start);
+            bytes.extend_from_within(start + row..start + row + PIXEL_BYTES);
+            if number == 0 {
+                bytes.extend_from_within(start..);
+            }
         }
+        bytes.extend_from_within(bytes.len() - whole_row..);
         Ok(bytes)
     }
 }
@@ -92,6 +110,9 @@ impl Canvas {
 
 /// A section seen as memory of this process.
 struct View(MEMORY_MAPPED_VIEW_ADDRESS);
+
+// SAFETY: the memory belongs to the process, and any of its threads can use it and return it.
+unsafe impl Send for View {}
 
 impl View {
     fn new(section: BorrowedHandle, access: FILE_MAP, length: usize) -> io::Result<Self> {
@@ -137,16 +158,45 @@ mod tests {
         let mut canvas = Canvas::receive(lend(&section), 10_000).unwrap();
         canvas.bytes()[9_999] = 7;
         canvas.bytes()[0] = 3;
-        let copy = section.copy(10_000).unwrap();
-        assert_eq!((copy[0], copy[5_000], copy[9_999]), (3, 0, 7));
-        assert_eq!(section.copy(1).unwrap(), [3]);
+        let copy = section.copy_bordered([50, 50]).unwrap();
+        // The corners, which are repeated.
+        assert_eq!((copy[0], copy[5_000], copy[copy.len() - 1]), (3, 0, 7));
+    }
+
+    #[test]
+    fn a_picture_is_copied_with_its_edges_repeated_around_it() {
+        let section = Section::new(24).unwrap();
+        let mut canvas = Canvas::receive(lend(&section), 24).unwrap();
+        let pixel = |value: u8| [value, value, value, 255];
+        canvas
+            .bytes()
+            .copy_from_slice(&[1, 2, 3, 4, 5, 6].map(pixel).concat());
+        let copy = section.copy_bordered([3, 2]).unwrap();
+        let expected = [
+            [1, 1, 2, 3, 3],
+            [1, 1, 2, 3, 3],
+            [4, 4, 5, 6, 6],
+            [4, 4, 5, 6, 6],
+        ];
+        assert_eq!(
+            copy,
+            expected
+                .concat()
+                .into_iter()
+                .flat_map(pixel)
+                .collect::<Vec<_>>()
+        );
+        let one = section.copy_bordered([1, 1]).unwrap();
+        assert_eq!(one, pixel(1).repeat(9));
+        assert!(section.copy_bordered([3, 3]).is_err());
+        assert!(section.copy_bordered([0, 2]).is_err());
     }
 
     #[test]
     fn nothing_beyond_the_section_can_be_reached() {
         let section = Section::new(4096).unwrap();
-        assert!(section.copy(4097).is_err());
-        assert!(section.copy(0).is_err());
+        assert!(section.copy_bordered([32, 32]).is_ok());
+        assert!(section.copy_bordered([32, 33]).is_err());
         assert!(Canvas::receive(lend(&section), 4097).is_err());
         assert!(Canvas::receive(section.handle.as_raw_handle() as u64 + 0xFFF0, 1).is_err());
     }

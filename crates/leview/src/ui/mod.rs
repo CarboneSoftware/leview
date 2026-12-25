@@ -1,6 +1,7 @@
 //! Interface components, built from `design/html/foundations-components-*.html` (decision 0007).
 
 pub mod button;
+pub mod disabled;
 pub mod focus;
 pub mod frame;
 pub mod icon;
@@ -58,6 +59,18 @@ pub mod testing {
             announced.iter().any(|(r, n)| r == role && n == name),
             "no {role} \"{name}\" in {announced:?}"
         );
+    }
+
+    /// Whether a screen reader can press the button with that name. A disabled one is there, but it does nothing.
+    pub fn can_press(cx: &mut VisualTestContext, name: &str) -> bool {
+        let tree = accessibility_tree(cx);
+        let mut nodes = tree["nodes"].as_object().unwrap().values();
+        let button = nodes.find(|node| {
+            node["aria"]["role"] == "Button" && node["aria"]["label"].as_str() == Some(name)
+        });
+        let button = button.unwrap_or_else(|| panic!("there is no button {name}"));
+        let actions = button["aria"]["on_action"].as_array();
+        actions.is_some_and(|actions| actions.iter().any(|action| action == "Click"))
     }
 
     pub fn focused(cx: &mut VisualTestContext) -> String {

@@ -6,6 +6,7 @@ mod doctor;
 mod download;
 mod fetch_native;
 mod fixtures;
+mod folders;
 mod icon;
 mod videos;
 
@@ -18,6 +19,7 @@ Commands:
   cargo xtask check [--no-e2e]  Format, clippy, tests and end-to-end tests
   cargo xtask bench image       Time and memory of an image of 12 megapixels. Opens windows
   cargo xtask bench video       First frame, dropped frames and memory of a 1080p video. Opens windows
+  cargo xtask bench browse      Time to go to the next image of 12 megapixels. Opens windows
   cargo xtask fetch-native      Download libmpv and FFmpeg, and place them beside the program
   cargo xtask fixtures          Make and download the sample files of the tests
   cargo xtask icon              Make the .ico of the application from its SVG";
@@ -31,6 +33,7 @@ fn main() -> ExitCode {
         ["check", "--no-e2e"] => check::run(false),
         ["bench", "image"] => bench::image(),
         ["bench", "video"] => bench::video(),
+        ["bench", "browse"] => bench::browse(),
         ["fetch-native"] => fetch_native::run(),
         ["fixtures"] => fixtures::run(),
         ["icon"] => icon::run(),

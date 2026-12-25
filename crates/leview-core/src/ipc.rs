@@ -106,6 +106,48 @@ pub enum ImageCommand {
         out: Size,
         section: HandleValue,
     },
+    /// Decodes a file that may be opened next, and keeps only its picture reduced to fit. The worker has
+    /// room for [`PREFETCHED`] of them and forgets the oldest one.
+    Prefetch {
+        key: u64,
+        file: HandleValue,
+        extension: String,
+        fit: Size,
+    },
+    /// Writes the picture that was prefetched with this key, with the same answer as `open`. The whole picture
+    /// was not kept: to draw a part of it, the file has to be opened.
+    UsePrefetched { key: u64, section: HandleValue },
+    /// Plays the open file, whose frames are reduced to fit, until another one is opened. They come as
+    /// events, each one in a section that nobody else writes until it is released.
+    Animate {
+        fit: Size,
+        sections: [HandleValue; FRAME_SLOTS],
+    },
+    /// Gives back the section of a frame. It has no answer.
+    Release { slot: usize },
+    /// Forgets the open picture and its animation. Those that were prefetched stay.
+    Close,
+}
+
+/// Sections in which the frames of an animation come.
+pub const FRAME_SLOTS: usize = 4;
+/// Files that a worker keeps prefetched: the next one and the previous one.
+pub const PREFETCHED: usize = 2;
+
+/// What an image worker says without being asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum ImageEvent {
+    /// The next frame of the animation is in a section.
+    Frame {
+        slot: usize,
+        /// How long it stays on screen.
+        delay_ms: u32,
+        /// Its number in the file.
+        index: u32,
+    },
+    /// There are no more: it has played as many times as its file says, or it cannot go on.
+    AnimationEnd,
 }
 
 /// The open picture.
@@ -298,6 +340,53 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Request<ImageCommand>>(&text).unwrap(),
             request
+        );
+
+        for (command, text) in [
+            (
+                ImageCommand::Prefetch {
+                    key: 3,
+                    file: 12,
+                    extension: "jpg".to_owned(),
+                    fit: [1280, 704],
+                },
+                r#"{"id":7,"cmd":"prefetch","key":3,"file":12,"extension":"jpg","fit":[1280,704]}"#,
+            ),
+            (
+                ImageCommand::UsePrefetched {
+                    key: 3,
+                    section: 16,
+                },
+                r#"{"id":7,"cmd":"use_prefetched","key":3,"section":16}"#,
+            ),
+            (
+                ImageCommand::Animate {
+                    fit: [1280, 704],
+                    sections: [16, 20, 24, 28],
+                },
+                r#"{"id":7,"cmd":"animate","fit":[1280,704],"sections":[16,20,24,28]}"#,
+            ),
+            (
+                ImageCommand::Release { slot: 2 },
+                r#"{"id":7,"cmd":"release","slot":2}"#,
+            ),
+            (ImageCommand::Close, r#"{"id":7,"cmd":"close"}"#),
+        ] {
+            let request = Request { id: 7, command };
+            assert_eq!(serde_json::to_string(&request).unwrap(), text);
+            assert_eq!(
+                serde_json::from_str::<Request<ImageCommand>>(text).unwrap(),
+                request
+            );
+        }
+        let frame = ImageEvent::Frame {
+            slot: 1,
+            delay_ms: 40,
+            index: 9,
+        };
+        assert_eq!(
+            serde_json::to_string(&frame).unwrap(),
+            r#"{"event":"frame","slot":1,"delay_ms":40,"index":9}"#
         );
 
         let done = Reply {

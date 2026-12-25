@@ -2,6 +2,7 @@
 #![allow(unsafe_code)]
 
 pub mod file;
+pub mod folder;
 pub mod graphics;
 pub mod instance;
 mod job;

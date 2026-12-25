@@ -12,7 +12,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{Media, STAGE, fixture, open, sample, wait, worker};
+use common::{Media, STAGE, fixture, next_frame, open, sample, wait, worker};
 use leview_core::ErrorKind;
 use leview_core::ipc::MediaEvent;
 use leview_win::process;
@@ -61,6 +61,31 @@ fn a_worker_reserves_little_is_replaced_and_ends_with_its_window() {
     assert_eq!(drawn.size, [320, 200]);
     let second = workers(1)[0];
     assert_ne!(first, second);
+
+    // An animation of 500 frames takes the same after the first ones as after several rounds (P04/AC-5).
+    open(&worker, "many-frames.gif").unwrap();
+    let mut frames = worker.animate(STAGE);
+    let mut memory_after = |count| {
+        for _ in 0..count {
+            next_frame(&mut frames).unwrap();
+        }
+        process::memory(second).unwrap().private
+    };
+    let (few, many) = (memory_after(50), memory_after(1_500));
+    assert!(many < few + (8 << 20), "from {few} to {many}");
+
+    // A large picture is freed when a video takes its place (NFR-04), and its worker goes on.
+    open(&worker, "photo-12mp.jpg").unwrap();
+    let with_picture = process::memory(second).unwrap().private;
+    worker.close();
+    assert!(wait(worker.render([0, 0, 10, 10], [10, 10])).is_err());
+    let without = process::memory(second).unwrap().private;
+    assert!(
+        without + (30 << 20) < with_picture,
+        "from {with_picture} to {without}"
+    );
+    open(&worker, "sample.png").unwrap();
+    assert_eq!(workers(1), [second]);
 
     // The window closes in the middle of a request (P02/AC-5).
     let pending = worker.open(fixture("photo-12mp.jpg"), STAGE);

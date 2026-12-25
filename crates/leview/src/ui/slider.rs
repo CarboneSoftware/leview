@@ -1,4 +1,4 @@
-//! A rail with a knob: the timeline and the volume.
+//! A rail with a knob: the timeline, the volume and the zoom.
 
 use std::rc::Rc;
 
@@ -35,6 +35,65 @@ pub enum Move {
     Done,
 }
 
+/// Which value each point of the rail has.
+#[derive(Clone, Copy, Debug)]
+enum Scale {
+    /// From 0 to `max`, which the keyboard changes in steps of `step`.
+    Even { max: f64, step: f64 },
+    /// From `min` to `max`, where the same distance is always the same proportion. The keyboard multiplies by
+    /// `times`.
+    Proportional { min: f64, max: f64, times: f64 },
+}
+
+impl Scale {
+    fn min(self) -> f64 {
+        match self {
+            Self::Even { .. } => 0.0,
+            Self::Proportional { min, .. } => min,
+        }
+    }
+
+    fn max(self) -> f64 {
+        match self {
+            Self::Even { max, .. } | Self::Proportional { max, .. } => max,
+        }
+    }
+
+    fn clamp(self, value: f64) -> f64 {
+        value.max(self.min()).min(self.max())
+    }
+
+    /// The value at a fraction of the rail.
+    fn value(self, part: f64) -> f64 {
+        match self {
+            Self::Even { max, .. } => part * max,
+            Self::Proportional { min, max, .. } => min * (max / min).powf(part),
+        }
+    }
+
+    fn part(self, value: f64) -> f64 {
+        match self {
+            Self::Even { max, .. } if max <= 0.0 => 0.0,
+            Self::Even { max, .. } => value / max,
+            Self::Proportional { min, max, .. } => (value / min).ln() / (max / min).ln(),
+        }
+    }
+
+    fn after(self, value: f64) -> f64 {
+        match self {
+            Self::Even { step, .. } => value + step,
+            Self::Proportional { times, .. } => value * times,
+        }
+    }
+
+    fn before(self, value: f64) -> f64 {
+        match self {
+            Self::Even { step, .. } => value - step,
+            Self::Proportional { times, .. } => value / times,
+        }
+    }
+}
+
 type ChangeHandler = Rc<dyn Fn(f64, Move, &mut Window, &mut App)>;
 type HoverText = Rc<dyn Fn(f64) -> SharedString>;
 
@@ -42,9 +101,8 @@ type HoverText = Rc<dyn Fn(f64) -> SharedString>;
 pub struct Slider {
     id: &'static str,
     label: SharedString,
-    max: f64,
+    scale: Scale,
     value: f64,
-    step: f64,
     /// What the value says to a person.
     text: SharedString,
     /// The text for the point under the pointer, and how far above the rail it goes.
@@ -70,12 +128,35 @@ impl Slider {
         text: SharedString,
         on_change: impl Fn(f64, Move, &mut Window, &mut App) + 'static,
     ) -> Self {
+        Self::with(id, label, value, Scale::Even { max, step }, text, on_change)
+    }
+
+    /// A value from `min` to `max` for which the same distance is always the same proportion. The keyboard
+    /// multiplies it by `times`.
+    pub fn proportional(
+        id: &'static str,
+        label: SharedString,
+        [value, min, max, times]: [f64; 4],
+        text: SharedString,
+        on_change: impl Fn(f64, Move, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let scale = Scale::Proportional { min, max, times };
+        Self::with(id, label, value, scale, text, on_change)
+    }
+
+    fn with(
+        id: &'static str,
+        label: SharedString,
+        value: f64,
+        scale: Scale,
+        text: SharedString,
+        on_change: impl Fn(f64, Move, &mut Window, &mut App) + 'static,
+    ) -> Self {
         Self {
             id,
             label,
-            max,
-            value: value.clamp(0.0, max),
-            step,
+            scale,
+            value: scale.clamp(value),
             text,
             hover: None,
             on_change: Rc::new(on_change),
@@ -123,29 +204,29 @@ impl RenderOnce for Slider {
         let Self {
             id,
             label,
-            max,
+            scale,
             value,
-            step,
             text,
             hover,
             on_change,
         } = self;
         let state = window.use_keyed_state((id, 1_usize), cx, |_, _| State::default());
         let focus = focus_handle(id, TabOrder::Content, window, cx);
-        let filled = if max > 0.0 { (value / max) as f32 } else { 0.0 };
+        let filled = scale.part(value) as f32;
+        let (before, after) = (scale.before(value), scale.after(value));
         let hovered = state.read(cx).hover.filter(|_| hover.is_some());
 
         let set = {
             let on_change = on_change.clone();
             move |value: f64, window: &mut Window, cx: &mut App| {
-                on_change(value.clamp(0.0, max), Move::Done, window, cx);
+                on_change(scale.clamp(value), Move::Done, window, cx);
             }
         };
         let accessible = |change: Option<f64>| {
             let set = set.clone();
             move |data: Option<&ActionData>, window: &mut Window, cx: &mut App| {
                 let value = match (change, data) {
-                    (Some(change), _) => value + change,
+                    (Some(value), _) => value,
                     (None, Some(ActionData::NumericValue(value))) => *value,
                     _ => return,
                 };
@@ -160,13 +241,13 @@ impl RenderOnce for Slider {
             .accessibility_id(id)
             .aria_label(label)
             .aria_numeric_value(value)
-            .aria_min_numeric_value(0.0)
-            .aria_max_numeric_value(max)
-            .aria_numeric_value_step(step)
+            .aria_min_numeric_value(scale.min())
+            .aria_max_numeric_value(scale.max())
+            .aria_numeric_value_step(after - value)
             .aria_value(text)
             .on_a11y_action(AccessibleAction::SetValue, accessible(None))
-            .on_a11y_action(AccessibleAction::Increment, accessible(Some(step)))
-            .on_a11y_action(AccessibleAction::Decrement, accessible(Some(-step)))
+            .on_a11y_action(AccessibleAction::Increment, accessible(Some(after)))
+            .on_a11y_action(AccessibleAction::Decrement, accessible(Some(before)))
             .track_focus(&focus)
             .key_context(CONTROL)
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -174,10 +255,10 @@ impl RenderOnce for Slider {
                     return;
                 }
                 let value = match event.keystroke.key.as_str() {
-                    "left" | "down" => value - step,
-                    "right" | "up" => value + step,
-                    "home" => 0.0,
-                    "end" => max,
+                    "left" | "down" => before,
+                    "right" | "up" => after,
+                    "home" => scale.min(),
+                    "end" => scale.max(),
                     _ => return,
                 };
                 cx.stop_propagation();
@@ -214,20 +295,20 @@ impl RenderOnce for Slider {
                     .bg(accent.ui)
                     .children(focus_ring(&focus, RING, radius::FULL, window, cx)),
             )
-            .child(pointer(state, max, on_change))
+            .child(pointer(state, scale, on_change))
             .when_some(hovered.zip(hover), |rail, (at, (text, above))| {
-                rail.child(hover_label(at, text(f64::from(at) * max), above, cx))
+                rail.child(hover_label(at, text(scale.value(f64::from(at))), above, cx))
             })
     }
 }
 
 /// Listens to the pointer over the rail, and anywhere while the button is down.
-fn pointer(state: Entity<State>, max: f64, on_change: ChangeHandler) -> impl IntoElement {
+fn pointer(state: Entity<State>, scale: Scale, on_change: ChangeHandler) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds, hitbox, window, _| {
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
-            let value = move |x: Pixels| fraction(x, bounds) * max;
+            let value = move |x: Pixels| scale.value(fraction(x, bounds));
 
             let (dragged, change) = (state.clone(), on_change.clone());
             let over = hitbox.clone();
@@ -408,6 +489,21 @@ mod tests {
             assert_eq!(rail.read_with(cx, |rail, _| rail.value), value, "{key}");
         }
         assert!(cx.debug_bounds("focus-ring").is_some());
+    }
+
+    #[test]
+    fn a_proportional_rail_has_the_same_distance_for_the_same_proportion() {
+        let scale = Scale::Proportional {
+            min: 10.0,
+            max: 1000.0,
+            times: 2.0,
+        };
+        for (part, value) in [(0.0, 10.0), (0.5, 100.0), (1.0, 1000.0)] {
+            assert!((scale.value(part) - value).abs() < 1e-9);
+            assert!((scale.part(value) - part).abs() < 1e-9);
+        }
+        assert_eq!((scale.before(100.0), scale.after(100.0)), (50.0, 200.0));
+        assert_eq!((scale.clamp(1.0), scale.clamp(5e3)), (10.0, 1000.0));
     }
 
     #[gpui::test]

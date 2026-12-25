@@ -51,3 +51,20 @@ shortcut-play = Espacio
 shortcut-mute = M
 shortcut-full-screen = F11
 shortcut-exit-full-screen = Esc
+shortcut-left = Izquierda
+shortcut-right = Derecha
+shortcut-page-up = Re Pág
+shortcut-page-down = Av Pág
+shortcut-zoom-in = +
+shortcut-zoom-out = -
+
+media-previous = Anterior
+media-next = Siguiente
+
+image-fit = Ajustar
+image-fit-name = Ajustar a la ventana
+image-actual-size = Tamaño real
+image-zoom-out = Alejar
+image-zoom-in = Acercar
+image-zoom = Zoom
+image-percentage = { $percent } %

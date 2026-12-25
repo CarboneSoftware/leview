@@ -11,12 +11,12 @@ use leview_core::trace;
 use leview_win::instance::Listener;
 
 use crate::i18n::{Language, Texts};
-use crate::opening::{Opening, Sources};
+use crate::opening::{FolderSource, Opening, Sources};
 use crate::player::{self, Pointer};
 use crate::preferences::{Preferences, Reading};
 use crate::ui::frame::bring_to_front;
 use crate::ui::tokens::{Mode, Theme};
-use crate::windows::media::MediaWindow;
+use crate::windows::media::{self, MediaWindow};
 
 actions!(leview, [OpenFiles, FocusNext, FocusPrevious]);
 
@@ -130,6 +130,7 @@ pub fn init(language: Language, cx: &mut App) {
     cx.set_global(Texts::new(language));
     cx.set_global(Theme::new(Mode::from(cx.window_appearance())));
     cx.set_global(Sources::default());
+    cx.set_global(FolderSource::default());
     cx.set_global(Preferences::default());
     cx.set_global(Pointer(Rc::new(|| {})));
     cx.bind_keys([
@@ -138,6 +139,7 @@ pub fn init(language: Language, cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrevious, None),
     ]);
     cx.bind_keys(player::keys());
+    cx.bind_keys(media::keys());
 }
 
 /// Opens files. Every way of opening one while Leview is running ends here.

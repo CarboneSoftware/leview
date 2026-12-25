@@ -1,6 +1,6 @@
 //! Draws a part of a picture with the size and the turn with which it is seen.
 
-use fast_image_resize::images::{Image, ImageRef};
+use fast_image_resize::images::{CroppedImage, Image, ImageRef};
 use fast_image_resize::{PixelType, ResizeOptions, Resizer};
 use leview_core::picture::{self, PIXEL_BYTES, Size};
 use leview_core::{Error, ErrorKind};
@@ -83,12 +83,23 @@ impl Picture {
             Channels::Rgb => PixelType::U8x3,
             Channels::Rgba | Channels::Cmyk => PixelType::U8x4,
         };
-        let source = ImageRef::new(self.size[0], self.size[1], &self.pixels, pixel_type)
+        let [file_width, file_height] = self.size;
+        let whole = ImageRef::new(file_width, file_height, &self.pixels, pixel_type)
+            .map_err(|error| failure(ErrorKind::Internal, error))?;
+        // Only what the filter needs: with transparency, it goes through all that it is given.
+        let (first_column, columns) = around(left, width, out_width, file_width);
+        let (first_row, rows) = around(top, height, out_height, file_height);
+        let source = CroppedImage::new(&whole, first_column, first_row, columns, rows)
             .map_err(|error| failure(ErrorKind::Internal, error))?;
         let mut drawn = Image::new(out_width, out_height, pixel_type);
         // The colour of a transparent pixel must not stain those next to it.
         let options = ResizeOptions::new()
-            .crop(left.into(), top.into(), width.into(), height.into())
+            .crop(
+                (left - first_column).into(),
+                (top - first_row).into(),
+                width.into(),
+                height.into(),
+            )
             .use_alpha(self.transparent);
         Resizer::new()
             .resize(&source, &mut drawn, &options)
@@ -107,6 +118,15 @@ impl Picture {
         }
         Ok(())
     }
+}
+
+/// Where what the filter looks at starts and how long it is, along a side of `whole` pixels, to draw a part of it
+/// with `out` pixels. The filter of the resizer, Lanczos, looks at three pixels of the drawing beyond the part.
+fn around(start: u32, length: u32, out: u32, whole: u32) -> (u32, u32) {
+    let reach = 3 * length.div_ceil(out).max(1) + 1;
+    let first = start.saturating_sub(reach);
+    let last = (start + length).saturating_add(reach).min(whole);
+    (first, last - first)
 }
 
 /// How the picture of a file has to be turned to be upright: first its rows become columns, then each
@@ -238,6 +258,43 @@ mod tests {
         picture.render([0, 0, 4, 4], [1, 1], &mut canvas).unwrap();
         assert!(canvas[..3].iter().all(|value| *value > 250), "{canvas:?}");
         assert!(canvas[3].abs_diff(128) < 3);
+    }
+
+    #[test]
+    fn a_part_is_drawn_like_the_same_part_of_the_whole() {
+        // Every pixel is different, and some are transparent.
+        let pixels = (0..64 * 64)
+            .flat_map(|index: u32| index.wrapping_mul(2_654_435_769).to_le_bytes())
+            .collect();
+        let picture = Picture::new([64, 64], Channels::Rgba, pixels, None, 1).unwrap();
+        for (scale, side) in [(2, 32), (1, 32), (4, 8)] {
+            let whole = 64 * scale / 4;
+            let mut all = vec![0; picture::byte_length([whole, whole])];
+            picture
+                .render([0, 0, 64, 64], [whole, whole], &mut all)
+                .unwrap();
+            let out = side * scale / 4;
+            let mut part = vec![0; picture::byte_length([out, out])];
+            picture
+                .render([16, 24, side, side], [out, out], &mut part)
+                .unwrap();
+            let (left, top) = ((16 * scale / 4) as usize, (24 * scale / 4) as usize);
+            for (row, seen) in part.chunks(out as usize * PIXEL_BYTES).enumerate() {
+                let start = ((top + row) * whole as usize + left) * PIXEL_BYTES;
+                let same = &all[start..start + seen.len()];
+                // The resizer rounds the last pixels of a row in another way.
+                let near = seen.iter().zip(same).all(|(a, b)| a.abs_diff(*b) < 4);
+                assert!(near, "{scale} row {row}: {seen:?} and {same:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_what_is_around_a_part_is_read() {
+        assert_eq!(around(1000, 400, 400, 4000), (996, 408));
+        assert_eq!(around(1000, 400, 100, 4000), (987, 426));
+        assert_eq!(around(0, 400, 800, 402), (0, 402));
+        assert_eq!(around(0, 4000, 1000, 4000), (0, 4000));
     }
 
     #[test]

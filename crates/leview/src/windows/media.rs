@@ -1,26 +1,73 @@
-//! The window of one file. Without a file it is the start screen.
+//! The window of one file, and of those that are with it in its folder (FR-03). Without a file it is the
+//! start screen.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, ExternalPaths,
-    FileDropEvent, FocusHandle, InteractiveElement, IntoElement, ParentElement, PathPromptOptions,
-    Render, SharedString, Size, Styled, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    canvas, div, px, size,
+    FileDropEvent, FocusHandle, InteractiveElement, IntoElement, KeyBinding, ParentElement,
+    PathPromptOptions, Render, SharedString, Size, Styled, Subscription, Task, TitlebarOptions,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, canvas, div,
+    prelude::FluentBuilder, px, size,
 };
+use leview_core::formats::{Family, family_of};
+use leview_core::sequence::FolderSequence;
 use leview_core::{Error, ErrorKind, picture, trace};
 use leview_win::window::Screen;
 
+use super::bar::bar;
 use super::start::{drop_screen, start_screen};
 use crate::app::{self, FocusNext, FocusPrevious, OpenFiles, Origin};
-use crate::opening::{Opening, Source, Sources, received};
-use crate::player::PlayerView;
+use crate::opening::{FolderSource, Opening, Source, Sources, received};
+use crate::player::{FullScreen, LeaveFullScreen, PlayOrPause, PlayerEvent, PlayerView, Sound};
+use crate::ui::focus::CONTROL;
 use crate::ui::frame::{WindowFrame, bring_to_front, stage};
 use crate::ui::tokens::{Theme, size as sizes};
 use crate::viewer::file_error::{file_error, file_name};
-use crate::viewer::image::{ImageView, LOADING_DELAY, loading, whole_stage};
+use crate::viewer::image::{ImageSource, ImageView, LOADING_DELAY, loading, whole_stage};
+use crate::workers::{Opened, Pending};
+
+actions!(
+    media,
+    [
+        Previous, Next, ZoomIn, ZoomOut, PanLeft, PanRight, PanUp, PanDown
+    ]
+);
 
 const APP_NAME: &str = "Leview";
+
+/// The key contexts of a window with a file, and of one without a player.
+const FILE: &str = "File";
+const VIEWER: &str = "Viewer";
+
+/// How long the files that are next to the first one wait to be prepared, so that they do not make it slower.
+const PREFETCH_DELAY: Duration = Duration::from_millis(500);
+
+/// The keys of FR-45. Those that also move or press a control are its own while it has the focus.
+pub fn keys() -> Vec<KeyBinding> {
+    let view = Some(VIEWER);
+    let outside = format!("{VIEWER} && !{CONTROL}");
+    let outside = Some(outside.as_str());
+    vec![
+        KeyBinding::new("pageup", Previous, Some(FILE)),
+        KeyBinding::new("pagedown", Next, Some(FILE)),
+        KeyBinding::new("left", Previous, outside),
+        KeyBinding::new("right", Next, outside),
+        KeyBinding::new("space", PlayOrPause, outside),
+        KeyBinding::new("+", ZoomIn, view),
+        // The same key without Shift, where they share one.
+        KeyBinding::new("=", ZoomIn, view),
+        KeyBinding::new("-", ZoomOut, view),
+        KeyBinding::new("ctrl-left", PanLeft, view),
+        KeyBinding::new("ctrl-right", PanRight, view),
+        KeyBinding::new("ctrl-up", PanUp, view),
+        KeyBinding::new("ctrl-down", PanDown, view),
+        KeyBinding::new("f11", FullScreen, view),
+        KeyBinding::new("escape", LeaveFullScreen, view),
+    ]
+}
 
 /// First sizes, reduced to fit the screen, and the smallest one. In design pixels.
 const START_SIZE: Size<f32> = Size {
@@ -39,37 +86,68 @@ const MIN_SIZE: Size<f32> = Size {
 /// The real pixels that the first window will have for its image in this screen. It is known before the
 /// window exists, so that the image can be ready at the same time as it.
 pub fn first_stage(screen: Screen) -> picture::Size {
-    let side = |design: f32, screen_side: i32, bar: f32| {
+    let side = |design: f32, screen_side: i32, bars: f32| {
         let whole = (design * screen.scale).min(screen_side as f32);
-        (whole - bar * screen.scale).round().max(1.0) as u32
+        (whole - bars * screen.scale).round().max(1.0) as u32
     };
     [
         side(MEDIA_SIZE.width, screen.width, 0.0),
-        side(MEDIA_SIZE.height, screen.height, sizes::TITLE_BAR),
+        side(
+            MEDIA_SIZE.height,
+            screen.height,
+            sizes::TITLE_BAR + sizes::BAR_IMAGE,
+        ),
     ]
-}
-
-enum Content {
-    Start,
-    File { name: SharedString, view: View },
 }
 
 /// What a window with a file shows.
 enum View {
-    /// It is not known yet what the file is. `late` once it has taken long enough to say so.
-    Opening {
-        late: bool,
-        _tasks: [Task<()>; 2],
-    },
+    /// Nothing yet, or that it is opening if it takes long.
+    Opening,
     Image(Entity<ImageView>),
     /// It covers the whole window and has its own title bar.
-    Player(Entity<PlayerView>),
+    Player {
+        view: Entity<PlayerView>,
+        _events: Subscription,
+    },
     Failed(ErrorKind),
+}
+
+struct OpenFile {
+    /// The file that is shown or, during a change, the one that is about to be.
+    path: PathBuf,
+    /// The name of what is on screen.
+    name: SharedString,
+    view: View,
+    /// The files that go with it, once they are known.
+    folder: Option<FolderSequence>,
+    reading: Option<Task<()>>,
+    /// The next file is on its way. Until it takes long, the one before it stays on screen.
+    change: Option<Change>,
+    /// How many files further on the user has asked for during the change.
+    steps: isize,
+}
+
+struct Change {
+    /// It has taken long enough to say so.
+    late: bool,
+    /// It is not known yet which file it is. Until then, what the user asks for waits in `steps`.
+    looking: bool,
+    waiting: Task<()>,
+    _slow: Task<()>,
 }
 
 pub struct MediaWindow {
     focus: FocusHandle,
-    content: Content,
+    /// Without one it is the start screen.
+    file: Option<OpenFile>,
+    /// What opens the images of the window, from the first one on.
+    images: Option<Arc<dyn ImageSource>>,
+    /// The volume of the last video of the window.
+    sound: Option<Sound>,
+    /// Where the user went last: -1 or 1, or 0 if there is only one file so far.
+    direction: isize,
+    prefetching: Option<Task<()>>,
     /// How many files the user is holding over the window.
     held_files: Option<usize>,
 }
@@ -132,110 +210,433 @@ impl MediaWindow {
             Theme::follow(window.appearance(), cx);
         })
         .detach();
+        // While the user was somewhere else, the folder may have changed.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.read_folder(window, cx);
+            }
+        })
+        .detach();
+        // The control that had it may be gone or disabled.
+        cx.on_focus_lost(window, |this, window, cx| {
+            if this.player().is_none() {
+                window.focus(&this.focus, cx);
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
             focus,
-            content: Content::Start,
+            file: None,
+            images: None,
+            sound: None,
+            direction: 0,
+            prefetching: None,
             held_files: None,
         }
     }
 
-    #[cfg(test)]
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
     pub fn player(&self) -> Option<&Entity<PlayerView>> {
-        match &self.content {
-            Content::File {
-                view: View::Player(player),
-                ..
-            } => Some(player),
+        match &self.file.as_ref()?.view {
+            View::Player { view, .. } => Some(view),
+            _ => None,
+        }
+    }
+
+    fn image(&self) -> Option<&Entity<ImageView>> {
+        match &self.file.as_ref()?.view {
+            View::Image(image) => Some(image),
             _ => None,
         }
     }
 
     pub fn is_start_screen(&self) -> bool {
-        matches!(self.content, Content::Start)
+        self.file.is_none()
     }
 
-    /// Shows a file in this window, instead of what it had.
+    /// Shows a file in this window, instead of the start screen.
     pub fn show(&mut self, file: Opening, window: &mut Window, cx: &mut Context<Self>) {
         let Opening { path, early } = file;
-        let name = file_name(&path);
-        window.set_window_title(&format!("{name} - {APP_NAME}"));
-        // The control that had the focus may be gone.
+        // The control that had the focus is gone.
         window.focus(&self.focus, cx);
         self.held_files = None;
-        let mut source = early.unwrap_or_else(|| {
-            let sources = cx.global::<Sources>().0.clone();
-            sources(path.clone(), whole_stage(window))
+        self.file = Some(OpenFile {
+            name: file_name(&path),
+            path,
+            view: View::Opening,
+            folder: None,
+            reading: None,
+            change: None,
+            steps: 0,
         });
-        // One that started before the window is usually known by now.
-        let known = source.try_recv().transpose();
-        self.content = Content::File {
-            name,
-            view: View::Opening {
-                late: false,
-                _tasks: [Task::ready(()), Task::ready(())],
-            },
-        };
-        if let Some(source) = known {
-            self.opened(path, received(source), window, cx);
-            return;
-        }
-        let waiting = cx.spawn_in(window, async move |this, cx| {
-            let source = received(source.await);
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.opened(path, source, window, cx);
-            });
-        });
-        let slow = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LOADING_DELAY).await;
-            let _ = this.update(cx, |this, cx| {
-                if let Content::File {
-                    view: View::Opening { late, .. },
-                    ..
-                } = &mut this.content
-                {
-                    *late = true;
-                    cx.notify();
-                }
-            });
-        });
-        if let Content::File {
-            view: View::Opening { _tasks, .. },
-            ..
-        } = &mut self.content
-        {
-            *_tasks = [waiting, slow];
-        }
+        self.follow_name(window);
+        self.begin_change(window, cx);
+        self.load(early, window, cx);
+        self.read_folder(window, cx);
         cx.notify();
     }
 
-    /// Shows the file with what opens it.
-    fn opened(
+    /// Says the name of the file in the window.
+    fn follow_name(&mut self, window: &mut Window) {
+        if let Some(file) = &mut self.file {
+            file.name = file_name(&file.path);
+            window.set_window_title(&format!("{} - {APP_NAME}", file.name));
+        }
+    }
+
+    fn begin_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &mut self.file else {
+            return;
+        };
+        let slow = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(LOADING_DELAY).await;
+            let _ = this.update_in(cx, |this, window, cx| this.is_late(window, cx));
+        });
+        file.change = Some(Change {
+            // If the user already sees that the one before it was opening, that does not blink.
+            late: file.change.as_ref().is_some_and(|change| change.late),
+            looking: false,
+            waiting: Task::ready(()),
+            _slow: slow,
+        });
+    }
+
+    fn is_late(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(change) = self.file.as_mut().and_then(|file| file.change.as_mut()) {
+            change.late = true;
+            self.leave(window, cx);
+            self.follow_name(window);
+            cx.notify();
+        }
+    }
+
+    /// Takes away what is on screen.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &mut self.file else {
+            return;
+        };
+        if let View::Player { view, .. } = std::mem::replace(&mut file.view, View::Opening) {
+            self.sound = Some(view.read(cx).sound());
+            window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// Calls `then` with the answer: at once if it is already there, or during the change.
+    fn wait<T: 'static>(
         &mut self,
-        path: PathBuf,
+        mut pending: Pending<T>,
+        then: impl FnOnce(&mut Self, Result<T, Error>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(known) = pending.try_recv().transpose() {
+            return then(self, received(known), window, cx);
+        }
+        let waiting = cx.spawn_in(window, async move |this, cx| {
+            let answer = received(pending.await);
+            let _ = this.update_in(cx, |this, window, cx| then(this, answer, window, cx));
+        });
+        if let Some(change) = self.file.as_mut().and_then(|file| file.change.as_mut()) {
+            change.waiting = waiting;
+        }
+    }
+
+    /// Opens the file of the change. `early` is its source, if it was already asked for.
+    fn load(
+        &mut self,
+        early: Option<Pending<Source>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        let source = early.unwrap_or_else(|| {
+            let sources = cx.global::<Sources>().0.clone();
+            sources(file.path.clone(), whole_stage(window), self.images.clone())
+        });
+        self.wait(source, Self::found, window, cx);
+    }
+
+    /// It is known what the file is.
+    fn found(
+        &mut self,
         source: Result<Source, Error>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Content::File { name, view } = &mut self.content else {
-            return;
-        };
-        let late = matches!(view, View::Opening { late: true, .. });
-        *view = match source {
-            Ok(Source::Image(source, opened)) => {
-                let name = name.clone();
-                View::Image(cx.new(|cx| ImageView::new(name, source, opened, late, window, cx)))
+        match source {
+            Ok(Source::Image(images, opened)) => {
+                self.images = Some(images);
+                self.wait(opened, Self::opened, window, cx);
             }
             Ok(Source::Video(worker, news)) => {
-                View::Player(cx.new(|cx| PlayerView::new(path, worker, news, late, window, cx)))
+                self.leave(window, cx);
+                // The last image may be large, and nobody sees it any more.
+                if let Some(images) = &self.images {
+                    images.close();
+                }
+                let (sound, Some(file)) = (self.sound, &mut self.file) else {
+                    return;
+                };
+                let (path, late) = (
+                    file.path.clone(),
+                    file.change.as_ref().is_some_and(|change| change.late),
+                );
+                let player =
+                    cx.new(|cx| PlayerView::new(path, worker, news, sound, late, window, cx));
+                let events =
+                    cx.subscribe_in(&player, window, |this, _, event, window, cx| match event {
+                        PlayerEvent::Failed(kind) => this.player_failed(*kind, window, cx),
+                        PlayerEvent::Browse(steps) => this.browse(*steps, window, cx),
+                    });
+                file.view = View::Player {
+                    view: player,
+                    _events: events,
+                };
+                self.changed(window, cx);
             }
             Err(error) => {
                 trace::failure("open_failed", &error);
-                View::Failed(error.kind)
+                self.fail(error.kind, window, cx);
+            }
+        }
+    }
+
+    fn opened(
+        &mut self,
+        opened: Result<Opened, Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                trace::failure("open_failed", &error);
+                return self.fail(error.kind, window, cx);
             }
         };
+        self.leave(window, cx);
+        if let (Some(file), Some(images)) = (&mut self.file, self.images.clone()) {
+            let name = file_name(&file.path);
+            file.view = View::Image(cx.new(|cx| ImageView::new(name, images, opened, window, cx)));
+        }
+        self.changed(window, cx);
+    }
+
+    fn player_failed(&mut self, kind: ErrorKind, window: &mut Window, cx: &mut Context<Self>) {
+        let is_changing = self.file.as_ref().is_some_and(|file| file.change.is_some());
+        if is_changing {
+            // The error is not of the file that is on its way.
+            self.leave(window, cx);
+            cx.notify();
+        } else {
+            self.fail(kind, window, cx);
+        }
+    }
+
+    /// Says why the file cannot be shown.
+    fn fail(&mut self, kind: ErrorKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx);
+        if let Some(file) = &mut self.file {
+            file.view = View::Failed(kind);
+        }
+        // What can be done now is in the bars.
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        self.changed(window, cx);
+    }
+
+    /// The file is on screen. The user may have asked for another one since then.
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_name(window);
+        if let Some(file) = &mut self.file {
+            file.change = None;
+            if file.steps != 0 {
+                self.go(window, cx);
+            }
+        }
+        self.prefetch(window, cx);
+        self.tell_player(cx);
         cx.notify();
+    }
+
+    /// Goes that many files further on in the folder, or back.
+    pub fn browse(&mut self, steps: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.file.as_mut().filter(|file| file.folder.is_some()) else {
+            return;
+        };
+        trace::event("input");
+        self.direction = steps.signum();
+        file.steps += steps;
+        // A file that is about to be seen is not skipped, so that something is seen while a key is held down.
+        let can_start = |change: &Change| change.late && !change.looking;
+        if file.change.as_ref().is_none_or(can_start) {
+            self.go(window, cx);
+        }
+    }
+
+    /// Looks for the file that the user has asked for, passing over those that are not there any more.
+    fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &mut self.file else {
+            return;
+        };
+        let steps = std::mem::take(&mut file.steps);
+        let Some(folder) = file.folder.clone() else {
+            return;
+        };
+        let moved = cx.background_spawn(cx.global::<FolderSource>().0.go(folder, steps));
+        let waiting = cx.spawn_in(window, async move |this, cx| {
+            let folder = moved.await;
+            let _ = this.update_in(cx, |this, window, cx| this.moved(folder, window, cx));
+        });
+        self.begin_change(window, cx);
+        if let Some(change) = self.file.as_mut().and_then(|file| file.change.as_mut()) {
+            change.waiting = waiting;
+            change.looking = true;
+        }
+    }
+
+    fn moved(&mut self, folder: FolderSequence, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &mut self.file else {
+            return;
+        };
+        let is_same = folder.current() == file.path;
+        file.path = folder.current().to_owned();
+        file.folder = Some(folder);
+        let mut is_late = false;
+        if let Some(change) = &mut file.change {
+            change.looking = false;
+            is_late = change.late;
+        }
+        if is_late && file.steps != 0 {
+            // The user has already asked for another one, and there is nothing on screen to keep.
+            self.go(window, cx);
+        } else if is_same && !matches!(file.view, View::Opening) {
+            // There was nothing else on that side.
+            self.changed(window, cx);
+        } else {
+            self.load(None, window, cx);
+        }
+    }
+
+    /// Reads which files go with this one.
+    fn read_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.file.as_mut().filter(|file| file.reading.is_none()) else {
+            return;
+        };
+        let read = cx.global::<FolderSource>().0.read(file.path.clone());
+        let read = cx.background_spawn(read);
+        file.reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let folder = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(file) = &mut this.file else {
+                    return;
+                };
+                file.reading = None;
+                match folder {
+                    // The user has gone to another file in the meantime.
+                    Ok(folder) if !is_same_file(&folder, file) => this.read_folder(window, cx),
+                    Ok(folder) => {
+                        trace::event("folder_read");
+                        file.folder = Some(folder);
+                        this.prefetch(window, cx);
+                        this.tell_player(cx);
+                        cx.notify();
+                    }
+                    Err(error) => trace::failure("folder_failed", &error),
+                }
+            });
+        }));
+    }
+
+    /// Whether there is a previous file and a next one.
+    fn can_go(&self) -> [bool; 2] {
+        let folder = self.file.as_ref().and_then(|file| file.folder.as_ref());
+        folder.map_or([false; 2], |folder| {
+            [folder.previous().is_some(), folder.next().is_some()]
+        })
+    }
+
+    fn tell_player(&self, cx: &mut Context<Self>) {
+        let can_go = self.can_go();
+        if let Some(player) = self.player().cloned() {
+            player.update(cx, |player, cx| player.set_neighbours(can_go, cx));
+        }
+    }
+
+    /// Prepares the images that are next to this file, first the one that the user is going to.
+    fn prefetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let delay = if self.direction == 0 {
+            PREFETCH_DELAY
+        } else {
+            Duration::ZERO
+        };
+        self.prefetching = Some(cx.spawn_in(window, async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let _ = this.update_in(cx, |this, window, _| this.prefetch_now(window));
+        }));
+    }
+
+    fn prefetch_now(&self, window: &Window) {
+        let file = self.file.as_ref().filter(|file| file.change.is_none());
+        let folder = file.and_then(|file| file.folder.as_ref());
+        let (Some(folder), Some(images)) = (folder, &self.images) else {
+            return;
+        };
+        let mut likely = [folder.next(), folder.previous()];
+        if self.direction < 0 {
+            likely.reverse();
+        }
+        let is_image = |path: &std::path::Path| {
+            path.extension().is_some_and(|extension| {
+                let extension = extension.to_string_lossy().to_lowercase();
+                family_of(&extension) == Some(Family::Image)
+            })
+        };
+        let likely = likely.into_iter().flatten().filter(|path| is_image(path));
+        images.prefetch(likely.map(Into::into).collect(), whole_stage(window));
+    }
+
+    fn change_image(
+        &self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut ImageView, &mut Context<ImageView>),
+    ) {
+        if let Some(image) = self.image().cloned() {
+            image.update(cx, act);
+        }
+    }
+
+    fn play_or_pause(&mut self, _: &PlayOrPause, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_image(cx, |image, cx| image.play_or_pause(window, cx));
+    }
+
+    fn full_screen(&mut self, _: &FullScreen, window: &mut Window, _: &mut Context<Self>) {
+        // Out of it, an error would have no bars.
+        if window.is_fullscreen() || self.image().is_some() {
+            window.toggle_fullscreen();
+        }
+    }
+
+    fn leave_full_screen(
+        &mut self,
+        _: &LeaveFullScreen,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
     }
 
     fn choose_files(&mut self, _: &OpenFiles, window: &mut Window, cx: &mut Context<Self>) {
@@ -272,46 +673,96 @@ impl MediaWindow {
     }
 }
 
+/// Whether a folder was read for the file that the window has now, whose name may have other capitals in it.
+fn is_same_file(folder: &FolderSequence, file: &OpenFile) -> bool {
+    let name = |path: &std::path::Path| path.as_os_str().to_string_lossy().to_lowercase();
+    name(folder.current()) == name(&file.path)
+}
+
 impl Render for MediaWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let in_frame = |title, view: AnyElement, cx: &App| {
-            WindowFrame::new(title, stage(cx).child(view)).into_any_element()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(file) = &self.file else {
+            let screen = match self.held_files {
+                Some(files) => drop_screen(files, cx).into_any_element(),
+                None => start_screen(cx).into_any_element(),
+            };
+            let frame = WindowFrame::new(APP_NAME.into(), stage(cx).child(screen));
+            return self.whole(frame, cx);
         };
-        let content = match &self.content {
-            Content::Start => {
-                let screen = match self.held_files {
-                    Some(files) => drop_screen(files, cx).into_any_element(),
-                    None => start_screen(cx).into_any_element(),
-                };
-                in_frame(APP_NAME.into(), screen, cx)
+        let is_late = file.change.as_ref().is_some_and(|change| change.late);
+        let view: AnyElement = match &file.view {
+            View::Player { view, .. } => return self.whole(view.clone(), cx),
+            View::Image(image) => {
+                let image = image.clone();
+                image.update(cx, |image, cx| image.follow(window, cx));
+                image.into_any_element()
             }
-            Content::File { name, view } => {
-                let view = match view {
-                    View::Player(player) => return self.whole(player.clone(), cx),
-                    View::Image(image) => image.clone().into_any_element(),
-                    View::Opening { late: true, .. } => loading(cx).into_any_element(),
-                    View::Opening { late: false, .. } => Empty.into_any_element(),
-                    View::Failed(reason) => {
-                        file_error(name.clone(), *reason, cx).into_any_element()
-                    }
-                };
-                in_frame(name.clone(), view, cx)
-            }
+            View::Opening if is_late => loading(cx).into_any_element(),
+            View::Opening => Empty.into_any_element(),
+            View::Failed(reason) => file_error(file.name.clone(), *reason, cx).into_any_element(),
         };
-        self.whole(content, cx)
+        let view = stage(cx).min_h_0().child(view);
+        if window.is_fullscreen() {
+            return self.whole(view.size_full(), cx);
+        }
+        let name = file.name.clone();
+        let (image, can_go) = (self.image().cloned(), self.can_go());
+        let body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(view)
+            .child(bar(image.as_ref(), can_go, window, cx));
+        self.whole(WindowFrame::new(name, body), cx)
     }
 }
 
 impl MediaWindow {
     /// What every window answers to, around what it shows.
     fn whole(&self, content: impl IntoElement, cx: &mut Context<Self>) -> Div {
+        let context = match (&self.file, self.player()) {
+            (None, _) => None,
+            (Some(_), Some(_)) => Some(FILE.to_owned()),
+            (Some(_), None) => Some(format!("{FILE} {VIEWER}")),
+        };
         div()
             .relative()
             .size_full()
             .track_focus(&self.focus)
+            .when_some(context, |window, context| {
+                window.key_context(context.as_str())
+            })
             .on_action(cx.listener(Self::choose_files))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &Previous, window, cx| this.browse(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &Next, window, cx| this.browse(1, window, cx)))
+            .when(self.image().is_some(), |window| {
+                let zoom = |steps| {
+                    move |this: &mut Self, cx: &mut Context<Self>| {
+                        this.change_image(cx, |image, cx| image.zoom_by_steps(steps, cx));
+                    }
+                };
+                let pan = |towards| {
+                    move |this: &mut Self, cx: &mut Context<Self>| {
+                        this.change_image(cx, |image, cx| image.pan(towards, cx));
+                    }
+                };
+                let (zoom_in, zoom_out) = (zoom(1), zoom(-1));
+                let (left, right) = (pan([-1.0, 0.0]), pan([1.0, 0.0]));
+                let (up, down) = (pan([0.0, -1.0]), pan([0.0, 1.0]));
+                window
+                    .on_action(cx.listener(move |this, _: &ZoomIn, _, cx| zoom_in(this, cx)))
+                    .on_action(cx.listener(move |this, _: &ZoomOut, _, cx| zoom_out(this, cx)))
+                    .on_action(cx.listener(move |this, _: &PanLeft, _, cx| left(this, cx)))
+                    .on_action(cx.listener(move |this, _: &PanRight, _, cx| right(this, cx)))
+                    .on_action(cx.listener(move |this, _: &PanUp, _, cx| up(this, cx)))
+                    .on_action(cx.listener(move |this, _: &PanDown, _, cx| down(this, cx)))
+                    .on_action(cx.listener(Self::play_or_pause))
+            })
+            .on_action(cx.listener(Self::full_screen))
+            .on_action(cx.listener(Self::leave_full_screen))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                     let files = event.drag(cx).paths().len();
@@ -342,320 +793,6 @@ fn files_left(cx: &mut Context<MediaWindow>) -> impl IntoElement {
 }
 
 #[cfg(test)]
-mod tests {
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowAppearance, point};
-    use leview_core::ErrorKind;
-
-    use super::*;
-    use crate::i18n::Language;
-    use crate::opening::testing::{Fakes, use_fake_files};
-    use crate::ui::testing::{assert_announced, focused, press};
-    use crate::ui::tokens::{Mode, STRONG, space};
-    use crate::viewer::image::testing::{Shared, answer};
-
-    fn open<'a>(
-        path: Option<&str>,
-        cx: &'a mut TestAppContext,
-    ) -> (Entity<MediaWindow>, &'a mut VisualTestContext) {
-        let (media, _, cx) = open_with_images(path, cx);
-        (media, cx)
-    }
-
-    /// Also returns what the window asks of its images.
-    fn open_with_images<'a>(
-        path: Option<&str>,
-        cx: &'a mut TestAppContext,
-    ) -> (Entity<MediaWindow>, Shared, &'a mut VisualTestContext) {
-        let Fakes { images, .. } = cx.update(|cx| {
-            app::init(Language::English, cx);
-            use_fake_files(cx)
-        });
-        let (media, cx) = cx.add_window_view(|window, cx| {
-            let mut media = MediaWindow::new(window, cx);
-            if let Some(path) = path {
-                media.show(PathBuf::from(path).into(), window, cx);
-            }
-            media
-        });
-        cx.simulate_accessibility_activation();
-        (media, images, cx)
-    }
-
-    fn title(cx: &mut VisualTestContext) -> String {
-        cx.window_title().unwrap_or_default()
-    }
-
-    #[gpui::test]
-    fn the_start_screen_offers_to_open_a_file(cx: &mut TestAppContext) {
-        let (_, cx) = open(None, cx);
-        assert_announced(cx, "Label", "Leview");
-        assert_announced(cx, "Heading", "Drop a file here");
-        assert_announced(cx, "Label", "An image, a video or a song");
-        assert_announced(cx, "Button", "Open…");
-        for control in ["Minimize", "Maximize", "Close"] {
-            assert_announced(cx, "Button", control);
-        }
-    }
-
-    #[gpui::test]
-    fn tab_goes_through_every_control_with_its_ring(cx: &mut TestAppContext) {
-        let (_, cx) = open(None, cx);
-        assert!(cx.debug_bounds("focus-ring").is_none());
-        for control in ["Open…", "Minimize", "Maximize", "Close", "Open…"] {
-            press(cx, "tab");
-            assert_eq!(focused(cx), control);
-            assert!(cx.debug_bounds("focus-ring").is_some(), "{control}");
-        }
-        press(cx, "shift-tab");
-        assert_eq!(focused(cx), "Close");
-    }
-
-    #[gpui::test]
-    fn the_chosen_file_is_shown_in_the_same_window(cx: &mut TestAppContext) {
-        for keys in ["ctrl-o", "tab enter", "tab space"] {
-            let (media, cx) = open(None, cx);
-            let windows = cx.windows().len();
-            press(cx, keys);
-            assert!(cx.did_prompt_for_paths(), "{keys}");
-            cx.simulate_path_prompt_response(|options| {
-                assert!(options.files && options.multiple && !options.directories);
-                Some(vec![r"C:\Work\Studio session.prproj".into()])
-            });
-            cx.run_until_parked();
-
-            assert!(!media.read_with(cx, |media, _| media.is_start_screen()));
-            assert_announced(cx, "Alert", "Leview can’t open this format");
-            assert_announced(cx, "Label", "Studio session.prproj");
-            assert_eq!(title(cx), "Studio session.prproj - Leview");
-            assert_eq!(cx.windows().len(), windows);
-        }
-    }
-
-    #[gpui::test]
-    fn the_open_button_answers_to_the_pointer(cx: &mut TestAppContext) {
-        let (_, cx) = open(None, cx);
-        let centre = cx.debug_bounds("open").unwrap().center();
-        cx.simulate_click(centre, Modifiers::default());
-        assert!(cx.did_prompt_for_paths());
-    }
-
-    #[gpui::test]
-    fn cancelling_the_dialog_changes_nothing(cx: &mut TestAppContext) {
-        let (media, cx) = open(None, cx);
-        press(cx, "ctrl-o");
-        cx.simulate_path_prompt_response(|_| None);
-        cx.run_until_parked();
-        assert!(media.read_with(cx, |media, _| media.is_start_screen()));
-        assert_eq!(cx.windows().len(), 1);
-    }
-
-    const OVER: gpui::Point<gpui::Pixels> = point(px(300.0), px(300.0));
-
-    fn hold(files: &[&str], cx: &mut VisualTestContext) {
-        cx.simulate_event(FileDropEvent::Entered {
-            position: OVER,
-            paths: ExternalPaths(files.iter().map(PathBuf::from).collect()),
-        });
-    }
-
-    #[gpui::test]
-    fn held_files_are_counted_until_they_leave(cx: &mut TestAppContext) {
-        let (_, cx) = open(None, cx);
-        hold(&["a.jpg", "b.jpg", "c.jpg"], cx);
-        assert_announced(cx, "Status", "Drop to open");
-        assert_announced(cx, "Label", "3 files");
-
-        cx.simulate_event(FileDropEvent::Exited);
-        assert_announced(cx, "Heading", "Drop a file here");
-    }
-
-    #[gpui::test]
-    fn the_first_dropped_file_uses_the_window_and_the_others_get_their_own(
-        cx: &mut TestAppContext,
-    ) {
-        let (_, cx) = open(None, cx);
-        hold(&[r"C:\a.xyz", r"C:\b.xyz"], cx);
-        cx.simulate_event(FileDropEvent::Submit { position: OVER });
-        assert_announced(cx, "Label", "a.xyz");
-        assert_eq!(cx.windows().len(), 2);
-    }
-
-    #[gpui::test]
-    fn a_window_with_a_file_keeps_it_when_another_is_opened(cx: &mut TestAppContext) {
-        let (_, cx) = open(Some(r"C:\first.xyz"), cx);
-        hold(&[r"C:\second.xyz"], cx);
-        cx.simulate_event(FileDropEvent::Submit { position: OVER });
-        assert_announced(cx, "Label", "first.xyz");
-        assert_eq!(cx.windows().len(), 2);
-    }
-
-    #[gpui::test]
-    fn an_image_is_shown_with_its_name(cx: &mut TestAppContext) {
-        let (_, asked, cx) = open_with_images(Some(r"C:\Fotos\640x480.png"), cx);
-        assert_announced(cx, "Image", "640x480.png");
-        assert_eq!(title(cx), "640x480.png - Leview");
-        // It was asked to fit what the window has below its title bar.
-        let stage = cx.debug_bounds("image").unwrap().size;
-        let scale = cx.update(|window, _| window.scale_factor());
-        let stage = [stage.width, stage.height].map(|side| (f32::from(side) * scale) as u32);
-        assert_eq!(asked.lock().unwrap().opened, [stage]);
-        assert!(
-            asked.lock().unwrap().rendered.is_empty(),
-            "it was already right"
-        );
-    }
-
-    #[gpui::test]
-    fn a_large_image_is_drawn_again_when_the_window_changes(cx: &mut TestAppContext) {
-        let (_, asked, cx) = open_with_images(Some(r"C:\4000x3000.png"), cx);
-        cx.run_until_parked();
-        asked.lock().unwrap().hold = true;
-        let scale = cx.update(|window, _| window.scale_factor());
-        let resize = |width: f32, cx: &mut VisualTestContext| {
-            cx.simulate_resize(size(px(width), px(3000.0)));
-            cx.run_until_parked();
-            [width, width * 0.75].map(|side| (side * scale) as u32)
-        };
-        let first = resize(800.0, cx);
-        resize(700.0, cx);
-        let last = resize(600.0, cx);
-        assert_eq!(asked.lock().unwrap().rendered, [first], "one at a time");
-        answer(&asked, Ok);
-        cx.run_until_parked();
-        assert_eq!(
-            asked.lock().unwrap().rendered,
-            [first, last],
-            "the ones between are left out"
-        );
-
-        // One that fails is not asked for again and again, and the image stays.
-        answer(&asked, |_| Err(ErrorKind::Damaged));
-        cx.run_until_parked();
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        assert_eq!(asked.lock().unwrap().rendered.len(), 2);
-        assert_announced(cx, "Image", "4000x3000.png");
-    }
-
-    #[gpui::test]
-    fn a_slow_image_says_that_it_is_opening(cx: &mut TestAppContext) {
-        let (_, cx) = open(Some(r"C:\slow.png"), cx);
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("loading").is_none(), "it would blink");
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(250));
-        assert_announced(cx, "Status", "Opening…");
-    }
-
-    #[gpui::test]
-    fn an_error_says_the_name_and_the_reason(cx: &mut TestAppContext) {
-        for (file, title) in [
-            ("notes.txt", "Leview can’t open this format"),
-            ("damaged.png", "This file is damaged"),
-            ("not_found.png", "This file is no longer here"),
-            (
-                "no_permission.png",
-                "You don’t have permission to open this file",
-            ),
-            ("too_large.png", "This file is too large for Leview"),
-            ("in_use.png", "Leview couldn’t open this file"),
-            ("internal.png", "Leview couldn’t open this file"),
-            ("nobody.png", "Leview couldn’t open this file"),
-        ] {
-            let (_, cx) = open(Some(&format!(r"C:\{file}")), cx);
-            assert_announced(cx, "Alert", title);
-            assert_announced(cx, "Label", file);
-        }
-    }
-
-    #[gpui::test]
-    fn a_file_of_the_command_line_uses_a_start_screen(cx: &mut TestAppContext) {
-        let (media, cx) = open(None, cx);
-        let ask = |paths: &[&str], cx: &mut VisualTestContext| {
-            let paths = paths.iter().map(PathBuf::from).collect();
-            cx.update(|_, cx| app::open(paths, Origin::CommandLine, cx));
-            cx.run_until_parked();
-            cx.windows().len()
-        };
-        assert_eq!(ask(&[r"C:\1x1.png"], cx), 1);
-        assert!(!media.read_with(cx, |media, _| media.is_start_screen()));
-        assert_announced(cx, "Image", "1x1.png");
-        // From here on, there is no start screen to use.
-        assert_eq!(ask(&[r"C:\2x2.png", r"C:\3x3.png"], cx), 3);
-        assert_announced(cx, "Image", "1x1.png");
-        assert_eq!(ask(&[], cx), 4);
-    }
-
-    #[test]
-    fn the_first_stage_fits_in_the_screen() {
-        let stage = |width, height, scale| {
-            first_stage(Screen {
-                width,
-                height,
-                scale,
-            })
-        };
-        assert_eq!(stage(1920, 1032, 1.0), [1280, 756]);
-        assert_eq!(stage(3840, 2112, 1.5), [1920, 1134]);
-        assert_eq!(stage(1366, 720, 1.25), [1366, 665]);
-    }
-
-    fn assert_inside_the_smallest_window(
-        cx: &mut VisualTestContext,
-        id: &'static str,
-        margin: f32,
-    ) {
-        let bounds = cx.debug_bounds(id).unwrap();
-        let margin = px(margin);
-        assert!(
-            bounds.left() >= margin
-                && bounds.top() >= margin
-                && bounds.right() <= px(MIN_SIZE.width) - margin
-                && bounds.bottom() <= px(MIN_SIZE.height) - margin,
-            "{id} is at {bounds:?}"
-        );
-    }
-
-    fn shrink(cx: &mut VisualTestContext) {
-        cx.simulate_resize(size(px(MIN_SIZE.width), px(MIN_SIZE.height)));
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn everything_fits_in_the_smallest_window(cx: &mut TestAppContext) {
-        let (_, cx) = open(None, cx);
-        shrink(cx);
-        for control in ["open", "window-minimise", "window-close"] {
-            assert_inside_the_smallest_window(cx, control, 0.0);
-        }
-    }
-
-    #[gpui::test]
-    fn a_long_name_fits_in_the_smallest_window(cx: &mut TestAppContext) {
-        let word = "sesion".repeat(14);
-        for name in [word.clone(), word.replace("nses", "n ses")] {
-            let (_, cx) = open(Some(&format!(r"C:\{name}.prproj")), cx);
-            shrink(cx);
-            for control in ["file-error", "window-minimise", "window-close"] {
-                assert_inside_the_smallest_window(cx, control, 0.0);
-            }
-            for text in ["file-error-title", "file-error-name", "file-error-text"] {
-                assert_inside_the_smallest_window(cx, text, space::S24);
-            }
-            let name_height = cx.debug_bounds("file-error-name").unwrap().size.height;
-            assert!(name_height > px(STRONG.line), "the name is not wrapped");
-        }
-    }
-
-    #[gpui::test]
-    fn the_theme_follows_windows(cx: &mut TestAppContext) {
-        let (_, cx) = open(None, cx);
-        for (appearance, mode) in [
-            (WindowAppearance::Dark, Mode::Dark),
-            (WindowAppearance::Light, Mode::Light),
-        ] {
-            cx.update(|_, cx| Theme::follow(appearance, cx));
-            assert_eq!(cx.update(|_, cx| Theme::of(cx)), Theme::new(mode));
-        }
-    }
-}
+mod folder_tests;
+#[cfg(test)]
+mod tests;

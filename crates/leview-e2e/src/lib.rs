@@ -7,9 +7,9 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::thread::{sleep, spawn};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread::{JoinHandle, sleep, spawn};
 use std::time::{Duration, Instant};
 use std::{env, fs, io};
 
@@ -23,7 +23,7 @@ use uiautomation::patterns::{
     UIInvokePattern, UITransformPattern, UIValuePattern, UIWindowPattern,
 };
 use uiautomation::screenshots::Screenshot;
-use uiautomation::types::{ControlType, Point, TreeScope, UIProperty, WindowVisualState};
+use uiautomation::types::{ControlType, Point, Rect, TreeScope, UIProperty, WindowVisualState};
 use uiautomation::variants::Variant;
 use uiautomation::{UIAutomation, UIElement};
 
@@ -34,6 +34,7 @@ const INTERVAL: Duration = Duration::from_millis(50);
 /// A running Leview with a data folder of its own. Its process always ends with this value.
 pub struct Leview {
     process: Child,
+    exe: PathBuf,
     folder: PathBuf,
     automation: UIAutomation,
 }
@@ -50,7 +51,19 @@ impl Leview {
         args: &[A],
         settings: &str,
     ) -> anyhow::Result<Self> {
-        let exe = executable()?;
+        Self::start_program(executable()?, args, settings)
+    }
+
+    /// Starts the program that users have, for what is measured: the debug one draws much more slowly.
+    pub fn start_optimised<A: AsRef<OsStr>>(args: &[A]) -> anyhow::Result<Self> {
+        Self::start_program(optimised_executable()?, args, r#"{"version":1,"volume":0}"#)
+    }
+
+    fn start_program<A: AsRef<OsStr>>(
+        exe: PathBuf,
+        args: &[A],
+        settings: &str,
+    ) -> anyhow::Result<Self> {
         let folder = new_folder()?;
         fs::create_dir_all(folder.join("data"))?;
         fs::write(folder.join("data/settings.json"), settings)?;
@@ -63,6 +76,7 @@ impl Leview {
             .with_context(|| format!("{} cannot start", exe.display()))?;
         let leview = Self {
             process,
+            exe,
             folder,
             automation,
         };
@@ -99,7 +113,7 @@ impl Leview {
     /// Starts Leview once more with the same data folder, as a double click does while it is running, and
     /// waits until that process has handed over its files.
     pub fn start_later<A: AsRef<OsStr>>(&self, args: &[A]) -> anyhow::Result<()> {
-        let mut later = Command::new(executable()?)
+        let mut later = Command::new(&self.exe)
             .args(args)
             .env("LEVIEW_DATA_DIR", self.folder.join("data"))
             .env("LEVIEW_TRACE", self.folder.join("trace.jsonl"))
@@ -244,6 +258,35 @@ impl Leview {
             .drag_to(MouseButton::LEFT, &end)?)
     }
 
+    /// Turns the wheel where the pointer is, which must be over this Leview: that many notches away from the
+    /// user, or towards the user if it is negative.
+    pub fn turn_wheel(&self, notches: i32) -> anyhow::Result<()> {
+        self.require_ours(Mouse::get_cursor_pos()?, "what the wheel would turn")?;
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("wheel.ps1"))
+            // PowerShell would take a negative number for the name of a parameter.
+            .args([
+                self.process.id().to_string(),
+                notches.unsigned_abs().to_string(),
+                if notches < 0 { "towards" } else { "away" }.to_owned(),
+            ])
+            .output()?;
+        let said = String::from_utf8_lossy(&output.stdout);
+        if said.trim() != "turned" {
+            bail!(
+                "the wheel did not turn: {said}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(())
+    }
+
+    /// Watches what is on screen in a control until [`Watch::stop`]. Another window in front would be in it.
+    pub fn watch(&self, id: &str) -> anyhow::Result<Watch> {
+        Watch::start(self.find(id)?.get_bounding_rectangle()?)
+    }
+
     fn point_in(&self, id: &str, [across, down]: [f64; 2]) -> anyhow::Result<Point> {
         let bounds = self.find(id)?.get_bounding_rectangle()?;
         let part = |from: i32, to: i32, part: f64| from + (f64::from(to - from) * part) as i32;
@@ -277,6 +320,14 @@ impl Leview {
     pub fn press(&self, keys: &str) -> anyhow::Result<()> {
         self.focused()?;
         Ok(Keyboard::new().send_keys(keys)?)
+    }
+
+    /// The same without waits between the keys. It says when they were sent.
+    pub fn press_at_once(&self, keys: &str) -> anyhow::Result<Instant> {
+        self.focused()?;
+        let sent = Instant::now();
+        Keyboard::new().interval(0).send_keys(keys)?;
+        Ok(sent)
     }
 
     /// The control that has the keyboard, which must be of this Leview.
@@ -507,6 +558,18 @@ impl Leview {
         fs::read_to_string(self.folder.join("trace.jsonl"))
     }
 
+    /// When each of the events with this name was recorded, in microseconds.
+    pub fn times_of(&self, name: &str) -> anyhow::Result<Vec<u64>> {
+        Ok(self
+            .trace()?
+            .lines()
+            // The last line may be half written.
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["event"] == name)
+            .filter_map(|event| event["t_us"].as_u64())
+            .collect())
+    }
+
     /// The names of the events recorded until now, in order.
     pub fn events(&self) -> anyhow::Result<Vec<String>> {
         self.trace()?
@@ -607,6 +670,114 @@ impl Picture {
     }
 }
 
+/// What a control had on screen at one moment.
+pub struct Sample {
+    /// Just before and just after looking at the screen.
+    pub from: Instant,
+    pub to: Instant,
+    /// Where the pointer was just before.
+    pub pointer: [i32; 2],
+    /// The two pixels in the middle, one beside the other.
+    pub middle: [[u8; 3]; 2],
+}
+
+/// How much of a control had one of the colours that it has behind the image, from 0 to 1.
+pub struct Coverage {
+    pub at: Instant,
+    pub blank: f64,
+}
+
+/// Looks at a control again and again, in the background.
+pub struct Watch {
+    stop: Arc<AtomicBool>,
+    samples: JoinHandle<anyhow::Result<Vec<Sample>>>,
+    coverages: JoinHandle<anyhow::Result<Vec<Coverage>>>,
+}
+
+impl Watch {
+    /// One pixel in this many, on each side, is enough to know whether a part is blank.
+    const STEP: usize = 8;
+    /// The stage in light, in dark and in full screen.
+    const BEHIND: [[u8; 3]; 3] = [[0xE3; 3], [0x10; 3], [0; 3]];
+
+    fn start(bounds: Rect) -> anyhow::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let middle = [
+            i32::midpoint(bounds.get_left(), bounds.get_right()),
+            i32::midpoint(bounds.get_top(), bounds.get_bottom()),
+        ];
+        let is_over = stop.clone();
+        let samples = spawn(move || {
+            let mut samples = Vec::new();
+            while !is_over.load(Ordering::Relaxed) {
+                let pointer = Mouse::get_cursor_pos()?;
+                let from = Instant::now();
+                let seen = Screenshot::capture_rect(Rect::new(
+                    middle[0],
+                    middle[1],
+                    middle[0] + 2,
+                    middle[1] + 1,
+                ))?;
+                samples.push(Sample {
+                    from,
+                    to: Instant::now(),
+                    pointer: [pointer.get_x(), pointer.get_y()],
+                    middle: [colour(seen.pixels(), 0), colour(seen.pixels(), 1)],
+                });
+                sleep(Duration::from_millis(2));
+            }
+            Ok(samples)
+        });
+        let is_over = stop.clone();
+        let coverages = spawn(move || {
+            let mut coverages = Vec::new();
+            while !is_over.load(Ordering::Relaxed) {
+                let at = Instant::now();
+                let seen = Screenshot::capture_rect(bounds)?;
+                let width = seen.width() as usize;
+                let looked = (0..seen.height() as usize)
+                    .step_by(Self::STEP)
+                    .flat_map(|y| (0..width).step_by(Self::STEP).map(move |x| y * width + x));
+                let [mut blank, mut all] = [0_u32; 2];
+                for pixel in looked {
+                    all += 1;
+                    blank += u32::from(Self::BEHIND.contains(&colour(seen.pixels(), pixel)));
+                }
+                coverages.push(Coverage {
+                    at,
+                    blank: f64::from(blank) / f64::from(all),
+                });
+                sleep(Duration::from_millis(5));
+            }
+            Ok(coverages)
+        });
+        Ok(Self {
+            stop,
+            samples,
+            coverages,
+        })
+    }
+
+    /// What it has seen, in order.
+    pub fn stop(self) -> anyhow::Result<(Vec<Sample>, Vec<Coverage>)> {
+        self.stop.store(true, Ordering::Relaxed);
+        let failed = |_| anyhow!("the screen could not be watched");
+        Ok((
+            self.samples.join().map_err(failed)??,
+            self.coverages.join().map_err(failed)??,
+        ))
+    }
+}
+
+/// Red, green and blue of a pixel, from blue, green, red and alpha.
+fn colour(pixels: &[u8], index: usize) -> [u8; 3] {
+    let start = index * 4;
+    match pixels.get(start..start + 3) {
+        Some(&[b, g, r]) => [r, g, b],
+        _ => [0; 3],
+    }
+}
+
 /// The program that has the keyboard. Not its title, which may say something of the user.
 fn in_front() -> String {
     front_program().map_or_else(
@@ -638,14 +809,27 @@ fn executable() -> anyhow::Result<PathBuf> {
     EXECUTABLE
         .get_or_init(|| {
             env::var_os("LEVIEW_E2E_EXE")
-                .map_or_else(build, |path| Ok(PathBuf::from(path)))
+                .map_or_else(|| build(&[]), |path| Ok(PathBuf::from(path)))
                 .map_err(|error| format!("{error:#}"))
         })
         .clone()
         .map_err(anyhow::Error::msg)
 }
 
-fn build() -> anyhow::Result<PathBuf> {
+/// `LEVIEW_E2E_EXE` if it is set, otherwise a release build of this source.
+fn optimised_executable() -> anyhow::Result<PathBuf> {
+    static EXECUTABLE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    EXECUTABLE
+        .get_or_init(|| {
+            env::var_os("LEVIEW_E2E_EXE")
+                .map_or_else(|| build(&["--release"]), |path| Ok(PathBuf::from(path)))
+                .map_err(|error| format!("{error:#}"))
+        })
+        .clone()
+        .map_err(anyhow::Error::msg)
+}
+
+fn build(profile: &[&str]) -> anyhow::Result<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = Command::new(env!("CARGO"))
         .args([
@@ -655,6 +839,7 @@ fn build() -> anyhow::Result<PathBuf> {
             "--message-format",
             "json-render-diagnostics",
         ])
+        .args(profile)
         .current_dir(root)
         .stderr(std::process::Stdio::inherit())
         .output()?;
