@@ -3,10 +3,10 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, Rgba, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Toggled, Window, div, px,
 };
 
-use super::disabled::Disabled;
+use super::announced::disabled;
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
 use super::icon::{Icon, icon};
 use super::tokens::{BODY, STRONG, StyledText, Theme, radius, size, space};
@@ -172,7 +172,7 @@ impl RenderOnce for Button {
             .children(self.icon.map(|name| icon(name, LEADING_ICON, look.text)))
             .child(self.label.clone());
         if self.disabled {
-            return Disabled(button).into_any_element();
+            return disabled(button).into_any_element();
         }
 
         let focus = focus_handle(self.id, TabOrder::Content, window, cx);
@@ -215,6 +215,7 @@ pub struct IconButton {
     small: bool,
     main: bool,
     active: bool,
+    pressed: Option<bool>,
     disabled: bool,
     unseen: bool,
     on_click: Option<ClickHandler>,
@@ -240,6 +241,7 @@ impl IconButton {
             small: false,
             main: false,
             active: false,
+            pressed: None,
             disabled: false,
             unseen: false,
             on_click: None,
@@ -274,6 +276,12 @@ impl IconButton {
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
+    }
+
+    /// One that stays pressed until it is pressed again. Then it is also active.
+    pub fn toggled(mut self, pressed: bool) -> Self {
+        self.pressed = Some(pressed);
+        self.active(pressed)
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -350,6 +358,9 @@ impl RenderOnce for IconButton {
                 button.tooltip(Tooltip::builder(self.label, self.shortcut.clone()))
             })
             .when_some(self.shortcut, |button, keys| button.aria_keyshortcuts(keys))
+            .when_some(self.pressed, |button, pressed| {
+                button.aria_toggled(Toggled::from(pressed))
+            })
             .when(self.active, |button| {
                 button.bg(colours.hover).child(
                     div()
@@ -363,7 +374,7 @@ impl RenderOnce for IconButton {
                 )
             });
         if self.disabled {
-            return Disabled(button).into_any_element();
+            return disabled(button).into_any_element();
         }
 
         let focus = focus_handle(self.id, TabOrder::Content, window, cx);

@@ -1,7 +1,8 @@
 //! Interface components, built from `design/html/foundations-components-*.html` (decision 0007).
 
+pub mod announced;
 pub mod button;
-pub mod disabled;
+pub mod dialog;
 pub mod focus;
 pub mod frame;
 pub mod icon;

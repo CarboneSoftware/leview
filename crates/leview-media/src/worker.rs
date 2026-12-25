@@ -1,6 +1,5 @@
 //! The media worker: a process that plays the file of one window with libmpv.
 
-use std::fs::File;
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +14,7 @@ use leview_core::ipc::{
 };
 use leview_core::{Error, ErrorKind, trace};
 use leview_win::graphics::Driver;
-use leview_win::process;
+use leview_win::{file, process};
 
 use crate::length;
 use crate::mpv::{Event, Format, Mpv, Value};
@@ -58,6 +57,15 @@ const OPTIONS: [(&str, &str); 25] = [
     ("audio-fallback-to-null", "yes"),
 ];
 
+/// What changes when there are only songs. They have no picture, and some seconds of one are much smaller.
+const MUSIC_OPTIONS: [(&str, &str); 5] = [
+    ("vo", "null"),
+    ("vid", "no"),
+    ("sub-auto", "no"),
+    ("demuxer-max-bytes", "8MiB"),
+    ("demuxer-max-back-bytes", "2MiB"),
+];
+
 /// The least time between two positions.
 const TIME_STEP: Duration = Duration::from_millis(100);
 /// How much of the end can be missing without taking the file as damaged: the lengths that files say are
@@ -73,6 +81,10 @@ const FAULTS: [&str; 3] = ["incomplete file", "Packet corrupt", "partial file"];
 const EARLIER: &str = "3";
 /// After this, a jump is taken as done also without news of it.
 const JUMP_LIMIT: Duration = Duration::from_secs(2);
+
+/// The kinds of song that say how long they are. For the others FFmpeg works it out, and can be wrong by minutes: an
+/// MP3 whose quality changes has no better guess than the one of its first frames.
+const EXACT_SONGS: [&str; 6] = ["ape", "aiff", "flac", "mkv", "mov", "wav"];
 
 /// Numbers of the observed properties.
 const PAUSE: u64 = 1;
@@ -95,18 +107,36 @@ fn lavf_options() -> String {
     )
 }
 
-/// Plays what it is asked until the UI process closes the pipe. `library` is the file of libmpv. In `cache`, mpv
-/// keeps what it compiles for the graphics card, so that the next videos start sooner.
-pub fn run(library: &Path, cache: Option<&Path>) -> Result<(), Error> {
+/// What the process is for.
+pub enum Plays<'a> {
+    /// In `cache`, mpv keeps what it compiles for the graphics card, so that the next videos start sooner.
+    Video { cache: Option<&'a Path> },
+    /// Only sound.
+    Music,
+}
+
+/// Plays what it is asked until the UI process closes the pipe. `library` is the file of libmpv.
+pub fn run(library: &Path, plays: &Plays<'_>) -> Result<(), Error> {
     process::prepare_worker();
-    // mpv needs it with the first video, while the UI process makes its window.
-    let driver = Driver::load().inspect_err(|error| trace::failure("driver_failed", error));
+    let driver = match plays {
+        // mpv needs it with the first video, while the UI process makes its window.
+        Plays::Video { .. } => Driver::load()
+            .inspect_err(|error| trace::failure("driver_failed", error))
+            .ok(),
+        Plays::Music => None,
+    };
     let (sender, commands) = mpsc::channel();
     let lavf = lavf_options();
     let mut options = OPTIONS.to_vec();
     options.push(("demuxer-lavf-o", &lavf));
-    if let Some(cache) = cache.and_then(Path::to_str) {
-        options.push(("gpu-shader-cache-dir", cache));
+    match plays {
+        Plays::Video { cache } => {
+            if let Some(cache) = cache.and_then(Path::to_str) {
+                options.push(("gpu-shader-cache-dir", cache));
+            }
+        }
+        // The last value of an option is the one that counts.
+        Plays::Music => options.extend(MUSIC_OPTIONS),
     }
     let mpv = Mpv::new(library, &options).and_then(|mpv| {
         mpv.observe(PAUSE, "pause", Format::Flag)?;
@@ -121,7 +151,7 @@ pub fn run(library: &Path, cache: Option<&Path>) -> Result<(), Error> {
         Ok(mpv) => {
             read_commands(sender, Some(mpv.clone()))?;
             trace::event("mpv_ready");
-            Player::new(&mpv, driver.ok(), output).run(&commands)?;
+            Player::new(&mpv, driver, output).run(&commands)?;
         }
         Err(error) => {
             trace::failure("mpv_failed", &error);
@@ -171,6 +201,8 @@ struct Player<'a, W> {
     output: W,
     /// The number of the `load` that has no answer yet.
     loading: Option<u64>,
+    /// Whether the picture of the file is played, if it has one.
+    wants_video: bool,
     /// The number of the `seek` that has no answer yet, and until when it is waited for.
     jumping: Option<(u64, Instant)>,
     /// The file that is open.
@@ -190,6 +222,8 @@ struct OpenFile {
     has_sound: bool,
     /// It has other tracks, which are not played and can be longer.
     has_more: bool,
+    /// The length that it says can be trusted.
+    is_exact: bool,
     /// Its first picture, or its first sound, is out.
     started: bool,
     /// The last position said, and when.
@@ -205,6 +239,7 @@ impl<'a, W: Write> Player<'a, W> {
             driver,
             output,
             loading: None,
+            wants_video: false,
             jumping: None,
             file: None,
             has_faults: false,
@@ -262,8 +297,8 @@ impl<'a, W: Write> Player<'a, W> {
                 if !path.is_absolute() {
                     return Err(Error::new(ErrorKind::Internal, "it is not a file"));
                 }
-                // mpv does not say why a file cannot be read.
-                File::open(&path)?;
+                // mpv does not say why a file cannot be read, and it would open a device.
+                file::open(&path)?;
                 let path = path.to_str().ok_or_else(|| {
                     Error::new(
                         ErrorKind::Internal,
@@ -279,6 +314,7 @@ impl<'a, W: Write> Player<'a, W> {
                 self.arrive()?;
                 self.file = None;
                 self.has_faults = false;
+                self.wants_video = video;
                 match window {
                     Some(window) => mpv.command(QUIET, &["set", "wid", &window.to_string()])?,
                     None => mpv.command(QUIET, &["set", "vo", "null"])?,
@@ -405,11 +441,12 @@ impl<'a, W: Write> Player<'a, W> {
 
     fn loaded(&mut self) -> io::Result<()> {
         trace::event("loaded");
-        let info = info(self.mpv);
-        let is_mpeg = self
-            .mpv
-            .text("file-format")
-            .is_some_and(|format| format == "mpegts" || format == "mpeg");
+        let mut info = info(self.mpv);
+        if !self.wants_video {
+            info.video = None;
+        }
+        let format = self.mpv.text("file-format").unwrap_or_default();
+        let is_mpeg = format == "mpegts" || format == "mpeg";
         let earlier = if is_mpeg { EARLIER } else { "0" };
         if let Err(error) = self
             .mpv
@@ -420,8 +457,11 @@ impl<'a, W: Write> Player<'a, W> {
         let has_video = info.video.is_some();
         let own = info.tracks.iter().filter(|track| !track.external);
         let has_sound = own.clone().any(|track| track.kind == TrackKind::Audio);
+        // Several names of the same format come together.
+        let is_exact = has_video || format.split(',').any(|name| EXACT_SONGS.contains(&name));
         self.file = Some(OpenFile {
             is_mpeg,
+            is_exact,
             duration_ms: info.duration_ms,
             has_video,
             has_sound,
@@ -464,6 +504,16 @@ impl<'a, W: Write> Player<'a, W> {
             trace::event("first_frame");
             self.say(&MediaEvent::FirstFrame)?;
         }
+        if !has_video {
+            if is_off("aid") {
+                return self.fail(Error::new(
+                    ErrorKind::Unsupported,
+                    "its sound has no decoder",
+                ));
+            }
+            trace::event("audio_started");
+            return Ok(());
+        }
         if has_sound && is_off("aid") {
             self.say(&MediaEvent::Warning {
                 sound_unsupported: true,
@@ -495,7 +545,9 @@ impl<'a, W: Write> Player<'a, W> {
             let is_cut = self.file.as_ref().is_some_and(|file| {
                 let is_short = |duration| ms + MISSING_MS < duration;
                 // A track that is not played, such as the subtitles, can be what lasts longer.
-                file.duration_ms.is_some_and(is_short) && (self.has_faults || !file.has_more)
+                file.is_exact
+                    && file.duration_ms.is_some_and(is_short)
+                    && (self.has_faults || !file.has_more)
                     || self.length_before_cut().is_some_and(is_short)
             });
             if is_cut {
@@ -536,7 +588,7 @@ impl<'a, W: Write> Player<'a, W> {
                 .unwrap_or_default(),
             kind: error.kind,
         })?;
-        if file.started {
+        if file.started && file.has_video {
             // There is nothing left to play nor to look at. The end of this process says it.
             return Err(io::Error::other(error));
         }
@@ -695,6 +747,7 @@ mod tests {
         let now = Instant::now();
         let file = OpenFile {
             is_mpeg: false,
+            is_exact: true,
             duration_ms: None,
             has_video: true,
             has_sound: true,

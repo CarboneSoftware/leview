@@ -1,6 +1,8 @@
 //! A window with files that do not exist.
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowAppearance, point};
+use gpui::{
+    Modifiers, PinchEvent, TestAppContext, TouchPhase, VisualTestContext, WindowAppearance, point,
+};
 use leview_core::ErrorKind;
 use leview_core::viewport::Drawing;
 
@@ -143,6 +145,110 @@ fn a_window_with_a_file_keeps_it_when_another_is_opened(cx: &mut TestAppContext)
     cx.simulate_event(FileDropEvent::Submit { position: OVER });
     assert_announced(cx, "Label", "first.xyz");
     assert_eq!(cx.windows().len(), 2);
+}
+
+/// GPUI takes nothing as being under the pointer after a key, and the files that are held do not change that.
+fn press_a_key(cx: &mut VisualTestContext) {
+    press(cx, "tab");
+    assert!(cx.update(|window, _| window.last_input_was_keyboard()));
+}
+
+#[gpui::test]
+fn files_can_be_dropped_after_a_key_in_every_view(cx: &mut TestAppContext) {
+    for name in ["640x480.png", "film.mp4", "song.mp3", "first.xyz"] {
+        let (media, cx) = open(Some(&format!(r"C:\{name}")), cx);
+        let windows = cx.windows().len();
+        press_a_key(cx);
+        hold(&[r"C:\second.xyz", r"C:\third.xyz"], cx);
+        cx.simulate_event(FileDropEvent::Submit { position: OVER });
+        assert_eq!(cx.windows().len(), windows + 2, "{name}");
+        assert!(media.read_with(cx, |media, _| media.held_files.is_none()));
+        assert_eq!(title(cx), format!("{name} - Leview"));
+    }
+}
+
+#[gpui::test]
+fn files_can_be_dropped_on_the_controls_of_a_player(cx: &mut TestAppContext) {
+    for name in ["film.mp4", "song.mp3"] {
+        let (_, cx) = open(Some(&format!(r"C:\{name}")), cx);
+        let windows = cx.windows().len();
+        let position = cx.debug_bounds("play").unwrap().center();
+        cx.simulate_event(FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths([PathBuf::from(r"C:\second.xyz")].into_iter().collect()),
+        });
+        cx.simulate_event(FileDropEvent::Submit { position });
+        assert_eq!(cx.windows().len(), windows + 1, "{name}");
+    }
+}
+
+#[gpui::test]
+fn the_start_screen_takes_files_after_a_key(cx: &mut TestAppContext) {
+    let (media, cx) = open(None, cx);
+    press_a_key(cx);
+    hold(&[r"C:\a.xyz"], cx);
+    assert_announced(cx, "Status", "Drop to open");
+    // Those that leave are not opened by a later click.
+    cx.simulate_event(FileDropEvent::Exited);
+    assert_announced(cx, "Heading", "Drop a file here");
+    cx.simulate_click(OVER, Modifiers::default());
+    assert!(media.read_with(cx, |media, _| media.is_start_screen()));
+
+    press_a_key(cx);
+    hold(&[r"C:\b.xyz"], cx);
+    cx.simulate_event(FileDropEvent::Submit { position: OVER });
+    assert_announced(cx, "Label", "b.xyz");
+    assert_eq!(cx.windows().len(), 1);
+}
+
+#[gpui::test]
+fn files_can_be_dropped_again_after_escape_in_the_dialog(cx: &mut TestAppContext) {
+    let (media, cx) = open(None, cx);
+    let files: Vec<_> = (0..12)
+        .map(|number| format!(r"C:\{number}\10x10.png"))
+        .collect();
+    let files: Vec<_> = files.iter().map(String::as_str).collect();
+    let drop_all = |cx: &mut VisualTestContext| {
+        hold(&files, cx);
+        cx.simulate_event(FileDropEvent::Submit { position: OVER });
+        cx.run_until_parked();
+    };
+    let is_held =
+        |cx: &mut VisualTestContext| media.read_with(cx, |media, _| media.held_files.is_some());
+    for _ in 0..2 {
+        drop_all(cx);
+        assert!(cx.debug_bounds("dialog").is_some());
+        // Nothing behind the question answers, and nothing of it is left for later.
+        press_a_key(cx);
+        drop_all(cx);
+        assert!(cx.debug_bounds("dialog").is_some() && !is_held(cx));
+        press(cx, "escape");
+        assert!(cx.debug_bounds("dialog").is_none() && !is_held(cx));
+        assert_announced(cx, "Heading", "Drop a file here");
+        assert_eq!(cx.windows().len(), 1);
+    }
+}
+
+#[gpui::test]
+fn two_fingers_zoom_after_a_key(cx: &mut TestAppContext) {
+    let (media, cx) = open(Some(r"C:\640x480.png"), cx);
+    let zoom = |cx: &mut VisualTestContext| {
+        media.read_with(cx, |media, cx| media.image().unwrap().read(cx).zoom())
+    };
+    let before = zoom(cx);
+    let pinch = |cx: &mut VisualTestContext| {
+        cx.simulate_event(PinchEvent {
+            position: OVER,
+            delta: 0.5,
+            modifiers: Modifiers::default(),
+            phase: TouchPhase::Moved,
+        });
+        zoom(cx)
+    };
+    let once = pinch(cx);
+    assert!(once > before);
+    press_a_key(cx);
+    assert!(pinch(cx) > once);
 }
 
 #[gpui::test]

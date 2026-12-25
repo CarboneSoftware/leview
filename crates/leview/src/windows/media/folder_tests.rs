@@ -50,6 +50,7 @@ fn open_with<'a>(
         images,
         folder,
         players,
+        ..
     } = cx.update(|cx| {
         app::init(language, cx);
         use_fake_files(cx)

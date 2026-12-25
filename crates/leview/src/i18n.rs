@@ -91,8 +91,16 @@ pub fn t_with<'a>(
     name: &'a str,
     value: impl Into<FluentValue<'a>>,
 ) -> SharedString {
-    let mut args = FluentArgs::new();
-    args.set(name, value);
+    t_with_all(cx, key, [(name, value)])
+}
+
+/// The text of `key` with several values in it.
+pub fn t_with_all<'a>(
+    cx: &App,
+    key: &str,
+    values: impl IntoIterator<Item = (&'a str, impl Into<FluentValue<'a>>)>,
+) -> SharedString {
+    let args = FluentArgs::from_iter(values);
     cx.global::<Texts>().get(key, Some(&args))
 }
 

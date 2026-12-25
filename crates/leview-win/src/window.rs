@@ -5,8 +5,9 @@ use std::num::NonZeroIsize;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
 };
@@ -15,8 +16,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE, SetForegroundWindow,
-    ShowWindowAsync, USER_DEFAULT_SCREEN_DPI,
+    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SMTO_NORMAL, SW_RESTORE,
+    SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, USER_DEFAULT_SCREEN_DPI, WM_NULL,
 };
 use windows::core::PWSTR;
 
@@ -68,6 +69,26 @@ pub fn front_program() -> Option<(PathBuf, u32)> {
         .ok()?;
     }
     Some((OsString::from_wide(&path[..length as usize]).into(), id))
+}
+
+/// How long a window takes to answer to a message that asks for nothing, for the tests. Nothing if it is longer than
+/// `limit`.
+pub fn answer_time(window: NonZeroIsize, limit: Duration) -> Option<Duration> {
+    let start = Instant::now();
+    let limit = u32::try_from(limit.as_millis()).ok()?;
+    // SAFETY: Windows checks the handle, and the message carries nothing.
+    let answer = unsafe {
+        SendMessageTimeoutW(
+            native(window),
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_NORMAL,
+            limit,
+            None,
+        )
+    };
+    (answer.0 != 0).then(|| start.elapsed())
 }
 
 /// The main screen without the taskbar.

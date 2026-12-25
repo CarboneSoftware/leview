@@ -129,6 +129,175 @@ fn every_container_and_codec_plays_to_its_end() {
     assert_eq!(info.tracks[0].codec.as_deref(), Some("wmv3"));
 }
 
+/// The name of each song says what it has.
+const SONGS: [(&str, FormatId, &str); 18] = [
+    ("mp3.mp3", FormatId::Mp3, "mp3"),
+    ("aac.m4a", FormatId::M4a, "aac"),
+    ("alac.m4a", FormatId::M4a, "alac"),
+    ("adts.aac", FormatId::Aac, "aac"),
+    ("flac.flac", FormatId::Flac, "flac"),
+    ("deep.flac", FormatId::Flac, "flac"),
+    ("pcm.wav", FormatId::Wav, "pcm_s16le"),
+    ("vorbis.ogg", FormatId::Ogg, "vorbis"),
+    ("opus.opus", FormatId::Opus, "opus"),
+    ("wma.wma", FormatId::Wma, "wmav2"),
+    ("pcm.aiff", FormatId::Aiff, "pcm_s16be"),
+    ("little.aifc", FormatId::Aiff, "pcm_s16le"),
+    ("ape.ape", FormatId::Ape, "ape"),
+    ("ac3.ac3", FormatId::Ac3, "ac3"),
+    ("dts.dts", FormatId::Dts, "dts"),
+    ("narrow.amr", FormatId::Amr, "amr_nb"),
+    ("wide.amr", FormatId::Amr, "amr_wb"),
+    ("flac.mka", FormatId::Mka, "flac"),
+];
+
+fn opened(media: &mut Media) -> MediaInfo {
+    media.until_event(|event| match event {
+        MediaEvent::Loaded(info) => Some(info.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn every_kind_of_song_plays_to_its_end() {
+    for format in FORMATS
+        .iter()
+        .filter(|format| format.family == Family::Audio)
+    {
+        let has_sample = SONGS.iter().any(|(_, id, _)| *id == format.id);
+        assert!(has_sample, "there is no {:?}", format.id);
+    }
+    let plays = |folder: &str, (name, format, sound): (&str, FormatId, &str)| {
+        let path = sample(folder, name);
+        assert_eq!(workers::recognise(&path).unwrap().id, format, "{name}");
+        let mut media = Media::open_song(&path);
+        let info = opened(&mut media);
+        assert_eq!(info.video, None, "{folder}/{name}: a cover is not a video");
+        assert_eq!(info.tracks.len(), 1, "{folder}/{name}");
+        assert_eq!(info.tracks[0].codec.as_deref(), Some(sound), "{name}");
+        let duration = info.duration_ms.unwrap();
+        assert!((2_800..3_700).contains(&duration), "{name}: {duration} ms");
+        assert_eq!(to_the_end(&mut media), None, "{folder}/{name}");
+    };
+    for songs in SONGS.chunks(6) {
+        thread::scope(|scope| {
+            for song in songs {
+                scope.spawn(|| plays("audio", *song));
+                scope.spawn(|| plays("audio/plain", *song));
+            }
+        });
+    }
+}
+
+#[test]
+fn a_whole_song_is_never_damaged_and_one_that_is_cut_may_be() {
+    // The first one seems to last twice as long as it does.
+    for (name, length) in [
+        ("no-length.mp3", 12_000),
+        ("no-length.flac", 3_000),
+        ("no-length.wav", 3_000),
+        ("large-cover.mp3", 3_000),
+    ] {
+        let mut media = Media::open_song(&sample("audio", name));
+        opened(&mut media);
+        let mut last = 0;
+        let stopped = media.until_event(|event| match event {
+            MediaEvent::Time { ms } => {
+                last = *ms;
+                None
+            }
+            MediaEvent::State(state) if state.ended => Some(None),
+            MediaEvent::Stopped { ms, kind } => Some(Some((*ms, *kind))),
+            _ => None,
+        });
+        assert_eq!(stopped, None, "{name}");
+        assert!(last + 500 > length, "{name} ended at {last} ms");
+    }
+
+    let folder = env::temp_dir().join(format!("leview-cut-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let cut = |name: &str| {
+        let song = fs::read(sample("music", name)).unwrap();
+        let path = folder.join(name);
+        fs::write(&path, &song[..song.len() / 2]).unwrap();
+        let mut media = Media::open_song(&path);
+        opened(&mut media);
+        to_the_end(&mut media)
+    };
+    // These say how long they are.
+    for name in ["02 Sal en las ventanas.flac", "10 Sexta ola.aiff"] {
+        let (ms, kind) = cut(name).expect(name);
+        assert!((1_000..4_000).contains(&ms), "{name} stopped at {ms} ms");
+        assert_eq!(kind, ErrorKind::Damaged, "{name}");
+    }
+    // FFmpeg takes the length of these from what there is of them.
+    for name in ["09 Viento del este.wav", "01 Costa sur.mp3"] {
+        assert_eq!(cut(name), None, "{name}");
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_file_without_picture_says_so_and_plays() {
+    for name in ["sound-only.mp4", "sound-only.mkv", "sound-only.webm"] {
+        let mut media = Media::open(&sample("audio", name));
+        assert_eq!(opened(&mut media).video, None, "{name}");
+        assert_eq!(to_the_end(&mut media), None, "{name}");
+    }
+}
+
+/// The number of the file that is being opened, and what happens with it.
+fn outcome(media: &mut Media, load: u64) -> Result<MediaInfo, ErrorKind> {
+    loop {
+        match media.next(Duration::from_secs(30)).expect("no news") {
+            News::Opening(number) if number == load => break,
+            News::Failed(error) => panic!("it failed: {error}"),
+            _ => {}
+        }
+    }
+    loop {
+        match media.next(Duration::from_secs(30)).expect("no news") {
+            News::Event(MediaEvent::Loaded(info)) => return Ok(info),
+            News::Refused(error) => return Err(error.kind),
+            News::Failed(error) => panic!("it failed: {error}"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn one_worker_plays_a_song_after_another() {
+    let song = |name| sample("audio", name);
+    let mut media = Media::open_song(&song("mp3.mp3"));
+    outcome(&mut media, 1).unwrap();
+    // One that cannot be played does not stop the others.
+    media.load(&sample("music-broken", "2 Boya.mp3"), false);
+    let refused = outcome(&mut media, 2).unwrap_err();
+    assert!(matches!(
+        refused,
+        ErrorKind::Unsupported | ErrorKind::Damaged
+    ));
+    media.load(Path::new(r"C:\Leview tests\nothing here.mp3"), false);
+    assert_eq!(outcome(&mut media, 3).unwrap_err(), ErrorKind::NotFound);
+    // What has the name of a file and is none.
+    media.load(Path::new(r"\\.\NUL"), false);
+    assert_eq!(outcome(&mut media, 4).unwrap_err(), ErrorKind::Unsupported);
+    media.load(&song("flac.flac"), false);
+    let info = outcome(&mut media, 5).unwrap();
+    assert_eq!(info.tracks[0].codec.as_deref(), Some("flac"));
+    assert_eq!(to_the_end(&mut media), None);
+
+    // Of many in a hurry, the last one plays.
+    for _ in 0..5 {
+        media.load(&song("vorbis.ogg"), false);
+        media.load(&song("wma.wma"), false);
+    }
+    media.load(&song("opus.opus"), false);
+    let info = outcome(&mut media, 16).unwrap();
+    assert_eq!(info.tracks[0].codec.as_deref(), Some("opus"));
+    assert_eq!(to_the_end(&mut media), None);
+}
+
 #[test]
 fn a_video_of_a_turned_phone_says_how_to_turn_it() {
     let info = started(&mut Media::open(&video("rotated.mp4")));
@@ -291,6 +460,70 @@ fn references(address: &str) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// True songs with an address in their tags, instead of a cover or of what they have.
+fn linked_songs(address: &str) -> [(&'static str, Vec<u8>); 2] {
+    [
+        ("cover.mp3", with_linked_cover(address)),
+        ("sheet.flac", with_sheet(address)),
+    ]
+}
+
+/// An MP3 whose cover is an address.
+fn with_linked_cover(address: &str) -> Vec<u8> {
+    let picture = [b"\0-->\0\x03\0", address.as_bytes()].concat();
+    let link = [b"\0\0", address.as_bytes()].concat();
+    let mut frames = Vec::new();
+    for (name, body) in [(b"APIC", picture), (b"WXXX", link)] {
+        frames.extend(name);
+        frames.extend((body.len() as u32).to_be_bytes());
+        frames.extend([0, 0]);
+        frames.extend(body);
+    }
+    // Seven bits in each byte.
+    let length = [21, 14, 7, 0].map(|bits| (frames.len() >> bits & 0x7F) as u8);
+    let sound = fs::read(sample("audio/plain", "mp3.mp3")).unwrap();
+    [b"ID3\x03\0\0", &length[..], &frames, &sound].concat()
+}
+
+/// A FLAC with a cover that is an address, and with the list of a disc whose sound is there.
+fn with_sheet(address: &str) -> Vec<u8> {
+    let sheet = format!(
+        "CUESHEET=FILE \"{address}\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:01:00\n"
+    );
+    let mut comments = [0; 4].to_vec();
+    comments.extend(1_u32.to_le_bytes());
+    comments.extend((sheet.len() as u32).to_le_bytes());
+    comments.extend(sheet.as_bytes());
+    let mut picture = 3_u32.to_be_bytes().to_vec();
+    picture.extend(3_u32.to_be_bytes());
+    picture.extend(b"-->");
+    picture.extend([0; 20]);
+    picture.extend((address.len() as u32).to_be_bytes());
+    picture.extend(address.as_bytes());
+    let block = |kind: u8, body: &[u8]| {
+        let length = (body.len() as u32).to_be_bytes();
+        [&[kind, length[1], length[2], length[3]], body].concat()
+    };
+    let song = fs::read(sample("audio/plain", "flac.flac")).unwrap();
+    // After the name of the format and its first block, which is not the last one any more.
+    let (start, rest) = song.split_at(42);
+    let mut start = start.to_vec();
+    start[4] &= 0x7F;
+    [
+        start,
+        block(4, &comments),
+        block(6, &picture),
+        rest.to_vec(),
+    ]
+    .concat()
+}
+
+/// The names with which a file can pass for a song. All the demuxers for sound are behind them.
+const SONG_NAMES: [&str; 14] = [
+    "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "aiff", "ape", "ac3", "dts", "amr",
+    "mka",
+];
+
 /// A real movie that says that its picture is in another place.
 fn with_external_data(address: &str) -> Vec<u8> {
     let mut movie = fs::read(video("h264-pcm.mov")).unwrap();
@@ -341,7 +574,7 @@ fn a_file_that_refers_to_an_address_makes_no_connection() {
         let mut media = Media::open(&folder.join(name));
         // Until it fails or plays for a while. One of both always happens.
         media.until(|news| match news {
-            News::Failed(_) => Some(false),
+            News::Failed(_) | News::Refused(_) => Some(false),
             News::Event(MediaEvent::Time { ms }) if *ms > 500 => Some(true),
             _ => None,
         })
@@ -352,6 +585,33 @@ fn a_file_that_refers_to_an_address_makes_no_connection() {
             asked(&name);
             assert!(server.accept().is_err(), "{name} makes a connection");
         }
+    }
+    // And as songs. One worker opens all of them, so each one is a number.
+    let mut songs = Vec::new();
+    for (name, content) in &files {
+        for extension in SONG_NAMES {
+            songs.push((format!("{name}.{extension}"), content.clone()));
+        }
+    }
+    songs.extend(linked_songs(&address).map(|(name, content)| (name.to_owned(), content)));
+    let mut media: Option<Media> = None;
+    for (number, (name, content)) in (1..).zip(&songs) {
+        let path = folder.join(name);
+        fs::write(&path, content).unwrap();
+        match &media {
+            Some(media) => media.load(&path, false),
+            None => media = Some(Media::open_song(&path)),
+        }
+        let media = media.as_mut().unwrap();
+        if outcome(media, number).is_ok() {
+            media.until_event(|event| match event {
+                MediaEvent::Time { ms } if *ms > 300 => Some(()),
+                MediaEvent::Stopped { .. } => Some(()),
+                MediaEvent::State(state) => state.ended.then_some(()),
+                _ => None,
+            });
+        }
+        assert!(server.accept().is_err(), "{name} makes a connection");
     }
     assert!(asked("subtitled.mp4"));
     assert!(server.accept().is_err());
@@ -437,7 +697,7 @@ fn a_file_that_names_another_one_does_not_play_it() {
                 fs::write(&path, content).unwrap();
                 let mut media = Media::open(&path);
                 let plays = media.until(|news| match news {
-                    News::Failed(_) => Some(false),
+                    News::Failed(_) | News::Refused(_) => Some(false),
                     News::Event(MediaEvent::FirstFrame) => Some(true),
                     _ => None,
                 });
@@ -450,6 +710,60 @@ fn a_file_that_names_another_one_does_not_play_it() {
     }
     fs::remove_dir_all(folder).unwrap();
     assert!(played.is_empty(), "these play another file: {played:#?}");
+}
+
+#[test]
+fn a_song_that_names_another_one_does_not_play_it() {
+    let folder = env::temp_dir().join(format!("leview-songs-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    // The only one with this codec.
+    let sibling = folder.join("sibling.opus");
+    fs::copy(sample("audio/plain", "opus.opus"), &sibling).unwrap();
+    let mut files = Vec::new();
+    for (kind, address) in [
+        ("near", "sibling.opus"),
+        ("whole", sibling.to_str().unwrap()),
+    ] {
+        for (name, content) in references(address) {
+            for extension in SONG_NAMES {
+                files.push((format!("{kind}-{name}.{extension}"), content.clone()));
+                files.push((format!("{kind}-{name}-long.{extension}"), padded(&content)));
+            }
+        }
+        for (name, content) in linked_songs(address) {
+            files.push((format!("{kind}-{name}"), content));
+        }
+    }
+    let mut media: Option<Media> = None;
+    let (mut own, mut others) = (Vec::new(), Vec::new());
+    for (number, (name, content)) in (1..).zip(&files) {
+        let path = folder.join(name);
+        fs::write(&path, content).unwrap();
+        match &media {
+            Some(media) => media.load(&path, false),
+            None => media = Some(Media::open_song(&path)),
+        }
+        if let Ok(info) = outcome(media.as_mut().unwrap(), number) {
+            let is_other = |codec: Option<&str>| codec == Some("opus");
+            if info
+                .tracks
+                .iter()
+                .any(|track| is_other(track.codec.as_deref()))
+            {
+                others.push(name.clone());
+            } else {
+                own.push((name.clone(), info.duration_ms));
+            }
+        }
+    }
+    drop(media);
+    fs::remove_dir_all(folder).unwrap();
+    assert!(others.is_empty(), "these play another file: {others:#?}");
+    // The true songs play what they are.
+    for name in ["near-cover.mp3", "near-sheet.flac"] {
+        let (_, duration) = own.iter().find(|(own, _)| own == name).expect(name);
+        assert!((2_900..3_100).contains(&duration.unwrap()), "{name}");
+    }
 }
 
 const SUBTITLES: [(&str, &str); 3] = [

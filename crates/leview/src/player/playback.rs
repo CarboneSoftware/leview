@@ -1,0 +1,382 @@
+//! What plays in a window, and what the user does with it: the part of a player that is the same for a video and
+//! for a song.
+
+use std::path::Path;
+
+use futures_channel::mpsc::Receiver;
+use gpui::{Context, EventEmitter, Subscription, Task};
+use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo, PlayState, WidePath};
+use leview_core::{Error, ErrorKind};
+
+use super::surface::VideoSurface;
+use crate::media_worker::News;
+use crate::opening::Playing;
+use crate::preferences::Preferences;
+
+/// How far the arrow keys move.
+pub const JUMP_MS: u64 = 5_000;
+pub const VOLUME_STEP: u8 = 5;
+
+/// The volume, and whether it is muted. They belong to the window and go from one file to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sound {
+    pub volume: u8,
+    pub muted: bool,
+}
+
+/// What the view around it may have to do.
+#[derive(Debug)]
+pub enum PlaybackEvent {
+    /// The file is open, and there is something to play.
+    Ready,
+    /// The first picture of a video is on screen.
+    FirstFrame,
+    /// It is in another point. `new_second` if what is written about it changes.
+    Moved { new_second: bool },
+    /// It plays, or has stopped playing.
+    Turned,
+    /// It has reached the end.
+    Ended,
+    /// The user has changed something.
+    Used,
+    /// Its sound cannot be decoded.
+    Silent,
+    /// It cannot go on from that point, because of the file.
+    Stopped { ms: u64, kind: ErrorKind },
+    /// The file cannot be opened. Another one can.
+    Refused(Error),
+    /// The worker has ended.
+    Failed(Error),
+}
+
+impl EventEmitter<PlaybackEvent> for Playback {}
+
+pub struct Playback {
+    // Before the surface, so that the process that draws in it has ended when it goes away.
+    worker: Option<Box<dyn Playing>>,
+    surface: Option<VideoSurface>,
+    ready: bool,
+    info: MediaInfo,
+    state: PlayState,
+    position_ms: u64,
+    /// A point was asked for, and the worker may still say others.
+    jumping: bool,
+    volume: u8,
+    /// The volume is that of the settings, or the one that the user has given it. Until then, it is a default one.
+    volume_known: bool,
+    muted: bool,
+    /// How many files the worker was asked for, and which of them the news are about.
+    asked: u64,
+    heard: u64,
+    news: Task<()>,
+    _settings: Subscription,
+}
+
+impl Playback {
+    /// `sound` is that of what was before in the window.
+    pub fn new(
+        worker: Box<dyn Playing>,
+        news: Receiver<News>,
+        sound: Option<Sound>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            worker: None,
+            surface: None,
+            ready: false,
+            info: MediaInfo::default(),
+            state: PlayState::default(),
+            position_ms: 0,
+            jumping: false,
+            volume: sound.map_or(Preferences::of(cx).volume, |sound| sound.volume),
+            volume_known: sound.is_some() || !Preferences::are_coming(cx),
+            muted: sound.is_some_and(|sound| sound.muted),
+            asked: 0,
+            heard: 1,
+            news: Task::ready(()),
+            _settings: cx.observe_global::<Preferences>(Self::take_volume),
+        };
+        this.use_worker(worker, news, cx);
+        this
+    }
+
+    /// Plays with this worker from here on. The one before has ended.
+    pub fn use_worker(
+        &mut self,
+        worker: Box<dyn Playing>,
+        mut news: Receiver<News>,
+        cx: &mut Context<Self>,
+    ) {
+        self.worker = Some(worker);
+        self.asked = 0;
+        self.heard = 1;
+        self.send(MediaCommand::Volume { value: self.volume });
+        if self.muted {
+            self.send(MediaCommand::Mute { value: true });
+        }
+        self.news = cx.spawn(async move |this, cx| {
+            loop {
+                let news = news.recv().await.unwrap_or_else(|_| {
+                    News::Failed(Error::new(ErrorKind::Internal, "there is no worker"))
+                });
+                let is_last = matches!(news, News::Failed(_));
+                if this.update(cx, |this, cx| this.hear(news, cx)).is_err() || is_last {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// Ends the worker, and then what it draws in.
+    pub fn end(&mut self) {
+        self.worker = None;
+        self.surface = None;
+        self.ready = false;
+    }
+
+    /// Closes a file that has not really played, as if it had been refused. What the worker still says of it is no use.
+    pub fn close(&mut self) {
+        self.state.paused = true;
+        if self.ready {
+            self.ready = false;
+            self.heard = 0;
+            self.send(MediaCommand::Stop);
+        }
+    }
+
+    /// Plays a file with its picture, which goes there.
+    pub fn load_video(&mut self, path: &Path, surface: Option<VideoSurface>) {
+        self.surface = surface;
+        let window = self.surface.as_ref().map(VideoSurface::id);
+        self.load(path, true, window);
+    }
+
+    /// Plays only the sound of a file.
+    pub fn load_song(&mut self, path: &Path) {
+        self.load(path, false, None);
+        self.surface = None;
+    }
+
+    fn load(&mut self, path: &Path, video: bool, window: Option<i64>) {
+        self.ready = false;
+        self.info = MediaInfo::default();
+        self.state = PlayState::default();
+        self.position_ms = 0;
+        self.jumping = false;
+        self.asked += 1;
+        self.send(MediaCommand::Load {
+            path: WidePath::from(path),
+            paused: false,
+            start_ms: 0,
+            video,
+            window,
+        });
+    }
+
+    pub fn surface(&mut self) -> Option<&mut VideoSurface> {
+        self.surface.as_mut()
+    }
+
+    /// Whether there is a file, although it may still be opening.
+    pub fn is_open(&self) -> bool {
+        self.asked > 0 && self.worker.is_some()
+    }
+
+    pub fn sound(&self) -> Sound {
+        Sound {
+            volume: self.volume,
+            muted: self.muted,
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready
+    }
+
+    pub fn info(&self) -> &MediaInfo {
+        &self.info
+    }
+
+    pub fn state(&self) -> PlayState {
+        self.state
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.ready && !self.state.paused && !self.state.ended
+    }
+
+    /// Whether it is on its way to another point.
+    pub fn is_jumping(&self) -> bool {
+        self.jumping
+    }
+
+    pub fn position_ms(&self) -> u64 {
+        self.position_ms
+    }
+
+    pub fn duration_ms(&self) -> Option<u64> {
+        self.info.duration_ms
+    }
+
+    /// The volume that is heard.
+    pub fn audible(&self) -> u8 {
+        if self.muted { 0 } else { self.volume }
+    }
+
+    /// Takes the volume of the settings if they have arrived after this.
+    fn take_volume(&mut self, cx: &mut Context<Self>) {
+        if !self.volume_known && !Preferences::are_coming(cx) {
+            self.volume_known = true;
+            self.volume = Preferences::of(cx).volume;
+            self.send(MediaCommand::Volume { value: self.volume });
+            cx.emit(PlaybackEvent::Moved { new_second: true });
+        }
+    }
+
+    fn send(&self, command: MediaCommand) {
+        if let Some(worker) = &self.worker {
+            worker.send(command);
+        }
+    }
+
+    fn hear(&mut self, news: News, cx: &mut Context<Self>) {
+        match news {
+            News::Opening(load) => {
+                self.heard = load;
+                return;
+            }
+            News::Failed(error) => {
+                self.end();
+                return cx.emit(PlaybackEvent::Failed(error));
+            }
+            // They are about a file that has been changed for another.
+            _ if self.heard != self.asked => return,
+            _ => {}
+        }
+        match news {
+            News::Event(MediaEvent::Loaded(info)) => {
+                // A video is ready with its first picture.
+                self.ready = info.video.is_none();
+                self.info = info;
+                if self.ready {
+                    cx.emit(PlaybackEvent::Ready);
+                }
+            }
+            News::Event(MediaEvent::FirstFrame) => {
+                self.ready = true;
+                cx.emit(PlaybackEvent::FirstFrame);
+                cx.emit(PlaybackEvent::Ready);
+            }
+            News::Event(MediaEvent::Time { ms }) => {
+                if self.jumping || self.position_ms == ms {
+                    return;
+                }
+                let new_second = self.position_ms / 1000 != ms / 1000;
+                self.position_ms = ms;
+                cx.emit(PlaybackEvent::Moved { new_second });
+            }
+            News::Event(MediaEvent::State(state)) => {
+                let (was_playing, had_ended) = (self.is_playing(), self.state.ended);
+                self.state = state;
+                if was_playing != self.is_playing() {
+                    cx.emit(PlaybackEvent::Turned);
+                }
+                if state.ended && !had_ended {
+                    cx.emit(PlaybackEvent::Ended);
+                }
+            }
+            News::Event(MediaEvent::Warning { sound_unsupported }) => {
+                if sound_unsupported {
+                    cx.emit(PlaybackEvent::Silent);
+                }
+            }
+            News::Event(MediaEvent::Stopped { ms, kind }) => {
+                if self.ready {
+                    self.state.paused = true;
+                    self.position_ms = ms;
+                    cx.emit(PlaybackEvent::Stopped { ms, kind });
+                } else {
+                    self.state.paused = true;
+                    let error = Error::new(kind, "it has no first picture");
+                    cx.emit(PlaybackEvent::Refused(error));
+                }
+            }
+            News::Refused(error) => {
+                self.state.paused = true;
+                cx.emit(PlaybackEvent::Refused(error));
+            }
+            News::Arrived => self.jumping = false,
+            News::Opening(_) | News::Failed(_) => {}
+        }
+    }
+
+    /// At the end, it plays from the beginning.
+    pub fn play_or_pause(&mut self, cx: &mut Context<Self>) {
+        if !self.ready {
+            return;
+        }
+        if self.state.ended {
+            // The worker goes back to the beginning by itself.
+            self.state = PlayState::default();
+            self.position_ms = 0;
+        } else {
+            self.state.paused = !self.state.paused;
+        }
+        self.send(if self.state.paused {
+            MediaCommand::Pause
+        } else {
+            MediaCommand::Play
+        });
+        cx.emit(PlaybackEvent::Used);
+    }
+
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        self.jump(self.position_ms.saturating_sub(JUMP_MS), true, cx);
+    }
+
+    pub fn forward(&mut self, cx: &mut Context<Self>) {
+        self.jump(self.position_ms + JUMP_MS, true, cx);
+    }
+
+    /// Goes to a point of the file, or near it if it is not `exact`, which is faster.
+    pub fn jump(&mut self, ms: u64, exact: bool, cx: &mut Context<Self>) {
+        let (true, Some(duration)) = (self.ready, self.info.duration_ms) else {
+            return;
+        };
+        let ms = ms.min(duration);
+        self.position_ms = ms;
+        self.jumping = true;
+        if self.state.ended {
+            // It goes on playing from there.
+            self.state = PlayState::default();
+        }
+        self.send(MediaCommand::Seek { ms, exact });
+        cx.emit(PlaybackEvent::Used);
+    }
+
+    pub fn volume_up(&mut self, cx: &mut Context<Self>) {
+        self.set_volume(self.audible() + VOLUME_STEP, cx);
+    }
+
+    pub fn volume_down(&mut self, cx: &mut Context<Self>) {
+        self.set_volume(self.audible().saturating_sub(VOLUME_STEP), cx);
+    }
+
+    pub fn set_volume(&mut self, volume: u8, cx: &mut Context<Self>) {
+        self.volume = volume.min(100);
+        self.volume_known = true;
+        self.send(MediaCommand::Volume { value: self.volume });
+        if self.muted {
+            self.muted = false;
+            self.send(MediaCommand::Mute { value: false });
+        }
+        Preferences::change(cx, |settings| settings.volume = self.volume);
+        cx.emit(PlaybackEvent::Used);
+    }
+
+    pub fn mute(&mut self, cx: &mut Context<Self>) {
+        self.muted = !self.muted;
+        self.send(MediaCommand::Mute { value: self.muted });
+        cx.emit(PlaybackEvent::Used);
+    }
+}

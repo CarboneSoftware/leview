@@ -1,4 +1,5 @@
-//! The images and videos of a folder, in order, and which one is showing (FR-03, BR-05).
+//! The images and videos of a folder, in order, and which one is showing (FR-03, BR-05). The songs of a folder
+//! have the same order in their queue.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -6,14 +7,16 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::formats::{Family, family_of};
+use crate::formats::{Family, family_of_name};
 
 /// Whether a file with this name takes part. Songs do not: they have a queue.
 pub fn belongs(name: &Path) -> bool {
-    name.extension().is_some_and(|extension| {
-        let family = family_of(&extension.to_string_lossy().to_lowercase());
-        matches!(family, Some(Family::Image | Family::Video))
-    })
+    matches!(family_of_name(name), Some(Family::Image | Family::Video))
+}
+
+/// Whether a file with this name goes in the queue of a song of its folder (FR-34).
+pub fn is_song(name: &Path) -> bool {
+    family_of_name(name) == Some(Family::Audio)
 }
 
 /// It knows nothing about disks: who uses it says how names are ordered and which files still exist.
@@ -64,6 +67,11 @@ impl FolderSequence {
 
     pub fn current(&self) -> &Path {
         &self.files[self.current]
+    }
+
+    /// All the files, and the place of the current one.
+    pub fn into_files(self) -> (Vec<PathBuf>, usize) {
+        (self.files.to_vec(), self.current)
     }
 
     /// The one after the current one, which may not exist any more.
@@ -161,6 +169,14 @@ mod tests {
         for name in ["c.mp3", "notes.txt", "jpg", ".jpg", "a.jpg.txt"] {
             assert!(!belongs(Path::new(name)), "{name}");
         }
+        for (name, song) in [
+            ("c.Mp3", true),
+            ("d.opus", true),
+            ("a.jpg", false),
+            ("mp3", false),
+        ] {
+            assert_eq!(is_song(Path::new(name)), song, "{name}");
+        }
     }
 
     #[test]
@@ -216,6 +232,8 @@ mod tests {
         // The same file for Windows, with the name that it has in the folder.
         let other = sequence(&["Ab.jpg", "b.jpg"], "AB.JPG");
         assert_eq!(rest(&other), ["Ab.jpg", "b.jpg"]);
+        let (files, place) = sequence(&["1", "3"], "2").into_files();
+        assert_eq!((files, place), (paths(&["1", "2", "3"]), 1));
         assert_eq!(other.previous(), None);
     }
 

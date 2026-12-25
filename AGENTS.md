@@ -23,7 +23,7 @@ Run them from the repository root. Phase 01 creates them unless another phase is
 | Unit, interface and integration tests | `cargo test --workspace --exclude leview-e2e` (needs the sample files) |
 | End-to-end tests | `cargo test -p leview-e2e -- --test-threads=1` |
 | Sample files and all of the above checks | `cargo xtask check` (`--no-e2e` skips the end-to-end tests) |
-| Measure speed and memory | `cargo xtask bench <scenario>`: `image`, `video`, `browse`. Opens windows |
+| Measure speed and memory | `cargo xtask bench <scenario>`: `image`, `video`, `audio`, `browse`. Opens windows |
 | Make the icon after changing `leview.svg` | `cargo xtask icon` |
 | Build the installer | `cargo xtask dist` (phase 07) |
 | Rehearse a release | `cargo xtask release <version> --dry-run` (phase 07) |

@@ -1,7 +1,8 @@
 # A small window from which the end-to-end tests drag files, as a person does from the Explorer.
 # It writes what happened, for the message of a test that fails.
-# drag-source.ps1 <left> <top> <file>...    (in real pixels)
-param([int]$Left, [int]$Top, [Parameter(ValueFromRemainingArguments)][string[]]$Files)
+# drag-source.ps1 [-End <left>,<top>] <left> <top> <file>...    (in real pixels)
+# With -End there is another small window there, which takes no files.
+param([string]$End, [Parameter(Position = 0)][int]$Left, [Parameter(Position = 1)][int]$Top, [Parameter(ValueFromRemainingArguments)][string[]]$Files)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -Namespace Native -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
@@ -22,6 +23,18 @@ $form.BackColor = 'Orange'
 $form.TopMost = $true
 $form.ShowInTaskbar = $false
 $script:last = ''
+if ($End) {
+    $place = $End -split ','
+    $other = New-Object System.Windows.Forms.Form
+    $other.Text = 'Leview drag end'
+    $other.FormBorderStyle = 'None'
+    $other.StartPosition = 'Manual'
+    $other.Bounds = New-Object System.Drawing.Rectangle ([int]$place[0]), ([int]$place[1]), 60, 60
+    $other.BackColor = 'Gray'
+    $other.TopMost = $true
+    $other.ShowInTaskbar = $false
+    $form.add_Shown({ $other.Show($form) })
+}
 function Write-Change([string]$Text) {
     if ($Text -ne $script:last) {
         [Console]::Out.WriteLine("$([DateTime]::Now.ToString('HH:mm:ss.fff')) $Text")

@@ -9,16 +9,16 @@ use std::{io, thread};
 use futures_channel::mpsc::Receiver as NewsReceiver;
 use futures_channel::oneshot::{self, Canceled};
 use gpui::Global;
-use leview_core::formats::Family;
+use leview_core::formats::{Family, family_of_name};
 use leview_core::ipc::MediaCommand;
 use leview_core::picture::Size;
-use leview_core::sequence::{self, FolderSequence};
+use leview_core::sequence::FolderSequence;
 use leview_core::{Error, ErrorKind};
 use leview_win::folder;
 
-use crate::media_worker::{MediaWorker, News};
+use crate::media_worker::{MediaWorker, News, Plays};
 use crate::viewer::image::ImageSource;
-use crate::workers::{ImageWorker, Opened, Pending, recognise};
+use crate::workers::{ImageWorker, Opened, Pending, Song, recognise};
 
 /// What plays the file of a window. The tests use another one.
 pub trait Playing {
@@ -37,6 +37,45 @@ pub enum Source {
     Image(Arc<dyn ImageSource>, Pending<Opened>),
     /// A video. Its worker waits for the window where the picture goes.
     Video(Box<dyn Playing + Send>, NewsReceiver<News>),
+    /// A song. If it is already known that it cannot be played, it also says why: the ones that go with it may play.
+    Music(Box<dyn Playing + Send>, NewsReceiver<News>, Option<Error>),
+}
+
+/// Who reads the tags of the songs. The tests use another one.
+pub trait SongSource {
+    /// With a size, also the cover, drawn to fit it.
+    fn song(&self, path: PathBuf, fit: Option<Size>) -> Pending<Song>;
+}
+
+impl SongSource for ImageWorker {
+    fn song(&self, path: PathBuf, fit: Option<Size>) -> Pending<Song> {
+        Self::song(self, path, fit)
+    }
+}
+
+/// What a music window starts besides what plays its first song.
+pub struct MusicTools {
+    /// Another player, instead of one that has ended.
+    pub player: Rc<StartPlayer>,
+    pub tags: Rc<dyn Fn() -> Rc<dyn SongSource>>,
+}
+
+type StartPlayer = dyn Fn() -> (Box<dyn Playing>, NewsReceiver<News>);
+
+impl Global for MusicTools {}
+
+impl Default for MusicTools {
+    fn default() -> Self {
+        // Without a program there is no process, and that is told as any other failure of one.
+        let program = || std::env::current_exe().unwrap_or_default();
+        Self {
+            player: Rc::new(move || {
+                let (worker, news) = MediaWorker::start(program(), Plays::Music);
+                (Box::new(worker), news)
+            }),
+            tags: Rc::new(move || Rc::new(ImageWorker::start(program()))),
+        }
+    }
 }
 
 /// How to look for the source of a file, for a stage of that many real pixels. An image is opened by what opens
@@ -56,10 +95,13 @@ impl Default for Sources {
 /// Something that a disk takes its time to say. It is never waited for on the UI thread.
 pub type Slow<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
+/// Whether a file with this name goes with the one that was opened.
+pub type Belongs = fn(&Path) -> bool;
+
 /// Where the files are.
 pub trait Folders {
-    /// The files that go with this one, in order.
-    fn read(&self, file: PathBuf) -> Slow<io::Result<FolderSequence>>;
+    /// The files that go with this one, in order. `belongs` says which ones, by their names.
+    fn read(&self, file: PathBuf, belongs: Belongs) -> Slow<io::Result<FolderSequence>>;
     /// The folder after going that many files further on, without those that are not there any more.
     fn go(&self, folder: FolderSequence, steps: isize) -> Slow<FolderSequence>;
 }
@@ -68,12 +110,12 @@ pub trait Folders {
 struct Disk;
 
 impl Folders for Disk {
-    fn read(&self, file: PathBuf) -> Slow<io::Result<FolderSequence>> {
+    fn read(&self, file: PathBuf, belongs: Belongs) -> Slow<io::Result<FolderSequence>> {
         Box::pin(async move {
             let folder = file
                 .parent()
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-            let files = folder::files(folder, sequence::belongs)?;
+            let files = folder::files(folder, belongs)?;
             Ok(FolderSequence::new(files, &file, folder::compare))
         })
     }
@@ -102,19 +144,35 @@ pub struct Opening {
     pub path: PathBuf,
     /// Its source, if it did not wait for the window.
     pub early: Option<Pending<Source>>,
+    /// The songs that were opened together with it, which is the first one of them. If there are none, a song plays
+    /// those of its folder.
+    pub songs: Vec<PathBuf>,
 }
 
 impl Opening {
     /// Starts to open a file before there is a window, whose stage will have `stage` real pixels.
     pub fn early(path: PathBuf, stage: Size) -> Self {
         let early = Some(start(path.clone(), stage, None));
-        Self { path, early }
+        Self {
+            path,
+            early,
+            songs: Vec::new(),
+        }
+    }
+
+    /// Whether it is for a music window, as far as its name says.
+    pub fn is_song(&self) -> bool {
+        !self.songs.is_empty() || family_of_name(&self.path) == Some(Family::Audio)
     }
 }
 
 impl From<PathBuf> for Opening {
     fn from(path: PathBuf) -> Self {
-        Self { path, early: None }
+        Self {
+            path,
+            early: None,
+            songs: Vec::new(),
+        }
     }
 }
 
@@ -130,17 +188,29 @@ fn start(path: PathBuf, stage: Size, images: Option<Arc<dyn ImageSource>>) -> Pe
 
 fn source(path: &Path, stage: Size, images: Option<Arc<dyn ImageSource>>) -> Result<Source, Error> {
     let program = std::env::current_exe()?;
-    match recognise(path)?.family {
+    let family = match recognise(path) {
+        Ok(format) => format.family,
+        // Those that go with a song play even if it does not.
+        Err(error) if family_of_name(path) == Some(Family::Audio) => {
+            let (worker, news) = MediaWorker::start(program, Plays::Music);
+            return Ok(Source::Music(Box::new(worker), news, Some(error)));
+        }
+        Err(error) => return Err(error),
+    };
+    match family {
         Family::Image => {
             let worker = images.unwrap_or_else(|| Arc::new(ImageWorker::start(program)));
             let opened = worker.open(path.to_owned(), stage);
             Ok(Source::Image(worker, opened))
         }
         Family::Video => {
-            let (worker, news) = MediaWorker::start(program);
+            let (worker, news) = MediaWorker::start(program, Plays::Video);
             Ok(Source::Video(Box::new(worker), news))
         }
-        Family::Audio => Err(Error::new(ErrorKind::Unsupported, "a song")),
+        Family::Audio => {
+            let (worker, news) = MediaWorker::start(program, Plays::Music);
+            Ok(Source::Music(Box::new(worker), news, None))
+        }
     }
 }
 
@@ -159,7 +229,7 @@ pub mod testing {
     use gpui::App;
 
     use super::*;
-    use crate::viewer::image::testing::{Asked, FakeSource, Shared, never, now};
+    use crate::viewer::image::testing::{Asked, FakeSource, Shared, never, now, pixels};
 
     /// What the test sees of a worker: what it was told, and how to answer.
     pub struct FakeWorker {
@@ -205,10 +275,11 @@ pub mod testing {
     struct SharedFolder(Arc<Mutex<FakeFolder>>);
 
     impl Folders for SharedFolder {
-        fn read(&self, file: PathBuf) -> Slow<io::Result<FolderSequence>> {
+        fn read(&self, file: PathBuf, belongs: Belongs) -> Slow<io::Result<FolderSequence>> {
             let mut folder = self.0.lock().unwrap();
             folder.reads += 1;
-            let (names, turn) = (folder.names.clone(), folder.turn());
+            let (mut names, turn) = (folder.names.clone(), folder.turn());
+            names.retain(|name| belongs(Path::new(name)));
             Box::pin(async move {
                 let _ = turn.await;
                 let files = names.iter().map(|name| file.with_file_name(name)).collect();
@@ -231,7 +302,59 @@ pub mod testing {
         }
     }
 
+    type Answer = oneshot::Sender<Result<Song, Error>>;
+
+    /// What was asked for of the tags, and what they say.
+    #[derive(Default)]
+    pub struct FakeTags {
+        pub asked: Vec<(String, Option<Size>)>,
+        /// Those whose tags end the process that reads them.
+        pub traps: Vec<&'static str>,
+        /// The songs without tags are not here.
+        pub known: std::collections::HashMap<&'static str, leview_core::ipc::SongInfo>,
+        /// Who waits for them, while a test holds them back.
+        waiting: Vec<(PathBuf, Option<Size>, Answer)>,
+        pub hold: bool,
+    }
+
+    impl FakeTags {
+        fn song(&self, path: &Path, fit: Option<Size>) -> Song {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let info = self.known.get(name).cloned().unwrap_or_default();
+            let cover = fit.and(info.cover).map(pixels);
+            Song { info, cover }
+        }
+
+        /// Answers to who still waits.
+        pub fn let_go(&mut self) {
+            self.hold = false;
+            for (path, fit, sender) in std::mem::take(&mut self.waiting) {
+                let _ = sender.send(Ok(self.song(&path, fit)));
+            }
+        }
+    }
+
+    struct SharedTags(Arc<Mutex<FakeTags>>);
+
+    impl SongSource for SharedTags {
+        fn song(&self, path: PathBuf, fit: Option<Size>) -> Pending<Song> {
+            let mut tags = self.0.lock().unwrap();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            tags.asked.push((name, fit));
+            if tags.hold {
+                let (sender, pending) = oneshot::channel();
+                tags.waiting.push((path, fit, sender));
+                return pending;
+            }
+            if tags.traps.iter().any(|name| path.ends_with(name)) {
+                return now(Err(Error::new(ErrorKind::Internal, "a test")));
+            }
+            now(Ok(tags.song(&path, fit)))
+        }
+    }
+
     pub struct Fakes {
+        pub tags: Arc<Mutex<FakeTags>>,
         pub images: Shared,
         pub folder: Arc<Mutex<FakeFolder>>,
         pub players: Rc<RefCell<Vec<FakeWorker>>>,
@@ -242,12 +365,31 @@ pub mod testing {
     pub fn use_fake_files(cx: &mut App) -> Fakes {
         let images = Arc::new(Mutex::new(Asked::default()));
         let players = Rc::new(RefCell::new(Vec::new()));
+        let new_player = {
+            let players = players.clone();
+            move || {
+                let told = Arc::default();
+                let (news, receiver) = channel(16);
+                let player = FakePlayer(Arc::clone(&told));
+                players.borrow_mut().push(FakeWorker { told, news });
+                (Box::new(player), receiver)
+            }
+        };
         let fakes = Fakes {
+            tags: Arc::default(),
             images: images.clone(),
             folder: Arc::default(),
             players: players.clone(),
         };
         cx.set_global(FolderSource(Rc::new(SharedFolder(fakes.folder.clone()))));
+        let (tags, another) = (fakes.tags.clone(), new_player.clone());
+        cx.set_global(MusicTools {
+            player: Rc::new(move || {
+                let (player, news) = another();
+                (player, news)
+            }),
+            tags: Rc::new(move || Rc::new(SharedTags(tags.clone()))),
+        });
         cx.set_global(Sources(Rc::new(move |path, stage, _| {
             match path.extension().and_then(|extension| extension.to_str()) {
                 Some("png" | "gif") => {
@@ -256,11 +398,14 @@ pub mod testing {
                     now(Ok(Source::Image(Arc::new(source), opened)))
                 }
                 Some("mp4") => {
-                    let told = Arc::default();
-                    let (news, receiver) = channel(16);
-                    let player = FakePlayer(Arc::clone(&told));
-                    players.borrow_mut().push(FakeWorker { told, news });
-                    now(Ok(Source::Video(Box::new(player), receiver)))
+                    let (player, news) = new_player();
+                    now(Ok(Source::Video(player, news)))
+                }
+                Some("mp3") => {
+                    let (player, news) = new_player();
+                    let is_broken = path.ends_with("broken.mp3");
+                    let error = is_broken.then(|| Error::new(ErrorKind::Damaged, "a test"));
+                    now(Ok(Source::Music(player, news, error)))
                 }
                 Some("slow") => never(),
                 _ => now(Err(Error::new(ErrorKind::Unsupported, "a test"))),

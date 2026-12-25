@@ -5,23 +5,30 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_channel::mpsc::Receiver;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, ExternalPaths,
-    FileDropEvent, FocusHandle, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-    PathPromptOptions, Render, SharedString, Size, Styled, Subscription, Task, TitlebarOptions,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, canvas, div,
-    prelude::FluentBuilder, px, size,
+    AnyElement, App, AppContext, Bounds, Context, DispatchPhase, Div, DragMoveEvent, Empty, Entity,
+    ExternalPaths, FileDropEvent, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
+    MouseUpEvent, ParentElement, PathPromptOptions, Render, SharedString, Size, Styled,
+    Subscription, Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, actions, canvas, div, prelude::FluentBuilder, px, size,
 };
-use leview_core::formats::{Family, family_of};
-use leview_core::sequence::FolderSequence;
+use leview_core::formats::{Family, family_of_name};
+use leview_core::open_plan::OpenPlan;
+use leview_core::sequence::{self, FolderSequence};
 use leview_core::{Error, ErrorKind, picture, trace};
 use leview_win::window::Screen;
 
 use super::bar::bar;
+use super::music::{MusicEvent, MusicView, Songs};
 use super::start::{drop_screen, start_screen};
 use crate::app::{self, FocusNext, FocusPrevious, OpenFiles, Origin};
-use crate::opening::{FolderSource, Opening, Source, Sources, received};
-use crate::player::{FullScreen, LeaveFullScreen, PlayOrPause, PlayerEvent, PlayerView, Sound};
+use crate::i18n::t_with;
+use crate::media_worker::News;
+use crate::opening::{FolderSource, MusicTools, Opening, Playing, Source, Sources, received};
+use crate::player::playback::{Playback, Sound};
+use crate::player::{FullScreen, LeaveFullScreen, PlayOrPause, PlayerEvent, PlayerView};
+use crate::ui::dialog::Dialog;
 use crate::ui::focus::CONTROL;
 use crate::ui::frame::{WindowFrame, bring_to_front, stage};
 use crate::ui::tokens::{Theme, size as sizes};
@@ -69,8 +76,9 @@ pub fn keys() -> Vec<KeyBinding> {
     ]
 }
 
-/// First sizes, reduced to fit the screen, and the smallest one. In design pixels.
-const START_SIZE: Size<f32> = Size {
+/// First sizes, reduced to fit the screen, and the smallest one. In design pixels. The first one is for the start
+/// screen and for songs.
+pub const START_SIZE: Size<f32> = Size {
     width: 960.0,
     height: 640.0,
 };
@@ -110,6 +118,11 @@ enum View {
         view: Entity<PlayerView>,
         _events: Subscription,
     },
+    /// It has its own title bar too.
+    Music {
+        view: Entity<MusicView>,
+        _events: Subscription,
+    },
     Failed(ErrorKind),
 }
 
@@ -121,6 +134,8 @@ struct OpenFile {
     view: View,
     /// The files that go with it, once they are known.
     folder: Option<FolderSequence>,
+    /// The songs that were opened together with it.
+    songs: Vec<PathBuf>,
     reading: Option<Task<()>>,
     /// The next file is on its way. Until it takes long, the one before it stays on screen.
     change: Option<Change>,
@@ -137,6 +152,12 @@ struct Change {
     _slow: Task<()>,
 }
 
+/// Files that wait until the user says whether to open so many windows.
+struct Question {
+    plan: OpenPlan<Opening>,
+    focus: FocusHandle,
+}
+
 pub struct MediaWindow {
     focus: FocusHandle,
     /// Without one it is the start screen.
@@ -148,19 +169,36 @@ pub struct MediaWindow {
     /// Where the user went last: -1 or 1, or 0 if there is only one file so far.
     direction: isize,
     prefetching: Option<Task<()>>,
-    /// How many files the user is holding over the window.
-    held_files: Option<usize>,
+    /// The files that the user is holding over the window.
+    held_files: Option<ExternalPaths>,
+    question: Option<Question>,
 }
 
 impl MediaWindow {
     /// Opens a new window with a file, or with the start screen. `from_outside` if the user is in another
     /// program, whose windows would cover it.
     pub fn open(file: Option<Opening>, from_outside: bool, cx: &mut App) {
-        let first_size = if file.is_some() {
-            MEDIA_SIZE
-        } else {
-            START_SIZE
+        let first_size = match &file {
+            Some(file) if !file.is_song() => MEDIA_SIZE,
+            _ => START_SIZE,
         };
+        let show = move |media: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if from_outside {
+                bring_to_front(window);
+            }
+            if let Some(file) = file {
+                media.show(file, window, cx);
+            }
+        };
+        Self::open_with(first_size, show, cx);
+    }
+
+    /// Opens a new window, which `init` prepares before it is seen.
+    pub fn open_with(
+        first_size: Size<f32>,
+        init: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut App,
+    ) {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -180,14 +218,9 @@ impl MediaWindow {
             window.on_next_frame(|window, _| {
                 window.on_next_frame(|_, _| trace::event("window_visible"));
             });
-            if from_outside {
-                bring_to_front(window);
-            }
             cx.new(|cx| {
                 let mut media = Self::new(window, cx);
-                if let Some(file) = file {
-                    media.show(file, window, cx);
-                }
+                init(&mut media, window, cx);
                 media
             })
         });
@@ -205,7 +238,7 @@ impl MediaWindow {
         .detach();
     }
 
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_window_appearance(window, |_, window, cx| {
             Theme::follow(window.appearance(), cx);
         })
@@ -219,7 +252,9 @@ impl MediaWindow {
         .detach();
         // The control that had it may be gone or disabled.
         cx.on_focus_lost(window, |this, window, cx| {
-            if this.player().is_none() {
+            if let Some(question) = &this.question {
+                window.focus(&question.focus, cx);
+            } else if this.player().is_none() && this.music().is_none() {
                 window.focus(&this.focus, cx);
             }
         })
@@ -234,6 +269,7 @@ impl MediaWindow {
             direction: 0,
             prefetching: None,
             held_files: None,
+            question: None,
         }
     }
 
@@ -248,6 +284,13 @@ impl MediaWindow {
         }
     }
 
+    pub fn music(&self) -> Option<&Entity<MusicView>> {
+        match &self.file.as_ref()?.view {
+            View::Music { view, .. } => Some(view),
+            _ => None,
+        }
+    }
+
     fn image(&self) -> Option<&Entity<ImageView>> {
         match &self.file.as_ref()?.view {
             View::Image(image) => Some(image),
@@ -255,21 +298,80 @@ impl MediaWindow {
         }
     }
 
+    /// Whether a file can be shown in it, and nobody is asking anything in it.
     pub fn is_start_screen(&self) -> bool {
-        self.file.is_none()
+        self.file.is_none() && self.question.is_none()
+    }
+
+    /// Asks whether to open all these windows.
+    pub fn ask_to_open(
+        &mut self,
+        plan: OpenPlan<Opening>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.held_files = None;
+        self.question = Some(Question { plan, focus });
+        cx.notify();
+    }
+
+    fn answer(&mut self, accepted: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Question { plan, .. }) = self.question.take() else {
+            return;
+        };
+        let focus = match &self.file.as_ref().map(|file| &file.view) {
+            Some(View::Player { view, .. }) => view.read(cx).focus().clone(),
+            Some(View::Music { view, .. }) => view.read(cx).focus().clone(),
+            _ => self.focus.clone(),
+        };
+        window.focus(&focus, cx);
+        cx.notify();
+        if let Some(handle) = window
+            .window_handle()
+            .downcast::<Self>()
+            .filter(|_| accepted)
+        {
+            cx.defer(move |cx| app::open_plan(plan, Origin::Window(handle), cx));
+        }
+    }
+
+    fn dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
+        let Question { plan, focus } = self.question.as_ref()?;
+        let windows = plan.windows();
+        let mut text = t_with(cx, "open-many-text", "count", plan.media.len()).to_string();
+        if !plan.songs.is_empty() {
+            text.push(' ');
+            text.push_str(&t_with(cx, "open-many-songs", "count", plan.songs.len()));
+        }
+        let answer = |accepted: bool| {
+            let this = cx.weak_entity();
+            move |window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| this.answer(accepted, window, cx));
+            }
+        };
+        Some(Dialog::new(
+            focus.clone(),
+            t_with(cx, "open-many-title", "count", windows),
+            text.into(),
+            t_with(cx, "open-many-accept", "count", windows),
+            answer(true),
+            answer(false),
+        ))
     }
 
     /// Shows a file in this window, instead of the start screen.
     pub fn show(&mut self, file: Opening, window: &mut Window, cx: &mut Context<Self>) {
-        let Opening { path, early } = file;
+        let Opening { path, early, songs } = file;
         // The control that had the focus is gone.
         window.focus(&self.focus, cx);
-        self.held_files = None;
         self.file = Some(OpenFile {
             name: file_name(&path),
             path,
             view: View::Opening,
             folder: None,
+            songs,
             reading: None,
             change: None,
             steps: 0,
@@ -320,11 +422,14 @@ impl MediaWindow {
         let Some(file) = &mut self.file else {
             return;
         };
-        if let View::Player { view, .. } = std::mem::replace(&mut file.view, View::Opening) {
-            self.sound = Some(view.read(cx).sound());
-            window.set_background_appearance(WindowBackgroundAppearance::Opaque);
-            window.focus(&self.focus, cx);
-        }
+        let playback = match std::mem::replace(&mut file.view, View::Opening) {
+            View::Player { view, .. } => view.read(cx).playback().clone(),
+            View::Music { view, .. } => view.read(cx).playback().clone(),
+            _ => return,
+        };
+        self.sound = Some(playback.read(cx).sound());
+        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        window.focus(&self.focus, cx);
     }
 
     /// Calls `then` with the answer: at once if it is already there, or during the change.
@@ -371,6 +476,23 @@ impl MediaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The songs that go with it have to play, whatever this one turns out to be.
+        if self
+            .file
+            .as_ref()
+            .is_some_and(|file| !file.songs.is_empty())
+        {
+            let (worker, news, refused) = match source {
+                Ok(Source::Music(worker, news, refused)) => {
+                    (worker as Box<dyn Playing>, news, refused)
+                }
+                other => {
+                    let (worker, news) = (cx.global::<MusicTools>().player.clone())();
+                    (worker, news, other.err())
+                }
+            };
+            return self.play_songs(worker, news, refused, window, cx);
+        }
         match source {
             Ok(Source::Image(images, opened)) => {
                 self.images = Some(images);
@@ -395,6 +517,7 @@ impl MediaWindow {
                     cx.subscribe_in(&player, window, |this, _, event, window, cx| match event {
                         PlayerEvent::Failed(kind) => this.player_failed(*kind, window, cx),
                         PlayerEvent::Browse(steps) => this.browse(*steps, window, cx),
+                        PlayerEvent::OnlySound => this.only_sound(window, cx),
                     });
                 file.view = View::Player {
                     view: player,
@@ -402,11 +525,82 @@ impl MediaWindow {
                 };
                 self.changed(window, cx);
             }
+            Ok(Source::Music(worker, news, refused)) => {
+                self.play_songs(worker, news, refused, window, cx);
+            }
             Err(error) => {
                 trace::failure("open_failed", &error);
                 self.fail(error.kind, window, cx);
             }
         }
+    }
+
+    fn play_songs(
+        &mut self,
+        worker: Box<dyn Playing>,
+        news: Receiver<News>,
+        refused: Option<Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave(window, cx);
+        let sound = self.sound;
+        let playback = cx.new(|cx| Playback::new(worker, news, sound, cx));
+        self.show_music(playback, refused, window, cx);
+    }
+
+    /// What was taken for a video has only sound, so it is a song. Between the images and videos of a folder it stays
+    /// where it is: its neighbours are not songs.
+    fn only_sound(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_only_one = self.direction == 0
+            && self
+                .file
+                .as_ref()
+                .is_some_and(|file| file.change.is_none() && file.steps == 0);
+        if let Some(player) = self.player().filter(|_| is_only_one) {
+            let playback = player.read(cx).playback().clone();
+            self.leave(window, cx);
+            self.show_music(playback, None, window, cx);
+        }
+    }
+
+    /// Goes on with the file of the window, and those that go with it, as songs.
+    fn show_music(
+        &mut self,
+        playback: Entity<Playback>,
+        refused: Option<Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = &mut self.file else {
+            return;
+        };
+        // Those of its folder are other ones.
+        file.folder = None;
+        file.reading = None;
+        let songs = Songs {
+            first: file.path.clone(),
+            all: std::mem::take(&mut file.songs),
+        };
+        let late = file.change.as_ref().is_some_and(|change| change.late);
+        let view = cx.new(|cx| MusicView::new(songs, playback, refused, late, window, cx));
+        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+            MusicEvent::Changed(path) => {
+                if let Some(file) = &mut this.file {
+                    file.path = path.clone();
+                }
+                this.follow_name(window);
+            }
+            MusicEvent::Failed(kind) => this.fail(*kind, window, cx),
+        });
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        file.view = View::Music {
+            view,
+            _events: events,
+        };
+        self.changed(window, cx);
     }
 
     fn opened(
@@ -470,6 +664,9 @@ impl MediaWindow {
 
     /// Goes that many files further on in the folder, or back.
     pub fn browse(&mut self, steps: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(music) = self.music().cloned() {
+            return music.update(cx, |music, cx| music.browse(steps, window, cx));
+        }
         let Some(file) = self.file.as_mut().filter(|file| file.folder.is_some()) else {
             return;
         };
@@ -529,10 +726,17 @@ impl MediaWindow {
 
     /// Reads which files go with this one.
     fn read_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.file.as_mut().filter(|file| file.reading.is_none()) else {
+        // A song has its own queue, which does not change while it plays.
+        let needs_it = |file: &&mut OpenFile| {
+            file.reading.is_none() && !matches!(file.view, View::Music { .. })
+        };
+        let Some(file) = self.file.as_mut().filter(needs_it) else {
             return;
         };
-        let read = cx.global::<FolderSource>().0.read(file.path.clone());
+        let read = cx
+            .global::<FolderSource>()
+            .0
+            .read(file.path.clone(), sequence::belongs);
         let read = cx.background_spawn(read);
         file.reading = Some(cx.spawn_in(window, async move |this, cx| {
             let folder = read.await;
@@ -597,12 +801,7 @@ impl MediaWindow {
         if self.direction < 0 {
             likely.reverse();
         }
-        let is_image = |path: &std::path::Path| {
-            path.extension().is_some_and(|extension| {
-                let extension = extension.to_string_lossy().to_lowercase();
-                family_of(&extension) == Some(Family::Image)
-            })
-        };
+        let is_image = |path: &std::path::Path| family_of_name(path) == Some(Family::Image);
         let likely = likely.into_iter().flatten().filter(|path| is_image(path));
         images.prefetch(likely.map(Into::into).collect(), whole_stage(window));
     }
@@ -658,17 +857,28 @@ impl MediaWindow {
         .detach();
     }
 
-    fn drop_files(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        self.hold_files(None, cx);
-        if let Some(handle) = window.window_handle().downcast::<Self>() {
-            app::open(files.paths().to_vec(), Origin::Window(handle), cx);
+    fn hold_files(&mut self, files: &ExternalPaths, cx: &mut Context<Self>) {
+        if self.held_files.as_ref() != Some(files) {
+            self.held_files = Some(files.clone());
+            cx.notify();
         }
     }
 
-    fn hold_files(&mut self, files: Option<usize>, cx: &mut Context<Self>) {
-        if self.held_files != files {
-            self.held_files = files;
-            cx.notify();
+    /// They are over the window no more, because they have left it or have been dropped.
+    fn release_files(&mut self, cx: &mut Context<Self>) -> Option<ExternalPaths> {
+        let files = self.held_files.take()?;
+        cx.notify();
+        Some(files)
+    }
+
+    fn drop_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(files) = self.release_files(cx) else {
+            return;
+        };
+        // They would be drawn in the windows that open now.
+        cx.stop_active_drag(window);
+        if let Some(handle) = window.window_handle().downcast::<Self>() {
+            app::open(files.paths().to_vec(), Origin::Window(handle), cx);
         }
     }
 }
@@ -682,8 +892,8 @@ fn is_same_file(folder: &FolderSequence, file: &OpenFile) -> bool {
 impl Render for MediaWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(file) = &self.file else {
-            let screen = match self.held_files {
-                Some(files) => drop_screen(files, cx).into_any_element(),
+            let screen = match &self.held_files {
+                Some(files) => drop_screen(files.paths().len(), cx).into_any_element(),
                 None => start_screen(cx).into_any_element(),
             };
             let frame = WindowFrame::new(APP_NAME.into(), stage(cx).child(screen));
@@ -692,6 +902,7 @@ impl Render for MediaWindow {
         let is_late = file.change.as_ref().is_some_and(|change| change.late);
         let view: AnyElement = match &file.view {
             View::Player { view, .. } => return self.whole(view.clone(), cx),
+            View::Music { view, .. } => return self.whole(view.clone(), cx),
             View::Image(image) => {
                 let image = image.clone();
                 image.update(cx, |image, cx| image.follow(window, cx));
@@ -721,14 +932,17 @@ impl Render for MediaWindow {
 impl MediaWindow {
     /// What every window answers to, around what it shows.
     fn whole(&self, content: impl IntoElement, cx: &mut Context<Self>) -> Div {
-        let context = match (&self.file, self.player()) {
-            (None, _) => None,
-            (Some(_), Some(_)) => Some(FILE.to_owned()),
-            (Some(_), None) => Some(format!("{FILE} {VIEWER}")),
+        let context = match self.file.as_ref().map(|file| &file.view) {
+            None => None,
+            Some(View::Player { .. } | View::Music { .. }) => Some(FILE.to_owned()),
+            Some(_) => Some(format!("{FILE} {VIEWER}")),
         };
-        div()
-            .relative()
-            .size_full()
+        let whole = div().relative().size_full();
+        if let Some(dialog) = self.dialog(cx) {
+            // What is behind does nothing until there is an answer.
+            return whole.child(content).child(dialog);
+        }
+        whole
             .track_focus(&self.focus)
             .when_some(context, |window, context| {
                 window.key_context(context.as_str())
@@ -765,26 +979,32 @@ impl MediaWindow {
             .on_action(cx.listener(Self::leave_full_screen))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
-                    let files = event.drag(cx).paths().len();
-                    this.hold_files(Some(files), cx);
+                    let files = event.drag(cx).clone();
+                    this.hold_files(&files, cx);
                 }),
             )
-            .on_drop(cx.listener(Self::drop_files))
             .child(content)
-            .child(files_left(cx))
+            .child(held_files_end(cx))
     }
 }
 
-/// Listens for held files that leave the window without being dropped. GPUI has no event of an element
-/// for it.
-fn files_left(cx: &mut Context<MediaWindow>) -> impl IntoElement {
+/// Listens for held files that leave the window or are dropped, which GPUI tells as the release of a button. Its
+/// `on_drop` does nothing if the last thing that was used is the keyboard: until the pointer moves by itself, and that
+/// of a file that is held does not count, it takes no element as being under it.
+fn held_files_end(cx: &mut Context<MediaWindow>) -> impl IntoElement {
     let this = cx.entity().downgrade();
     canvas(
         |_, _, _| {},
         move |_, (), window, _| {
+            let left = this.clone();
             window.on_mouse_event(move |event: &FileDropEvent, _, _, cx| {
                 if matches!(event, FileDropEvent::Exited) {
-                    let _ = this.update(cx, |this, cx| this.hold_files(None, cx));
+                    let _ = left.update(cx, |this, cx| this.release_files(cx));
+                }
+            });
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    let _ = this.update(cx, |this, cx| this.drop_files(window, cx));
                 }
             });
         },

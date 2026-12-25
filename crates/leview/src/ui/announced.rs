@@ -1,4 +1,4 @@
-//! A control that cannot be used now. GPUI has no way to say it to a screen reader.
+//! What a screen reader has to know of an element and GPUI has no way to say.
 
 use gpui::{
     A11ySubtreeBuilder, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId,
@@ -7,28 +7,47 @@ use gpui::{
 
 type Control = Stateful<Div>;
 
-/// The same control, announced as disabled.
-pub struct Disabled(pub Control);
+/// The same element, with more to say.
+pub struct Announced {
+    control: Control,
+    say: fn(&mut accesskit::Node),
+}
 
-impl Element for Disabled {
+/// A control that cannot be used now.
+pub fn disabled(control: Control) -> Announced {
+    Announced {
+        control,
+        say: accesskit::Node::set_disabled,
+    }
+}
+
+/// A dialog that has to be answered before anything else.
+pub fn modal(control: Control) -> Announced {
+    Announced {
+        control,
+        say: accesskit::Node::set_modal,
+    }
+}
+
+impl Element for Announced {
     type RequestLayoutState = <Control as Element>::RequestLayoutState;
     type PrepaintState = <Control as Element>::PrepaintState;
 
     fn id(&self) -> Option<ElementId> {
-        self.0.id()
+        self.control.id()
     }
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        self.0.source_location()
+        self.control.source_location()
     }
 
     fn a11y_role(&self) -> Option<accesskit::Role> {
-        self.0.a11y_role()
+        self.control.a11y_role()
     }
 
     fn write_a11y_info(&self, node: &mut accesskit::Node) {
-        self.0.write_a11y_info(node);
-        node.set_disabled();
+        self.control.write_a11y_info(node);
+        (self.say)(node);
     }
 
     fn a11y_synthetic_children(
@@ -36,7 +55,7 @@ impl Element for Disabled {
         prepaint: &mut Self::PrepaintState,
         builder: &mut A11ySubtreeBuilder,
     ) {
-        self.0.a11y_synthetic_children(prepaint, builder);
+        self.control.a11y_synthetic_children(prepaint, builder);
     }
 
     fn request_layout(
@@ -46,7 +65,7 @@ impl Element for Disabled {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        self.0.request_layout(id, inspector_id, window, cx)
+        self.control.request_layout(id, inspector_id, window, cx)
     }
 
     fn prepaint(
@@ -58,7 +77,7 @@ impl Element for Disabled {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        self.0
+        self.control
             .prepaint(id, inspector_id, bounds, layout, window, cx)
     }
 
@@ -72,7 +91,7 @@ impl Element for Disabled {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.0
+        self.control
             .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
     }
 }

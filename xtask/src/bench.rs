@@ -7,13 +7,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, thread};
 
 use anyhow::{Context, bail};
+use leview_win::process::{children, memory};
 use serde::Deserialize;
 use uiautomation::UIAutomation;
 use uiautomation::patterns::UIInvokePattern;
 use uiautomation::types::{TreeScope, UIProperty};
 use uiautomation::variants::Variant;
 
-use crate::{fixtures, folders, videos};
+use crate::{fixtures, folders, songs, videos};
 
 const RUNS: usize = 10;
 /// Longest wait for a window, an image or the end of the video.
@@ -29,6 +30,9 @@ const MEMORY_MB: f64 = 200.0;
 const FIRST_FRAME_MS: f64 = 1500.0;
 const DROPPED_PERCENT: f64 = 0.5;
 const VIDEO_MEMORY_MB: f64 = 300.0;
+/// P05/AC-1 and P05/AC-2.
+const FIRST_SOUND_MS: f64 = 1000.0;
+const AUDIO_MEMORY_MB: f64 = 100.0;
 /// P04/AC-1.
 const CHANGE_MS: f64 = 200.0;
 /// From here on, a video uses all the memory that it is going to use.
@@ -150,6 +154,67 @@ pub fn video() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Time until a song sounds, and the memory it takes once its cover is on screen and nobody needs the worker that
+/// read it. The song is muted, as in the other measurements, but it goes to the speakers as any other.
+pub fn audio() -> anyhow::Result<()> {
+    fixtures::run()?;
+    build()?;
+    let song = songs::measured(&fixtures::folder().join("bench"))?;
+    println!(
+        "\nThis opens and closes windows of Leview {} times, for a minute and a half. Do not use the computer.",
+        RUNS + 1
+    );
+
+    let data = Folder::new()?;
+    fs::write(data.0.join("settings.json"), r#"{"version":1,"volume":0}"#)?;
+    let (mut cold, mut described, mut early) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..RUNS {
+        let leview = Leview::start_with(&data.0, &song)?;
+        let sounds = leview.wait_for("audio_started", 1)?.t_us - leview.started;
+        let shown = leview.wait_for("tags_shown", 1)?.t_us - leview.started;
+        cold.push(sounds as f64 / 1000.0);
+        described.push(shown as f64 / 1000.0);
+        thread::sleep(SETTLE);
+        early.push(leview.private_memory()? as f64 / f64::from(1 << 20));
+    }
+
+    let leview = Leview::start_with(&data.0, &song)?;
+    leview.wait_for("worker_idle", 1)?;
+    let mut memory = Vec::new();
+    for _ in 0..RUNS {
+        thread::sleep(SETTLE);
+        memory.push(leview.private_memory()? as f64 / f64::from(1 << 20));
+    }
+
+    println!("\nMP3 song with tags and a cover, {RUNS} runs.\n");
+    let results = [
+        report(
+            "First sound, with Leview closed",
+            cold,
+            FIRST_SOUND_MS,
+            "ms",
+        ),
+        report(
+            "Private memory, without the worker of the tags",
+            memory,
+            AUDIO_MEMORY_MB,
+            "MB",
+        ),
+        report(
+            "Private memory in the first 30 s, with that worker",
+            early,
+            AUDIO_MEMORY_MB,
+            "MB",
+        ),
+    ];
+    described.sort_by(f64::total_cmp);
+    println!("Title and cover on screen at {:.0} ms", described[RUNS / 2]);
+    if results.contains(&false) {
+        bail!("a target is not met");
+    }
+    Ok(())
+}
+
 /// Time from the press of Next until the next image of 12 megapixels is on screen, once per second. The button
 /// is pressed as a screen reader does, without the pointer.
 pub fn browse() -> anyhow::Result<()> {
@@ -253,7 +318,6 @@ struct Leview {
 #[derive(Deserialize)]
 struct Event {
     t_us: u64,
-    pid: u32,
     event: String,
     #[serde(default)]
     detail: String,
@@ -344,13 +408,15 @@ impl Leview {
         Ok(button.get_pattern()?)
     }
 
+    /// That of the first process and of all those that it started and that Windows says are running.
     fn private_memory(&self) -> anyhow::Result<usize> {
-        self.events()
-            .iter()
-            .filter(|event| event.event == "process_start")
-            .map(|event| {
-                let memory = leview_win::process::memory(event.pid)
-                    .with_context(|| format!("process {}", event.pid))?;
+        let first = self.first.id();
+        let mut processes = children(first)?;
+        processes.push(first);
+        processes
+            .into_iter()
+            .map(|id| {
+                let memory = memory(id).with_context(|| format!("process {id}"))?;
                 Ok(memory.private)
             })
             .sum()

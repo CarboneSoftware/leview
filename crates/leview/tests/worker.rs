@@ -428,3 +428,160 @@ fn broken(whole: &[u8], seed: u64) -> Vec<u8> {
     }
     bytes
 }
+
+/// What a cover of 288 pixels needs in a screen at 150 %.
+const COVER: [u32; 2] = [432, 432];
+
+#[test]
+fn a_song_gives_its_tags_and_its_cover() {
+    let worker = worker();
+    let all = ["Marea baja", "Los Faroles", "Costa sur"].map(Some);
+    let only_title = [Some("Marea baja"), None, None];
+    for (name, texts, has_cover) in [
+        ("mp3.mp3", all, true),
+        ("aac.m4a", all, true),
+        ("alac.m4a", all, true),
+        ("flac.flac", all, true),
+        ("deep.flac", all, true),
+        ("vorbis.ogg", all, true),
+        ("opus.opus", all, true),
+        ("pcm.aiff", all, true),
+        ("adts.aac", all, false),
+        ("pcm.wav", all, false),
+        ("wma.wma", all, false),
+        ("ape.ape", all, false),
+        // FFmpeg writes nothing else in it.
+        ("little.aifc", only_title, false),
+        // Nobody reads the tags of these.
+        ("ac3.ac3", [None; 3], false),
+        ("dts.dts", [None; 3], false),
+        ("wide.amr", [None; 3], false),
+        ("flac.mka", [None; 3], false),
+    ] {
+        let song = wait(worker.song(sample("audio", name), Some(COVER))).unwrap();
+        let info = song.info;
+        let read = [&info.title, &info.artist, &info.album].map(|text| text.as_deref());
+        assert_eq!(read, texts, "{name}");
+        assert_eq!(info.cover, has_cover.then_some(COVER), "{name}");
+        if let Some(cover) = song.cover {
+            assert_eq!(cover.size, COVER, "{name}");
+            // Blue, green and red of the first corner of the card, as a JPEG has them.
+            let first = &cover.bytes[..3];
+            assert!(
+                first[2] > 180 && first[0] < 80 && first[1] < 80,
+                "{first:?}"
+            );
+        }
+        if let Some(duration) = info.duration_ms {
+            assert!((2_800..3_700).contains(&duration), "{name}: {duration} ms");
+        }
+
+        // Without tags there is nothing to say, but for how long it is.
+        let song = wait(worker.song(sample("audio/plain", name), Some(COVER))).unwrap();
+        let info = song.info;
+        assert_eq!(
+            [info.title, info.artist, info.album],
+            [None, None, None],
+            "{name}"
+        );
+        assert!(song.cover.is_none(), "{name}");
+    }
+    // A row of the queue does not need the cover.
+    let song = wait(worker.song(sample("audio", "mp3.mp3"), None)).unwrap();
+    assert!(song.cover.is_none() && song.info.title.is_some());
+    assert!((2_900..3_100).contains(&song.info.duration_ms.unwrap()));
+
+    let cover = |name| {
+        let song = wait(worker.song(sample("audio", name), Some(COVER))).unwrap();
+        song.cover.unwrap().size
+    };
+    assert_eq!(cover("wide-cover.flac"), [432, 216]);
+    assert_eq!(cover("large-cover.mp3"), COVER);
+}
+
+/// An MP3 with a tag that has a title and this cover.
+fn song_with(cover: &[u8]) -> Vec<u8> {
+    let synchsafe = |length: usize| [21, 14, 7, 0].map(|bits| (length >> bits & 0x7F) as u8);
+    let frame = |name: &[u8], body: &[u8]| [name, &synchsafe(body.len()), &[0, 0], body].concat();
+    let picture = [b"\x03image/png\0\x03\0", cover].concat();
+    let frames = [frame(b"TIT2", b"\x03Boya"), frame(b"APIC", &picture)].concat();
+    let sound = fs::read(sample("audio/plain", "mp3.mp3")).unwrap();
+    [
+        b"ID3\x04\0\0",
+        &synchsafe(frames.len())[..],
+        &frames,
+        &sound,
+    ]
+    .concat()
+}
+
+#[test]
+fn a_cover_that_is_a_trap_is_left_out_and_the_worker_lives() {
+    let folder = std::env::temp_dir().join(format!("leview-covers-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let worker = worker();
+    let picture = |name: &str| fs::read(fixture(name)).unwrap();
+    for (name, cover, is_shown) in [
+        ("good", picture("sample.png"), true),
+        ("too large", picture("too-large.png"), false),
+        ("cut", picture("truncated.jpg"), false),
+        ("text", b"not a picture at all".to_vec(), false),
+        ("empty", Vec::new(), false),
+    ] {
+        let path = folder.join(format!("{name}.mp3"));
+        fs::write(&path, song_with(&cover)).unwrap();
+        let song = wait(worker.song(path, Some(COVER))).unwrap();
+        assert_eq!(song.info.title.as_deref(), Some("Boya"), "{name}");
+        assert_eq!(song.cover.is_some(), is_shown, "{name}");
+    }
+    fs::remove_dir_all(folder).unwrap();
+    for (folder, name) in [
+        ("music-broken", "2 Boya.mp3"),
+        ("music-broken", "3 Muelle 9.m4a"),
+        ("music-hopeless", "3 Muelle 9.flac"),
+    ] {
+        // It is an error or a song that says nothing, and never the end of the worker.
+        let _ = wait(worker.song(sample(folder, name), Some(COVER)));
+    }
+    assert!(wait(worker.song(sample("audio", "flac.flac"), None)).is_ok());
+}
+
+/// lofty reads each of these frames inside the one before it, without an end.
+#[test]
+fn chapters_inside_chapters_do_not_leave_the_next_song_without_tags() {
+    // Of ID3 2.3: its name, its length, its marks, an empty name and four numbers. The next one is inside.
+    const START: usize = 10;
+    const FIELDS: usize = 17;
+    for (name, depth) in [("CHAP", 20), ("CHAP", 200_000)] {
+        let mut frames = Vec::new();
+        for level in 0..depth {
+            let inside = (depth - level) * (START + FIELDS) - START;
+            frames.extend(name.as_bytes());
+            frames.extend((inside as u32).to_be_bytes());
+            frames.extend([0; 2 + FIELDS]);
+        }
+        let size = [21, 14, 7, 0].map(|bits| (frames.len() >> bits & 0x7F) as u8);
+        let sound = fs::read(sample("audio/plain", "mp3.mp3")).unwrap();
+        let song = [b"ID3\x03\0\0", &size[..], &frames, &sound].concat();
+        let path = std::env::temp_dir().join(format!("leview-chapters-{}.mp3", std::process::id()));
+        fs::write(&path, song).unwrap();
+
+        let worker = worker();
+        // It says nothing, or its process ends.
+        let read = wait(worker.song(path.clone(), Some(COVER)));
+        println!("{depth} {name}: {:?}", read.as_ref().map(|song| &song.info));
+        assert!(read.is_ok() || depth > 20);
+        let next = wait(worker.song(sample("audio", "mp3.mp3"), Some(COVER))).unwrap();
+        assert_eq!(next.info.title.as_deref(), Some("Marea baja"));
+        remove(&path);
+    }
+}
+
+#[test]
+fn a_song_leaves_the_open_image_as_it_is() {
+    let worker = worker();
+    open(&worker, "sample.png").unwrap();
+    wait(worker.song(sample("audio", "mp3.mp3"), Some(COVER))).unwrap();
+    let part = wait(worker.render([0, 0, 100, 100], [50, 50])).unwrap();
+    assert_eq!(part.size, [50, 50]);
+}

@@ -19,7 +19,7 @@ use leview_core::Error;
 
 use futures_channel::mpsc::Receiver;
 use leview_core::ipc::{MediaCommand, MediaEvent, WidePath};
-use media_worker::{MediaWorker, News};
+use media_worker::{MediaWorker, News, Plays};
 use workers::{Frame, Frames, ImageWorker, Opened, Pending};
 
 pub const STAGE: [u32; 2] = [1280, 756];
@@ -91,18 +91,34 @@ pub struct Media {
 }
 
 impl Media {
-    /// Starts to play a file.
+    /// Starts to play a video.
     pub fn open(path: &Path) -> Self {
-        let (worker, news) = MediaWorker::start(env!("CARGO_BIN_EXE_leview").into());
+        Self::start(path, Plays::Video)
+    }
+
+    /// Starts to play a song.
+    pub fn open_song(path: &Path) -> Self {
+        Self::start(path, Plays::Music)
+    }
+
+    fn start(path: &Path, plays: Plays) -> Self {
+        let video = matches!(plays, Plays::Video);
+        let (worker, news) = MediaWorker::start(env!("CARGO_BIN_EXE_leview").into(), plays);
         worker.send(MediaCommand::Mute { value: true });
-        worker.send(MediaCommand::Load {
+        let media = Self { worker, news };
+        media.load(path, video);
+        media
+    }
+
+    /// Plays another file instead.
+    pub fn load(&self, path: &Path, video: bool) {
+        self.send(MediaCommand::Load {
             path: WidePath::from(path),
             paused: false,
             start_ms: 0,
-            video: true,
+            video,
             window: None,
         });
-        Self { worker, news }
     }
 
     pub fn send(&self, command: MediaCommand) {
@@ -121,7 +137,7 @@ impl Media {
             if let Some(found) = wanted(&news) {
                 return found;
             }
-            if let News::Failed(error) = news {
+            if let News::Failed(error) | News::Refused(error) = news {
                 panic!("it failed: {error}");
             }
         }
@@ -137,7 +153,7 @@ impl Media {
     /// Why the file cannot be opened.
     pub fn failure(&mut self) -> Error {
         self.until(|news| match news {
-            News::Failed(error) => Some(error.clone()),
+            News::Failed(error) | News::Refused(error) => Some(error.clone()),
             _ => None,
         })
     }

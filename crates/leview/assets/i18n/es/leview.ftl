@@ -51,6 +51,8 @@ shortcut-play = Espacio
 shortcut-mute = M
 shortcut-full-screen = F11
 shortcut-exit-full-screen = Esc
+shortcut-cancel = Esc
+shortcut-accept = Intro
 shortcut-left = Izquierda
 shortcut-right = Derecha
 shortcut-page-up = Re Pág
@@ -60,6 +62,33 @@ shortcut-zoom-out = -
 
 media-previous = Anterior
 media-next = Siguiente
+
+music-no-cover = Sin portada
+music-cover = Portada de { $name }
+music-shuffle = Aleatorio
+music-repeat-off = Repetición desactivada
+music-repeat-all = Repetir todo
+music-repeat-one = Repetir esta canción
+music-skipped = { $name } no se puede reproducir, así que se omitió
+music-skipped-many = { $count } canciones no se pueden reproducir, así que se omitieron
+music-damaged = { $name } está dañada a partir de { $time }, así que se omitió el resto
+music-damaged-last = { $name } está dañada a partir de { $time } y no puede continuar
+music-nothing-plays = Ninguna de estas canciones se puede reproducir
+
+queue-title = Cola
+queue-close = Cerrar panel
+queue-failed = No se puede reproducir
+queue-current = En reproducción
+
+open-many-title = ¿Abrir { $count } ventanas?
+open-many-text = Elegiste { $count } imágenes y videos, y cada uno se abre en su propia ventana.
+open-many-songs = { $count ->
+    [one] La canción se abre en una ventana más.
+   *[other] Las { $count } canciones se abren juntas en una ventana más.
+}
+open-many-accept = Abrir { $count } ventanas
+
+dialog-cancel = Cancelar
 
 image-fit = Ajustar
 image-fit-name = Ajustar a la ventana

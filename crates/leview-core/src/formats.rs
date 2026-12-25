@@ -2,6 +2,7 @@
 //! Windows and Settings read it.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,20 @@ pub enum FormatId {
     Ts,
     Vob,
     Ogv,
+    Mp3,
+    M4a,
+    Aac,
+    Flac,
+    Wav,
+    Opus,
+    Ogg,
+    Wma,
+    Aiff,
+    Ape,
+    Ac3,
+    Dts,
+    Amr,
+    Mka,
 }
 
 /// The view that opens a format.
@@ -67,7 +82,7 @@ pub struct FormatInfo {
     pub level: Level,
 }
 
-pub static FORMATS: [FormatInfo; 19] = [
+pub static FORMATS: [FormatInfo; 33] = [
     FormatInfo {
         id: FormatId::Jpeg,
         family: Family::Image,
@@ -211,7 +226,7 @@ pub static FORMATS: [FormatInfo; 19] = [
         name: "WMV",
         extensions: &["wmv"],
         demuxers: &["asf"],
-        signature: |head| head.starts_with(b"\x30\x26\xB2\x75\x8E\x66\xCF\x11"),
+        signature: is_asf,
         writable: false,
         level: Level::Required,
     },
@@ -266,6 +281,150 @@ pub static FORMATS: [FormatInfo; 19] = [
         writable: false,
         level: Level::BestEffort,
     },
+    // A tag can be longer than what is read, and then it hides what comes after it. Almost always it is an MP3.
+    FormatInfo {
+        id: FormatId::Mp3,
+        family: Family::Audio,
+        name: "MP3",
+        extensions: &["mp3"],
+        demuxers: &["mp3"],
+        signature: is_mp3,
+        writable: true,
+        level: Level::Required,
+    },
+    // AAC or ALAC in an MP4. Some programs write it with the mark of a video.
+    FormatInfo {
+        id: FormatId::M4a,
+        family: Family::Audio,
+        name: "M4A",
+        extensions: &["m4a", "m4b"],
+        demuxers: &["mov"],
+        signature: is_m4a,
+        writable: true,
+        level: Level::Required,
+    },
+    FormatInfo {
+        id: FormatId::Aac,
+        family: Family::Audio,
+        name: "AAC",
+        extensions: &["aac"],
+        demuxers: &["aac"],
+        signature: |head| after_tag(head).is_none_or(|sound| has_frames(sound, aac_frame)),
+        writable: false,
+        level: Level::Required,
+    },
+    FormatInfo {
+        id: FormatId::Flac,
+        family: Family::Audio,
+        name: "FLAC",
+        extensions: &["flac"],
+        demuxers: &["flac"],
+        signature: |head| after_tag(head).is_none_or(|sound| sound.starts_with(b"fLaC")),
+        writable: true,
+        level: Level::Required,
+    },
+    FormatInfo {
+        id: FormatId::Wav,
+        family: Family::Audio,
+        name: "WAV",
+        extensions: &["wav"],
+        demuxers: &["wav"],
+        signature: is_wav,
+        writable: true,
+        level: Level::Required,
+    },
+    FormatInfo {
+        id: FormatId::Opus,
+        family: Family::Audio,
+        name: "Opus",
+        extensions: &["opus"],
+        demuxers: &["ogg"],
+        signature: |head| head.starts_with(b"OggS") && contains(head, b"OpusHead"),
+        writable: true,
+        level: Level::Required,
+    },
+    FormatInfo {
+        id: FormatId::Ogg,
+        family: Family::Audio,
+        name: "OGG",
+        extensions: &["ogg", "oga"],
+        demuxers: &["ogg"],
+        signature: is_ogg,
+        writable: true,
+        level: Level::Required,
+    },
+    // The content is that of a WMV: only its name tells it apart.
+    FormatInfo {
+        id: FormatId::Wma,
+        family: Family::Audio,
+        name: "WMA",
+        extensions: &["wma"],
+        demuxers: &["asf"],
+        signature: is_asf,
+        writable: false,
+        level: Level::Required,
+    },
+    FormatInfo {
+        id: FormatId::Aiff,
+        family: Family::Audio,
+        name: "AIFF",
+        extensions: &["aiff", "aif", "aifc"],
+        demuxers: &["aiff"],
+        signature: is_aiff,
+        writable: true,
+        level: Level::Required,
+    },
+    FormatInfo {
+        id: FormatId::Ape,
+        family: Family::Audio,
+        name: "APE",
+        extensions: &["ape"],
+        demuxers: &["ape"],
+        signature: |head| after_tag(head).is_none_or(|sound| sound.starts_with(b"MAC ")),
+        writable: false,
+        level: Level::BestEffort,
+    },
+    FormatInfo {
+        id: FormatId::Ac3,
+        family: Family::Audio,
+        name: "AC-3",
+        extensions: &["ac3"],
+        demuxers: &["ac3"],
+        signature: |head| has_frames(head, ac3_frame),
+        writable: false,
+        level: Level::BestEffort,
+    },
+    FormatInfo {
+        id: FormatId::Dts,
+        family: Family::Audio,
+        name: "DTS",
+        extensions: &["dts"],
+        demuxers: &["dts"],
+        signature: is_dts,
+        writable: false,
+        level: Level::BestEffort,
+    },
+    FormatInfo {
+        id: FormatId::Amr,
+        family: Family::Audio,
+        name: "AMR",
+        extensions: &["amr"],
+        demuxers: &["amr"],
+        signature: |head| head.starts_with(b"#!AMR\n") || head.starts_with(b"#!AMR-WB\n"),
+        writable: false,
+        level: Level::BestEffort,
+    },
+    // The content is that of an MKV: only its name tells it apart.
+    FormatInfo {
+        id: FormatId::Mka,
+        family: Family::Audio,
+        name: "MKA",
+        extensions: &["mka"],
+        demuxers: &["matroska"],
+        signature: |head| is_ebml(head, b"matroska") || is_ebml(head, b"webm"),
+        writable: false,
+        level: Level::BestEffort,
+    },
 ];
 
 /// Two letters are not enough to tell a BMP from a text, so the size of its second header counts too.
@@ -316,6 +475,175 @@ fn is_ebml(head: &[u8], kind: &[u8]) -> bool {
     head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) && contains(&head[..head.len().min(80)], kind)
 }
 
+fn is_asf(head: &[u8]) -> bool {
+    head.starts_with(b"\x30\x26\xB2\x75\x8E\x66\xCF\x11")
+}
+
+/// Any file of the family of MP4 that is not a photo. The mark of a song is the usual one.
+fn is_m4a(head: &[u8]) -> bool {
+    is_mp4(head)
+        || brand(head).is_some_and(|brand| {
+            [b"M4A ", b"M4B ", b"M4P ", b"3gp4", b"3gp5", b"qt  "]
+                .iter()
+                .any(|song| brand == *song)
+        })
+}
+
+/// Also the kinds for files of more than 4 GB.
+fn is_wav(head: &[u8]) -> bool {
+    [b"RIFF", b"RF64", b"BW64"]
+        .iter()
+        .any(|kind| head.starts_with(*kind))
+        && head.get(8..12) == Some(b"WAVE")
+}
+
+fn is_aiff(head: &[u8]) -> bool {
+    head.starts_with(b"FORM") && matches!(head.get(8..12), Some(b"AIFF" | b"AIFC"))
+}
+
+/// Vorbis, FLAC, Speex or Opus, without a picture that moves.
+fn is_ogg(head: &[u8]) -> bool {
+    head.starts_with(b"OggS")
+        && !contains(head, b"\x80theora")
+        && [&b"\x01vorbis"[..], b"\x7FFLAC", b"Speex   ", b"OpusHead"]
+            .iter()
+            .any(|codec| contains(head, codec))
+}
+
+/// The four ways to write its mark: with 16 or 14 bits in each word, and in both byte orders.
+fn is_dts(head: &[u8]) -> bool {
+    [
+        b"\x7F\xFE\x80\x01",
+        b"\xFE\x7F\x01\x80",
+        b"\x1F\xFF\xE8\x00",
+        b"\xFF\x1F\x00\xE8",
+    ]
+    .iter()
+    .any(|mark| head.starts_with(*mark))
+}
+
+/// What comes after the ID3 tag that a song can start with, or the whole head if there is none. Nothing if the tag
+/// is longer than what was read.
+fn after_tag(head: &[u8]) -> Option<&[u8]> {
+    let [b'I', b'D', b'3', 2..=4, _, flags, size @ ..] = head else {
+        return Some(head);
+    };
+    let size = size.get(..4)?;
+    // Seven bits in each byte.
+    let length = size
+        .iter()
+        .fold(0, |length, byte| length << 7 | usize::from(*byte & 0x7F));
+    let footer = if flags & 0x10 == 0 { 0 } else { 10 };
+    head.get(10 + length + footer..)
+        .filter(|rest| !rest.is_empty())
+}
+
+/// How many frames, one after another, are enough to know that it is not a coincidence.
+const FRAMES: usize = 3;
+
+/// Whether frames follow each other from the beginning. `length` says how long the one that starts there is, if one
+/// does. A short file can have fewer.
+fn has_frames(sound: &[u8], length: fn(&[u8]) -> Option<usize>) -> bool {
+    let mut at = 0;
+    for found in 0..FRAMES {
+        match sound.get(at..) {
+            None | Some([]) => return found > 0,
+            Some(rest) => match length(rest) {
+                Some(length) => at += length,
+                None => return false,
+            },
+        }
+    }
+    true
+}
+
+/// Some files have something else before their first frame, such as the zeros that a tag leaves for later.
+fn is_mp3(head: &[u8]) -> bool {
+    let Some(sound) = after_tag(head) else {
+        return true;
+    };
+    has_frames(sound, mpeg_frame)
+        || (1..sound.len()).any(|start| {
+            let mut at = start;
+            (0..FRAMES).all(|_| {
+                let length = sound.get(at..).and_then(mpeg_frame);
+                at += length.unwrap_or_default();
+                length.is_some()
+            })
+        })
+}
+
+/// The bytes of a frame of MPEG audio of layer 3 or 2.
+fn mpeg_frame(frame: &[u8]) -> Option<usize> {
+    const V1_LAYER_3: [usize; 16] = [
+        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,
+    ];
+    const V1_LAYER_2: [usize; 16] = [
+        0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 0,
+    ];
+    const V2: [usize; 16] = [
+        0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0,
+    ];
+    let &[0xFF, second, third, ..] = frame else {
+        return None;
+    };
+    if second & 0xE0 != 0xE0 {
+        return None;
+    }
+    // How many times lower the sample rate is than in MPEG-1.
+    let slower = match second >> 3 & 3 {
+        3 => 1,
+        2 => 2,
+        0 => 4,
+        _ => return None,
+    };
+    let is_layer_3 = match second >> 1 & 3 {
+        1 => true,
+        2 => false,
+        _ => return None,
+    };
+    let kilobits = match (slower, is_layer_3) {
+        (1, true) => V1_LAYER_3,
+        (1, false) => V1_LAYER_2,
+        _ => V2,
+    }[usize::from(third >> 4)];
+    let rate = [44_100, 48_000, 32_000].get(usize::from(third >> 2 & 3))? / slower;
+    let padding = usize::from(third >> 1 & 1);
+    // Eighths of the samples of a frame, in bits.
+    let samples = if is_layer_3 && slower > 1 { 72 } else { 144 };
+    (kilobits > 0).then(|| samples * kilobits * 1000 / rate + padding)
+}
+
+/// The bytes of a frame of AAC, which says them itself.
+fn aac_frame(frame: &[u8]) -> Option<usize> {
+    let &[0xFF, second, third, fourth, fifth, sixth, ..] = frame else {
+        return None;
+    };
+    let length = usize::from(fourth & 3) << 11 | usize::from(fifth) << 3 | usize::from(sixth >> 5);
+    // Its layer is always 0, and there are 13 sample rates. Its own header has 7 bytes.
+    (second & 0xF6 == 0xF0 && third >> 2 & 0xF < 13 && length > 7).then_some(length)
+}
+
+/// The bytes of a frame of AC-3.
+fn ac3_frame(frame: &[u8]) -> Option<usize> {
+    const KILOBITS: [usize; 19] = [
+        32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640,
+    ];
+    let &[0x0B, 0x77, _, _, fifth, sixth, ..] = frame else {
+        return None;
+    };
+    let kilobits = KILOBITS.get(usize::from(fifth & 0x3F) / 2)?;
+    // In words of two bytes. The last bit says that there is one more, when they do not divide evenly.
+    let words = match fifth >> 6 {
+        0 => kilobits * 2,
+        1 => kilobits * 320 / 147 + usize::from(fifth & 1),
+        2 => kilobits * 3,
+        _ => return None,
+    };
+    // The versions after the tenth are E-AC-3, which has another header.
+    (sixth >> 3 <= 10).then_some(words * 2)
+}
+
 /// A program stream, or MPEG-1 or MPEG-2 video alone.
 fn is_mpeg(head: &[u8]) -> bool {
     head.starts_with(&[0, 0, 1, 0xBA]) || head.starts_with(&[0, 0, 1, 0xB3])
@@ -357,11 +685,12 @@ impl FormatInfo {
     }
 }
 
-/// What a file seems to be by its name alone. `extension` is in lower case.
-pub fn family_of(extension: &str) -> Option<Family> {
+/// What a file seems to be by its name alone.
+pub fn family_of_name(name: &Path) -> Option<Family> {
+    let extension = name.extension()?.to_string_lossy().to_lowercase();
     let format = FORMATS
         .iter()
-        .find(|format| format.extensions.contains(&extension))?;
+        .find(|format| format.extensions.contains(&extension.as_str()))?;
     Some(format.family)
 }
 
@@ -447,13 +776,128 @@ mod tests {
         assert_eq!(id(b"\0\0\x01\xBA\x44\0\x04", "vob"), Ok(FormatId::Vob));
     }
 
+    /// As many frames as fit in the head.
+    fn frames(header: &[u8], length: usize) -> Vec<u8> {
+        let mut frame = header.to_vec();
+        frame.resize(length, 0x55);
+        let mut frames = frame.repeat(HEAD_BYTES / length + 1);
+        frames.truncate(HEAD_BYTES);
+        frames
+    }
+
+    fn tagged(length: u8, sound: &[u8]) -> Vec<u8> {
+        let mut file = b"ID3\x04\0\0\0\0\0".to_vec();
+        file.push(length);
+        file.resize(10 + usize::from(length), 0);
+        file.extend(sound);
+        file
+    }
+
+    #[test]
+    fn songs_are_recognised_by_their_content() {
+        // 128 kbit/s at 44.1 kHz, with and without the byte that rounds it.
+        let mp3 = frames(b"\xFF\xFB\x90\x64", 417);
+        let slow_mp3 = frames(b"\xFF\xF3\x40\xC4", 104);
+        let aac = frames(b"\xFF\xF1\x50\x80\x2E\x7F\xFC", 371);
+        let ac3 = frames(b"\x0B\x77\0\0\x14\x40", 768);
+        for (head, format) in [
+            (mp3.as_slice(), FormatId::Mp3),
+            (&slow_mp3, FormatId::Mp3),
+            (&mp3[..417], FormatId::Mp3),
+            (&aac, FormatId::Aac),
+            (&ac3, FormatId::Ac3),
+            (b"fLaC\0\0\0\x22", FormatId::Flac),
+            (b"RIFF\x10\0\0\0WAVEfmt ", FormatId::Wav),
+            (b"RF64\xFF\xFF\xFF\xFFWAVEds64", FormatId::Wav),
+            (b"\0\0\0\x18ftypM4A \0\0\0\0", FormatId::M4a),
+            (b"OggS\0\x02\0\0\0\0\x01vorbis", FormatId::Ogg),
+            (b"OggS\0\x02\0\0\0\0\x7FFLAC", FormatId::Ogg),
+            (b"OggS\0\x02\0\0\0\0OpusHead", FormatId::Opus),
+            (b"FORM\0\0\0\x20AIFFCOMM", FormatId::Aiff),
+            (b"FORM\0\0\0\x20AIFCFVER", FormatId::Aiff),
+            (b"MAC \x96\x0F\0\0", FormatId::Ape),
+            (b"\x7F\xFE\x80\x01\xFC\x3C", FormatId::Dts),
+            (b"#!AMR\n\x3C", FormatId::Amr),
+            (b"#!AMR-WB\n\x44", FormatId::Amr),
+        ] {
+            assert_eq!(id(head, ""), Ok(format));
+            assert_eq!(id(head, "jpg"), Ok(format));
+        }
+    }
+
+    #[test]
+    fn a_tag_before_a_song_does_not_hide_what_it_is() {
+        let mp3 = frames(b"\xFF\xFB\x90\x64", 417);
+        assert_eq!(id(&tagged(100, &mp3), ""), Ok(FormatId::Mp3));
+        assert_eq!(id(&tagged(100, b"fLaC\0\0"), "mp3"), Ok(FormatId::Flac));
+        // Some programs leave zeros after the tag, or a frame cut in half.
+        let late = [&[0; 300], &mp3[200..]].concat();
+        assert_eq!(id(&tagged(9, &late), "mp3"), Ok(FormatId::Mp3));
+
+        // With a cover, the tag is longer than what is read.
+        let mut long = b"ID3\x03\0\0\0\x7F\x7F\x7F".to_vec();
+        long.resize(HEAD_BYTES, 0);
+        for (extension, format) in [
+            ("mp3", FormatId::Mp3),
+            ("", FormatId::Mp3),
+            ("aac", FormatId::Aac),
+            ("flac", FormatId::Flac),
+        ] {
+            assert_eq!(id(&long, extension), Ok(format));
+        }
+    }
+
+    #[test]
+    fn the_name_tells_a_song_from_a_video_with_the_same_content() {
+        for (head, video, song) in [
+            (
+                &b"\0\0\0\x20ftypisom\0\0\x02\0"[..],
+                FormatId::Mp4,
+                ("m4a", FormatId::M4a),
+            ),
+            (
+                b"\x30\x26\xB2\x75\x8E\x66\xCF\x11",
+                FormatId::Wmv,
+                ("wma", FormatId::Wma),
+            ),
+            (
+                b"\x1A\x45\xDF\xA3\xA3\x42\x82\x88matroska",
+                FormatId::Mkv,
+                ("mka", FormatId::Mka),
+            ),
+            (
+                b"OggS\0\x02\0\0\0\0OpusHead",
+                FormatId::Opus,
+                ("ogg", FormatId::Ogg),
+            ),
+        ] {
+            assert_eq!(id(head, "xyz"), Ok(video));
+            assert_eq!(id(head, song.0), Ok(song.1));
+        }
+        // A picture that moves is a video whatever its name.
+        assert_eq!(
+            id(b"OggS\0\x02\0\0\x80theora\x01vorbis", "ogg"),
+            Ok(FormatId::Ogv)
+        );
+    }
+
+    #[test]
+    fn a_header_that_is_cut_is_no_song() {
+        let whole = tagged(20, &frames(b"\xFF\xFB\x90\x64", 417));
+        for end in 0..whole.len().min(600) {
+            // It only has to end.
+            let _ = id(&whole[..end], "mp3");
+        }
+        assert_eq!(id(b"\xFF\xFB\x90", ""), Ok(FormatId::Mp3));
+        assert_eq!(id(b"\xFF\xFB", ""), Err(ErrorKind::Unsupported));
+    }
+
     #[test]
     fn what_looks_like_a_video_is_not_one() {
         for head in [
             &b"\0\0\0\x18ftypheic\0\0\0\0"[..],
             b"\0\0\0\x18ftypavif\0\0\0\0",
-            b"\0\0\0\x18ftypM4A \0\0\0\0",
-            b"OggS\0\x02\0\0\0\0\x01vorbis",
+            b"OggS\0\x02\0\0\0\0fishead\0",
             b"#EXTM3U\nhttp://example.com/video.ts\n",
             &[0x47; HEAD_BYTES],
         ] {
@@ -465,8 +909,12 @@ mod tests {
     fn other_contents_are_not_supported_whatever_their_name() {
         for head in [
             &b"BMW is a brand of cars"[..],
-            b"RIFF\x10\0\0\0WAVEfmt ",
+            b"RIFF\x10\0\0\0ACONanih",
             b"hello",
+            // A text in UTF-16 starts like a frame of MPEG audio.
+            b"\xFF\xFEH\0o\0l\0a\0 \0t\0o\0d\0o\0s\0",
+            b"ID3 is a kind of tag",
+            b"\x0B\x77 are two bytes",
             b"\0\0\x01\0\0\0",
         ] {
             assert_eq!(id(head, "jpg"), Err(ErrorKind::Unsupported));

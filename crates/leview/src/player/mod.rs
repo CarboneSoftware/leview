@@ -1,7 +1,9 @@
 //! The view of a video: its picture with the controls over it. Design: `video-player-*`.
 
+pub mod bar;
+pub mod playback;
 mod surface;
-mod time;
+pub mod time;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -10,28 +12,25 @@ use std::time::{Duration, Instant};
 use futures_channel::mpsc::Receiver;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, DispatchPhase, EventEmitter, FocusHandle, Global,
-    InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseMoveEvent, ParentElement,
-    Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, WindowBackgroundAppearance, actions, canvas, div, px, rgb, text,
+    Action, AnyElement, App, AppContext, ClickEvent, Context, DispatchPhase, Entity, EventEmitter,
+    FocusHandle, Global, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, WindowBackgroundAppearance, actions, canvas, div, px, rgb, text,
 };
-use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo, PlayState, WidePath};
-use leview_core::settings::TimeDisplay;
 use leview_core::{Error, ErrorKind, trace};
 
+use self::bar::Bar;
+use self::playback::{Playback, PlaybackEvent, Sound};
 use self::surface::VideoSurface;
 use crate::i18n::{t, t_with};
 use crate::media_worker::News;
 use crate::opening::Playing;
-use crate::preferences::Preferences;
 use crate::ui::button::{Button, ButtonKind, IconButton};
-use crate::ui::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
+use crate::ui::focus::CONTROL;
 use crate::ui::frame::TitleBar;
 use crate::ui::icon::Icon;
 use crate::ui::notice::Notice;
-use crate::ui::slider::{self, Move, Slider, pending_rail};
-use crate::ui::tokens::{BODY, StyledText, Theme, radius, size as sizes, space};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tokens::{BODY, StyledText, Theme, size as sizes, space};
 use crate::viewer::file_error::file_name;
 use crate::viewer::image::LOADING_DELAY;
 
@@ -49,29 +48,39 @@ actions!(
     ]
 );
 
-/// The key context of the view.
-const PLAYER: &str = "Player";
-/// How far the arrow keys move.
-const JUMP_MS: u64 = 5_000;
-const VOLUME_STEP: u8 = 5;
+/// The key context of a player.
+pub const PLAYER: &str = "Player";
 /// The controls hide after the pointer has been still for this long.
 const STILL: Duration = Duration::from_secs(3);
 
 /// Behind a video there is black in both themes.
 const BLACK: u32 = 0x000000;
 const WHITE: u32 = 0xFFFFFF;
-/// Where the timeline is in the bar, and how far above the bar its label ends.
-const TIMELINE_TOP: f32 = 2.0;
-const LABEL_GAP: f32 = space::S8;
-const VOLUME_WIDTH: f32 = 80.0;
-/// In a narrower window, the volume has only its button.
-const NARROW: f32 = 640.0;
-const TIME_HEIGHT: f32 = 28.0;
 
 /// How to hide the pointer until it moves, which GPUI only does by itself while the user types.
-pub struct Pointer(pub Rc<dyn Fn()>);
+pub struct Pointer {
+    hide: Rc<dyn Fn()>,
+    is_over: fn(&Window) -> bool,
+}
 
 impl Global for Pointer {}
+
+impl Pointer {
+    pub fn new(hide: impl Fn() + 'static) -> Self {
+        Self {
+            hide: Rc::new(hide),
+            is_over: Window::is_window_hovered,
+        }
+    }
+
+    /// Hides it if it is over this window. Over another one, it is not for this one to say.
+    fn hide(window: &Window, cx: &App) {
+        let Self { hide, is_over } = cx.global();
+        if is_over(window) {
+            hide();
+        }
+    }
+}
 
 /// The keys of FR-45. Those that also move or press a control are its own while it has the focus.
 pub fn keys() -> Vec<KeyBinding> {
@@ -91,30 +100,17 @@ pub fn keys() -> Vec<KeyBinding> {
     ]
 }
 
-enum Status {
-    /// `late` once it has taken long enough to say so.
-    Loading {
-        late: bool,
-    },
-    Ready,
-}
-
 /// What the window of a player has to do.
 pub enum PlayerEvent {
     /// The file cannot be played, or its worker has ended. The view is of no more use.
     Failed(ErrorKind),
     /// The user wants another file, that many further on.
     Browse(isize),
+    /// The file has no picture. It goes on playing, and another view can take it.
+    OnlySound,
 }
 
 impl EventEmitter<PlayerEvent> for PlayerView {}
-
-/// The volume, and whether it is muted. They belong to the window and go from one video to the next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sound {
-    volume: u8,
-    muted: bool,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Message {
@@ -126,19 +122,9 @@ enum Message {
 pub struct PlayerView {
     focus: FocusHandle,
     name: SharedString,
-    // Before the surface, so that the process that draws in it has ended when it goes away.
-    worker: Option<Box<dyn Playing>>,
-    surface: Option<VideoSurface>,
-    status: Status,
-    info: MediaInfo,
-    state: PlayState,
-    position_ms: u64,
-    /// A point was asked for, and the worker may still say others.
-    jumping: bool,
-    volume: u8,
-    /// The volume is that of the settings, or the one that the user has given it. Until then, it is a default one.
-    volume_known: bool,
-    muted: bool,
+    playback: Entity<Playback>,
+    /// It has taken long enough to say that it is opening.
+    late: bool,
     /// Whether there is a previous file and a next one.
     can_go: [bool; 2],
     message: Option<Message>,
@@ -148,8 +134,7 @@ pub struct PlayerView {
     pointer: Option<Point<Pixels>>,
     /// Hides the controls. Only while the video plays.
     hiding: Option<Task<()>>,
-    _news: Task<()>,
-    _settings: Subscription,
+    _events: Subscription,
     _late: Task<()>,
 }
 
@@ -169,34 +154,24 @@ impl PlayerView {
         window.focus(&focus, cx);
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
             .detach();
+        let playback = cx.new(|cx| Playback::new(worker, news, sound, cx));
         let mut this = Self {
             focus,
             name: file_name(&path),
-            worker: Some(worker),
-            surface: None,
-            status: Status::Loading { late },
-            info: MediaInfo::default(),
-            state: PlayState::default(),
-            position_ms: 0,
-            jumping: false,
-            volume: sound.map_or(Preferences::of(cx).volume, |sound| sound.volume),
-            volume_known: sound.is_some() || !Preferences::are_coming(cx),
-            muted: sound.is_some_and(|sound| sound.muted),
+            _events: cx.subscribe_in(&playback, window, Self::hear),
+            playback,
+            late,
             can_go: [false; 2],
             message: None,
             controls_hidden: false,
             stirred: cx.background_executor().now(),
             pointer: None,
             hiding: None,
-            _news: Self::listen(news, window, cx),
-            _settings: cx.observe_global::<Preferences>(Self::take_volume),
             _late: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(LOADING_DELAY).await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Status::Loading { late } = &mut this.status {
-                        *late = true;
-                        cx.notify();
-                    }
+                    this.late = true;
+                    cx.notify();
                 });
             }),
         };
@@ -204,19 +179,24 @@ impl PlayerView {
             Ok(surface) => {
                 // Without this, GPUI would paint black where the view paints nothing.
                 window.set_background_appearance(WindowBackgroundAppearance::Transparent);
-                this.surface = surface;
-                this.load(&path);
+                this.load(&path, surface, cx);
             }
-            Err(error) => this.fail(error.into(), cx),
+            Err(error) => this.fail(&error.into(), cx),
         }
         this
     }
 
-    pub fn sound(&self) -> Sound {
-        Sound {
-            volume: self.volume,
-            muted: self.muted,
-        }
+    fn load(&self, path: &Path, surface: Option<VideoSurface>, cx: &mut Context<Self>) {
+        self.playback
+            .update(cx, |playback, _| playback.load_video(path, surface));
+    }
+
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    pub fn playback(&self) -> &Entity<Playback> {
+        &self.playback
     }
 
     /// `can_go` says whether there is a previous file and a next one.
@@ -227,129 +207,63 @@ impl PlayerView {
         }
     }
 
-    fn listen(mut news: Receiver<News>, window: &Window, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                let news = news.recv().await.unwrap_or_else(|_| {
-                    News::Failed(Error::new(ErrorKind::Internal, "there is no worker"))
-                });
-                let is_last = matches!(news, News::Failed(_));
-                let heard = this.update_in(cx, |this, window, cx| this.hear(news, window, cx));
-                if heard.is_err() || is_last {
-                    break;
+    fn hear(
+        &mut self,
+        _: &Entity<Playback>,
+        event: &PlaybackEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PlaybackEvent::Ready => {
+                self.stir(window, cx);
+                if self.playback.read(cx).info().video.is_none() {
+                    cx.emit(PlayerEvent::OnlySound);
                 }
             }
-        })
-    }
-
-    fn load(&self, path: &Path) {
-        self.send(MediaCommand::Volume { value: self.volume });
-        if self.muted {
-            self.send(MediaCommand::Mute { value: true });
-        }
-        self.send(MediaCommand::Load {
-            path: WidePath::from(path),
-            paused: false,
-            start_ms: 0,
-            video: true,
-            window: self.surface.as_ref().map(VideoSurface::id),
-        });
-    }
-
-    /// Takes the volume of the settings if they have arrived after this view.
-    fn take_volume(&mut self, cx: &mut Context<Self>) {
-        if !self.volume_known && !Preferences::are_coming(cx) {
-            self.volume_known = true;
-            self.volume = Preferences::of(cx).volume;
-            self.send(MediaCommand::Volume { value: self.volume });
-            cx.notify();
-        }
-    }
-
-    fn send(&self, command: MediaCommand) {
-        if let Some(worker) = &self.worker {
-            worker.send(command);
-        }
-    }
-
-    fn hear(&mut self, news: News, window: &mut Window, cx: &mut Context<Self>) {
-        match news {
-            News::Event(MediaEvent::Loaded(info)) => {
-                let has_picture = info.video.is_some();
-                self.info = info;
-                if !has_picture {
-                    self.ready(window, cx);
-                }
-            }
-            News::Event(MediaEvent::FirstFrame) => {
+            PlaybackEvent::FirstFrame => {
                 // The black over it goes away in the next frame of the window, which is on screen when
                 // the one after it starts.
                 window.on_next_frame(|window, _| {
                     window.on_next_frame(|_, _| trace::event("video_first_frame"));
                 });
-                self.ready(window, cx);
             }
-            News::Event(MediaEvent::Time { ms }) => {
-                if self.jumping || self.position_ms == ms {
-                    return;
-                }
-                let is_new_second = self.position_ms / 1000 != ms / 1000;
-                self.position_ms = ms;
+            PlaybackEvent::Moved { new_second } => {
+                self.keep_pointer_hidden(window, cx);
                 // Hidden controls are only drawn for the screen reader, and that is not needed more often.
-                if self.controls_hidden && !(is_new_second && window.is_a11y_active()) {
+                if self.controls_hidden && !(*new_second && window.is_a11y_active()) {
                     return;
                 }
             }
-            News::Event(MediaEvent::State(state)) => {
-                let was_playing = self.is_playing();
-                self.state = state;
-                if was_playing != self.is_playing() {
-                    self.stir(window, cx);
+            PlaybackEvent::Turned => self.stir(window, cx),
+            PlaybackEvent::Used => {
+                let playback = self.playback.read(cx);
+                let goes_on = playback.is_playing() || playback.is_jumping();
+                if goes_on && matches!(self.message, Some(Message::DamagedFrom(_))) {
+                    self.message = None;
                 }
+                self.stir(window, cx);
             }
-            News::Event(MediaEvent::Warning { sound_unsupported }) => {
-                if sound_unsupported {
-                    self.message = Some(Message::SoundUnsupported);
-                }
+            PlaybackEvent::Silent => self.message = Some(Message::SoundUnsupported),
+            PlaybackEvent::Stopped { ms, .. } => {
+                self.message = Some(Message::DamagedFrom(*ms));
+                self.stir(window, cx);
             }
-            News::Event(MediaEvent::Stopped { ms, kind }) => {
-                if matches!(self.status, Status::Loading { .. }) {
-                    self.fail(Error::new(kind, "it has no first picture"), cx);
-                } else {
-                    self.state.paused = true;
-                    self.position_ms = ms;
-                    self.message = Some(Message::DamagedFrom(ms));
-                    self.stir(window, cx);
-                }
-            }
-            News::Arrived => {
-                self.jumping = false;
-                return;
-            }
-            News::Failed(error) => self.fail(error, cx),
+            PlaybackEvent::Ended => {}
+            PlaybackEvent::Refused(error) | PlaybackEvent::Failed(error) => self.fail(error, cx),
         }
         cx.notify();
     }
 
-    fn ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.status = Status::Ready;
-        self.stir(window, cx);
-    }
-
-    fn fail(&mut self, error: Error, cx: &mut Context<Self>) {
-        trace::failure("open_failed", &error);
-        self.status = Status::Loading { late: false };
+    fn fail(&mut self, error: &Error, cx: &mut Context<Self>) {
+        trace::failure("open_failed", error);
+        self.late = false;
         self.hiding = None;
         self.controls_hidden = false;
-        self.worker = None;
-        self.surface = None;
+        self.playback.update(cx, |playback, _| playback.end());
         // Later, because it may still be on its way to its window, which does not listen yet.
-        let this = cx.entity();
-        cx.defer(move |cx| this.update(cx, |_, cx| cx.emit(PlayerEvent::Failed(error.kind))));
-    }
-
-    fn is_playing(&self) -> bool {
-        matches!(self.status, Status::Ready) && !self.state.paused && !self.state.ended
+        let (this, kind) = (cx.entity(), error.kind);
+        cx.defer(move |cx| this.update(cx, |_, cx| cx.emit(PlayerEvent::Failed(kind))));
     }
 
     /// The user has done something, or there is something new to see: the controls are shown, and hide
@@ -360,7 +274,7 @@ impl PlayerView {
             self.controls_hidden = false;
             cx.notify();
         }
-        if !self.is_playing() {
+        if !self.playback.read(cx).is_playing() {
             self.hiding = None;
         } else if self.hiding.is_none() {
             self.hiding = Some(cx.spawn_in(window, async move |this, cx| {
@@ -376,13 +290,21 @@ impl PlayerView {
                         break;
                     }
                 }
-                let _ = this.update(cx, |this, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
                     this.hiding = None;
                     this.controls_hidden = true;
-                    (cx.global::<Pointer>().0.clone())();
+                    Pointer::hide(window, cx);
                     cx.notify();
                 });
             }));
+        }
+    }
+
+    /// Windows repeats the last message of the mouse when something changes below the pointer, such as the
+    /// controls that have just gone. GPUI shows the pointer again with it and tells nobody, because it has not moved.
+    fn keep_pointer_hidden(&self, window: &Window, cx: &App) {
+        if self.controls_hidden {
+            Pointer::hide(window, cx);
         }
     }
 
@@ -391,98 +313,6 @@ impl PlayerView {
         if self.pointer.replace(to).is_some_and(|from| from != to) {
             self.stir(window, cx);
         }
-    }
-
-    fn play_or_pause(&mut self, _: &PlayOrPause, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.status, Status::Ready) {
-            return;
-        }
-        if self.state.ended {
-            return self.play_again(window, cx);
-        }
-        self.state.paused = !self.state.paused;
-        if self.state.paused {
-            self.send(MediaCommand::Pause);
-        } else {
-            self.forget_damage();
-            self.send(MediaCommand::Play);
-        }
-        self.stir(window, cx);
-        cx.notify();
-    }
-
-    fn play_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state = PlayState::default();
-        self.position_ms = 0;
-        // The worker goes back to the beginning by itself.
-        self.send(MediaCommand::Play);
-        self.stir(window, cx);
-        cx.notify();
-    }
-
-    fn forget_damage(&mut self) {
-        if let Some(Message::DamagedFrom(_)) = self.message {
-            self.message = None;
-        }
-    }
-
-    fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
-        self.jump(self.position_ms.saturating_sub(JUMP_MS), true, window, cx);
-    }
-
-    fn forward(&mut self, _: &Forward, window: &mut Window, cx: &mut Context<Self>) {
-        self.jump(self.position_ms + JUMP_MS, true, window, cx);
-    }
-
-    /// Goes to a point of the file, or near it if it is not `exact`, which is faster.
-    fn jump(&mut self, ms: u64, exact: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (Status::Ready, Some(duration)) = (&self.status, self.info.duration_ms) else {
-            return;
-        };
-        let ms = ms.min(duration);
-        self.position_ms = ms;
-        self.jumping = true;
-        self.forget_damage();
-        if self.state.ended {
-            // It goes on playing from there.
-            self.state = PlayState::default();
-        }
-        self.send(MediaCommand::Seek { ms, exact });
-        self.stir(window, cx);
-        cx.notify();
-    }
-
-    fn volume_up(&mut self, _: &VolumeUp, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_volume(self.audible() + VOLUME_STEP, window, cx);
-    }
-
-    fn volume_down(&mut self, _: &VolumeDown, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_volume(self.audible().saturating_sub(VOLUME_STEP), window, cx);
-    }
-
-    /// The volume that is heard.
-    fn audible(&self) -> u8 {
-        if self.muted { 0 } else { self.volume }
-    }
-
-    fn set_volume(&mut self, volume: u8, window: &mut Window, cx: &mut Context<Self>) {
-        self.volume = volume.min(100);
-        self.volume_known = true;
-        self.send(MediaCommand::Volume { value: self.volume });
-        if self.muted {
-            self.muted = false;
-            self.send(MediaCommand::Mute { value: false });
-        }
-        Preferences::change(cx, |settings| settings.volume = self.volume);
-        self.stir(window, cx);
-        cx.notify();
-    }
-
-    fn mute(&mut self, _: &Mute, window: &mut Window, cx: &mut Context<Self>) {
-        self.muted = !self.muted;
-        self.send(MediaCommand::Mute { value: self.muted });
-        self.stir(window, cx);
-        cx.notify();
     }
 
     fn full_screen(&mut self, _: &FullScreen, window: &mut Window, cx: &mut Context<Self>) {
@@ -500,20 +330,6 @@ impl PlayerView {
             window.toggle_fullscreen();
             self.stir(window, cx);
         }
-    }
-
-    /// What a control does when it is pressed. The pointer does not leave the focus on it, so that the
-    /// keys go on being those of the view.
-    fn press(
-        cx: &mut Context<Self>,
-        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-        cx.listener(move |this, event: &ClickEvent, window, cx| {
-            if !event.is_keyboard() {
-                window.focus(&this.focus, cx);
-            }
-            act(this, window, cx);
-        })
     }
 
     /// Everything over the picture.
@@ -544,8 +360,9 @@ impl PlayerView {
 
     /// What is said over the picture, away from the bars.
     fn middle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        match self.status {
-            Status::Loading { late: true } => {
+        let playback = self.playback.read(cx);
+        match playback.is_ready() {
+            false if self.late => {
                 let label = t(cx, "file-loading");
                 let status = div()
                     .id("loading")
@@ -556,7 +373,7 @@ impl PlayerView {
                     .child(text!(label));
                 Some(status.into_any_element())
             }
-            Status::Ready if self.state.ended => {
+            true if playback.state().ended => {
                 let button = Button::new("play-again", t(cx, "player-play-again"))
                     .icon(Icon::Again)
                     .kind(ButtonKind::Primary)
@@ -565,7 +382,7 @@ impl PlayerView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         // The button goes away.
                         window.focus(&this.focus, cx);
-                        this.play_again(window, cx);
+                        this.playback.update(cx, Playback::play_or_pause);
                     }));
                 Some(button.into_any_element())
             }
@@ -574,241 +391,35 @@ impl PlayerView {
     }
 
     fn bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colours = Theme::of(cx).colours;
-        let ready = matches!(self.status, Status::Ready);
-        let (icon, label) = if self.state.ended {
-            (Icon::Again, "player-play-again")
-        } else if self.state.paused {
-            (Icon::Play, "player-play")
-        } else {
-            (Icon::Pause, "player-pause")
+        let bar = Bar {
+            playback: self.playback.clone(),
+            focus: self.focus.clone(),
+            hidden: self.controls_hidden,
         };
-        let is_wide = window.viewport_size().width >= px(NARROW);
-        div()
-            .debug_selector(|| "player-bar".to_owned())
-            // Clicks on it are not for the picture behind it.
-            .occlude()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(space::S4))
-            .h(px(sizes::BAR_PLAYER))
-            .pt(px(slider::HEIGHT))
-            .px(px(space::S12))
-            .bg(colours.surface)
-            .child(
-                div()
-                    .absolute()
-                    .top(px(TIMELINE_TOP))
-                    .left(px(space::S16))
-                    .right(px(space::S16))
-                    .children(self.timeline(cx)),
-            )
-            .child(self.browse_button(-1, cx))
-            .child(
-                IconButton::new("play", icon, t(cx, label))
-                    .main()
-                    .unseen(self.controls_hidden)
-                    .shortcut(t(cx, "shortcut-play"))
-                    .disabled(!ready)
-                    .on_click(Self::press(cx, |this, window, cx| {
-                        this.play_or_pause(&PlayOrPause, window, cx);
-                    })),
-            )
-            .child(self.browse_button(1, cx))
-            .when(ready, |bar| bar.child(self.times(window, cx)))
-            .child(div().flex_1())
-            .child(self.volume(is_wide, cx))
-            .child(self.full_screen_button(window, cx))
-    }
-
-    /// The button of the previous file, if `steps` is -1, or of the next one, if it is 1.
-    fn browse_button(&self, steps: isize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let browse = |steps: isize, can_go: bool, cx: &mut Context<Self>| {
+            let this = cx.weak_entity();
+            let act = move |_: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |_, cx| cx.emit(PlayerEvent::Browse(steps)));
+            };
+            bar.browse(steps, can_go, act, cx)
+        };
         let [has_previous, has_next] = self.can_go;
-        let (id, icon, label, keys, can_go) = if steps < 0 {
-            (
-                "previous",
-                Icon::PreviousTrack,
-                "media-previous",
-                "shortcut-page-up",
-                has_previous,
-            )
-        } else {
-            (
-                "next",
-                Icon::NextTrack,
-                "media-next",
-                "shortcut-page-down",
-                has_next,
-            )
-        };
-        IconButton::new(id, icon, t(cx, label))
-            .unseen(self.controls_hidden)
-            .shortcut(t(cx, keys))
-            .disabled(!can_go)
-            .on_click(Self::press(cx, move |_, _, cx| {
-                cx.emit(PlayerEvent::Browse(steps));
-            }))
+        bar.empty(cx)
+            .child(browse(-1, has_previous, cx))
+            .child(bar.play(cx))
+            .child(browse(1, has_next, cx))
+            .children(bar.times(window, cx))
+            .child(div().flex_1())
+            .child(bar.volume(window, cx))
+            .child(self.full_screen_button(&bar, window, cx))
     }
 
-    fn timeline(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(self.status, Status::Ready) {
-            return Some(pending_rail(cx).into_any_element());
-        }
-        let duration = self.info.duration_ms?;
-        let total = time::total(duration);
-        let position = if self.state.ended {
-            duration
-        } else {
-            self.position_ms
-        };
-        let this = cx.weak_entity();
-        let timeline = Slider::new(
-            "timeline",
-            t(cx, "player-position"),
-            [position, duration, JUMP_MS].map(|ms| ms as f64 / 1000.0),
-            time::clock(time::elapsed(position, total), total).into(),
-            move |seconds, moved, window, cx| {
-                let ms = (seconds * 1000.0).round() as u64;
-                let _ = this.update(cx, |this, cx| {
-                    this.jump(ms, moved == Move::Done, window, cx);
-                });
-            },
-        );
-        // GPUI paints the label apart, so it would stay when the controls hide.
-        let timeline = if self.controls_hidden {
-            timeline
-        } else {
-            timeline.hover(TIMELINE_TOP + LABEL_GAP, move |seconds| {
-                time::clock((seconds as u64).min(total), total).into()
-            })
-        };
-        Some(timeline.into_any_element())
-    }
-
-    fn times(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let total = self.info.duration_ms.map(time::total);
-        let known = total.unwrap_or(u64::MAX);
-        let elapsed = if self.state.ended && total.is_some() {
-            known
-        } else {
-            time::elapsed(self.position_ms, known)
-        };
-        let shown = time::clock(elapsed, total.unwrap_or(elapsed));
-        let label = t(cx, "player-elapsed");
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .ml(px(space::S8))
-            .tabular()
-            .child(
-                div()
-                    .id("elapsed")
-                    .debug_selector(|| "elapsed".to_owned())
-                    .role(Role::Label)
-                    .accessibility_id("elapsed")
-                    // AccessKit names a label by its value.
-                    .aria_value(format!("{label}: {shown}"))
-                    .pr(px(space::S4))
-                    .child(shown),
-            )
-            .children(total.map(|total| self.second_time(elapsed, total, window, cx)))
-    }
-
-    /// What is left, or the total: a click changes from one to the other.
-    fn second_time(
+    fn full_screen_button(
         &self,
-        elapsed: u64,
-        total: u64,
-        window: &mut Window,
+        bar: &Bar,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        const ID: &str = "second-time";
-        const RING: f32 = space::S4;
-        let colours = Theme::of(cx).colours;
-        let (shown, label) = match Preferences::of(cx).time_display {
-            TimeDisplay::Remaining => (time::remaining(elapsed, total), "player-remaining"),
-            TimeDisplay::Total => (time::clock(total, total), "player-total"),
-        };
-        let label = t(cx, label);
-        let focus = focus_handle(ID, TabOrder::Content, window, cx);
-        div()
-            .id(ID)
-            .debug_selector(|| ID.to_owned())
-            .role(Role::Button)
-            .accessibility_id(ID)
-            .aria_label(label.clone())
-            .aria_value(shown.clone())
-            .track_focus(&focus)
-            .key_context(CONTROL)
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(TIME_HEIGHT))
-            .px(px(space::S4))
-            .rounded(px(radius::CONTROL))
-            .text_color(colours.text_2)
-            .cursor_pointer()
-            .hover(|style| style.bg(colours.hover))
-            .active(|style| style.bg(colours.pressed))
-            .when(!self.controls_hidden, |time| {
-                time.tooltip(Tooltip::builder(label, None))
-            })
-            .on_click(Self::press(cx, |_, _, cx| {
-                Preferences::change(cx, |settings| {
-                    settings.time_display = settings.time_display.other();
-                });
-                // The other players show the same one.
-                cx.refresh_windows();
-            }))
-            .child(shown)
-            .children(focus_ring(&focus, RING, radius::CONTROL + RING, window, cx))
-    }
-
-    fn volume(&self, is_wide: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let (icon, label) = if self.muted {
-            (Icon::Mute, "player-unmute")
-        } else {
-            (Icon::Volume, "player-mute")
-        };
-        let volume = self.audible();
-        let this = cx.weak_entity();
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .child(
-                IconButton::new("mute", icon, t(cx, label))
-                    .unseen(self.controls_hidden)
-                    .shortcut(t(cx, "shortcut-mute"))
-                    .on_click(Self::press(cx, |this, window, cx| {
-                        this.mute(&Mute, window, cx);
-                    })),
-            )
-            .when(is_wide, |group| {
-                group.child(
-                    div()
-                        .w(px(VOLUME_WIDTH))
-                        .mr(px(space::S8))
-                        .child(Slider::new(
-                            "volume",
-                            t(cx, "player-volume"),
-                            [f64::from(volume), 100.0, f64::from(VOLUME_STEP)],
-                            format!("{volume} %").into(),
-                            move |value, _, window, cx| {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.set_volume(value.round() as u8, window, cx);
-                                });
-                            },
-                        )),
-                )
-            })
-    }
-
-    fn full_screen_button(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (icon, label, keys) = if window.is_fullscreen() {
             (
                 Icon::ExitFullScreen,
@@ -825,8 +436,11 @@ impl PlayerView {
         IconButton::new("full-screen", icon, t(cx, label))
             .unseen(self.controls_hidden)
             .shortcut(t(cx, keys))
-            .on_click(Self::press(cx, |this, window, cx| {
-                this.full_screen(&FullScreen, window, cx);
+            .on_click(bar.press({
+                let this = cx.weak_entity();
+                move |window, cx| {
+                    let _ = this.update(cx, |this, cx| this.full_screen(&FullScreen, window, cx));
+                }
             }))
     }
 
@@ -835,7 +449,7 @@ impl PlayerView {
         let text = match self.message? {
             Message::SoundUnsupported => t(cx, "player-sound-unsupported"),
             Message::DamagedFrom(ms) => {
-                let total = time::total(self.info.duration_ms.unwrap_or(ms));
+                let total = time::total(self.playback.read(cx).duration_ms().unwrap_or(ms));
                 let from = time::clock(time::elapsed(ms, total), total);
                 t_with(cx, "player-damaged", "time", from)
             }
@@ -858,7 +472,10 @@ impl PlayerView {
 
     /// The part of the picture that the user can press, behind everything else.
     fn picture(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let shows_picture = matches!(self.status, Status::Ready) && self.info.video.is_some();
+        let shows_picture = {
+            let playback = self.playback.read(cx);
+            playback.is_ready() && playback.info().video.is_some()
+        };
         div()
             .id("video")
             .debug_selector(|| "video".to_owned())
@@ -877,24 +494,40 @@ impl PlayerView {
     }
 }
 
+/// Makes a view answer to the keys that every player has.
+pub fn with_keys<V: InteractiveElement>(view: V, playback: &Entity<Playback>) -> V {
+    fn on<A: Action, V: InteractiveElement>(
+        view: V,
+        playback: &Entity<Playback>,
+        act: fn(&mut Playback, &mut Context<Playback>),
+    ) -> V {
+        let playback = playback.clone();
+        view.on_action(move |_: &A, _, cx| playback.update(cx, act))
+    }
+    let view = view.key_context(PLAYER);
+    let view = on::<PlayOrPause, _>(view, playback, Playback::play_or_pause);
+    let view = on::<Back, _>(view, playback, Playback::back);
+    let view = on::<Forward, _>(view, playback, Playback::forward);
+    let view = on::<VolumeUp, _>(view, playback, Playback::volume_up);
+    let view = on::<VolumeDown, _>(view, playback, Playback::volume_down);
+    on::<Mute, _>(view, playback, Playback::mute)
+}
+
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(surface) = &mut self.surface
-            && let Err(error) = surface.follow(window)
-        {
+        let followed = self.playback.update(cx, |playback, _| {
+            playback
+                .surface()
+                .map_or(Ok(()), |surface| surface.follow(window))
+        });
+        if let Err(error) = followed {
             trace::failure("surface_failed", &error);
         }
         let this = cx.weak_entity();
         div()
             .id("player")
-            .key_context(PLAYER)
             .track_focus(&self.focus)
-            .on_action(cx.listener(Self::play_or_pause))
-            .on_action(cx.listener(Self::back))
-            .on_action(cx.listener(Self::forward))
-            .on_action(cx.listener(Self::volume_up))
-            .on_action(cx.listener(Self::volume_down))
-            .on_action(cx.listener(Self::mute))
+            .map(|view| with_keys(view, &self.playback))
             .on_action(cx.listener(Self::full_screen))
             .on_action(cx.listener(Self::leave_full_screen))
             .capture_key_down(cx.listener(|this, _: &KeyDownEvent, window, cx| {
@@ -935,13 +568,14 @@ mod tests {
         Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualContext,
         VisualTestContext, point, size,
     };
-    use leview_core::ipc::VideoInfo;
-    use leview_core::settings::Settings;
+    use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo, PlayState, VideoInfo};
+    use leview_core::settings::{Settings, TimeDisplay};
 
     use super::*;
     use crate::app;
     use crate::i18n::Language;
     use crate::opening::testing::{FakeWorker, Fakes, use_fake_files};
+    use crate::preferences::Preferences;
     use crate::preferences::testing::late;
     use crate::ui::testing::{accessibility_tree, announced, assert_announced, focused, press};
     use crate::windows::media::MediaWindow;
@@ -1292,7 +926,12 @@ mod tests {
         let mut video = playing(cx);
         let hidden = Rc::new(RefCell::new(0));
         let count = hidden.clone();
-        cx.update(|cx| cx.set_global(Pointer(Rc::new(move || *count.borrow_mut() += 1))));
+        cx.update(|cx| {
+            cx.set_global(Pointer {
+                is_over: |_| true,
+                ..Pointer::new(move || *count.borrow_mut() += 1)
+            });
+        });
         let moved = |video: &mut Video, x: f32| {
             let to = point(px(x), px(300.0));
             video.cx.simulate_mouse_move(to, None, Modifiers::default());
@@ -1341,6 +980,34 @@ mod tests {
         assert!(!video.is_hidden(), "it has ended");
         video.wait(10_000);
         assert!(!video.is_hidden());
+    }
+
+    #[gpui::test]
+    fn the_pointer_is_hidden_again_but_not_over_another_window(cx: &mut TestAppContext) {
+        let mut video = playing(cx);
+        let hidden = Rc::new(RefCell::new(0));
+        let mut wait_over = |is_over: fn(&Window) -> bool| {
+            *hidden.borrow_mut() = 0;
+            let count = hidden.clone();
+            cx.update(|cx| {
+                cx.set_global(Pointer {
+                    is_over,
+                    ..Pointer::new(move || *count.borrow_mut() += 1)
+                });
+            });
+            press(&mut video.cx, "right");
+            video.event(MediaEvent::Time { ms: 20_000 });
+            assert_eq!(*hidden.borrow(), 0, "the controls are on screen");
+            video.wait(3_100);
+            assert!(video.is_hidden());
+            let first = *hidden.borrow();
+            // Windows may have shown it since then, and says nothing.
+            video.say(News::Arrived);
+            video.event(MediaEvent::Time { ms: 20_100 });
+            [first, *hidden.borrow()]
+        };
+        assert_eq!(wait_over(|_| true), [1, 2]);
+        assert_eq!(wait_over(|_| false), [0, 0]);
     }
 
     #[gpui::test]

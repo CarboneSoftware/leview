@@ -24,8 +24,11 @@ fast_image_resize = "=6.2.0"
 fluent-bundle = "=0.16.0"
 futures-channel = "=0.3.34"
 gpui = { version = "=0.3.0", default-features = false }
+flate2 = "=1.1.11"
 gpui_platform_windows = { version = "=0.3.0", default-features = false, features = ["d3d11"] }
 image = { version = "=0.25.10", default-features = false }
+# Without its feature for compressed frames, which can grow without any limit.
+lofty = { version = "=0.26.0", default-features = false }
 raw-window-handle = "=0.6.2"
 resvg = { version = "=0.51.0", default-features = false }
 serde = { version = "=1.0.230", features = ["derive"] }

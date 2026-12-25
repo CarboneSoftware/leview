@@ -21,10 +21,10 @@ use serde::Deserialize;
 use tiff::encoder::{TiffEncoder, colortype};
 
 use crate::download::{digest, download};
-use crate::{fetch_native, folders, videos};
+use crate::{fetch_native, folders, songs, videos};
 
 /// Change it when this file makes other samples, so that the old ones are made again.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 /// More than any sample needs.
 const DOWNLOAD_BYTES: u64 = 32 << 20;
 
@@ -74,6 +74,7 @@ pub fn run() -> anyhow::Result<()> {
         println!("Downloading {}…", sample.name);
         fetch(sample, &folder).with_context(|| sample.url.clone())?;
     }
+    songs::make(&folder)?;
     println!("Making the folders…");
     folders::make(&folder)?;
     fs::write(stamp, made)?;

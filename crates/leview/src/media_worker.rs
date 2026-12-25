@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::io::PipeWriter;
 use std::mem::{Discriminant, discriminant};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,10 +30,15 @@ const ROOM: Duration = Duration::from_millis(5);
 /// What the player needs to know.
 #[derive(Debug)]
 pub enum News {
+    /// From here on, the news are of the file of that `load`, counted from 1. Those of a file that was changed for
+    /// another before its turn never come.
+    Opening(u64),
     Event(MediaEvent),
     /// The last point that was asked for is on screen. From here on, positions are true again.
     Arrived,
-    /// The file cannot be opened, or its worker has ended. Nothing comes after this.
+    /// The file cannot be opened. The worker can open another one.
+    Refused(Error),
+    /// The worker has ended. Nothing comes after this.
     Failed(Error),
 }
 
@@ -49,6 +54,22 @@ enum Task {
     Command(MediaCommand),
     /// What the process writes: a line, or nothing if it has closed.
     Said(Option<Vec<u8>>),
+}
+
+/// What a worker is for. One for songs has nothing of what a picture needs, which is most of its memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plays {
+    Video,
+    Music,
+}
+
+impl Plays {
+    fn argument(self) -> &'static str {
+        match self {
+            Self::Video => "media",
+            Self::Music => "music",
+        }
+    }
 }
 
 /// The process, which either side can end.
@@ -68,7 +89,7 @@ pub struct MediaWorker {
 
 impl MediaWorker {
     /// Starts `program` as a media worker. It waits for nothing: errors come as news.
-    pub fn start(program: PathBuf) -> (Self, NewsReceiver<News>) {
+    pub fn start(program: PathBuf, plays: Plays) -> (Self, NewsReceiver<News>) {
         let (tasks, received) = mpsc::channel();
         let (news, receiver) = channel(WAITING_NEWS);
         let process = Process::default();
@@ -79,12 +100,14 @@ impl MediaWorker {
             sent: Vec::new(),
             waiting: VecDeque::new(),
             last_id: 0,
+            loads: 0,
+            is_opening: false,
         };
         let own_tasks = tasks.clone();
         // If there is no thread, the news end, which is an error.
         let _ = thread::Builder::new()
             .name("media worker".to_owned())
-            .spawn(move || supervisor.run(program, own_tasks, received));
+            .spawn(move || supervisor.run(&program, plays, own_tasks, received));
         (Self { tasks, process }, receiver)
     }
 
@@ -111,6 +134,18 @@ fn is_jump(command: &MediaCommand) -> bool {
     matches!(command, MediaCommand::Seek { .. })
 }
 
+fn is_load(command: &MediaCommand) -> bool {
+    matches!(command, MediaCommand::Load { .. })
+}
+
+/// Whether it is about the file that is open, and not about all of them.
+fn is_for_one_file(command: &MediaCommand) -> bool {
+    matches!(
+        command,
+        MediaCommand::Play | MediaCommand::Pause | MediaCommand::Stop | MediaCommand::Seek { .. }
+    )
+}
+
 /// A command without an answer yet.
 struct Sent {
     id: u64,
@@ -131,11 +166,15 @@ struct Supervisor {
     sent: Vec<Sent>,
     waiting: VecDeque<MediaCommand>,
     last_id: u64,
+    /// How many times a file was asked for.
+    loads: u64,
+    /// The worker was asked for a file and has not opened it: what it says is still about the one before.
+    is_opening: bool,
 }
 
 impl Supervisor {
-    fn run(mut self, program: PathBuf, tasks: Sender<Task>, received: Receiver<Task>) {
-        if let Err(error) = self.serve(program, tasks, &received) {
+    fn run(mut self, program: &Path, plays: Plays, tasks: Sender<Task>, received: Receiver<Task>) {
+        if let Err(error) = self.serve(program, plays, tasks, &received) {
             let closed = {
                 let mut process = lock(&self.process);
                 process.worker = None;
@@ -152,7 +191,8 @@ impl Supervisor {
     /// Works until the process ends or cannot go on, which is always an error.
     fn serve(
         &mut self,
-        program: PathBuf,
+        program: &Path,
+        plays: Plays,
         tasks: Sender<Task>,
         received: &Receiver<Task>,
     ) -> Result<(), Error> {
@@ -162,7 +202,7 @@ impl Supervisor {
                 mut requests,
                 replies,
             },
-        ) = Worker::start(&program, "media", MEDIA_WORKER_BYTES)?;
+        ) = Worker::start(program, plays.argument(), MEDIA_WORKER_BYTES)?;
         {
             let mut process = lock(&self.process);
             if process.closed {
@@ -182,8 +222,12 @@ impl Supervisor {
         loop {
             match received.recv_timeout(WATCH) {
                 Ok(Task::Command(command)) => {
-                    self.waiting
-                        .retain(|other| discriminant(other) != discriminant(&command));
+                    let is_load = is_load(&command);
+                    self.loads += u64::from(is_load);
+                    self.waiting.retain(|other| {
+                        discriminant(other) != discriminant(&command)
+                            && !(is_load && is_for_one_file(other))
+                    });
                     self.waiting.push_back(command);
                     self.send(&mut requests)?;
                 }
@@ -207,7 +251,9 @@ impl Supervisor {
         let mut index = 0;
         while let Some(command) = self.waiting.get(index) {
             let kind = discriminant(command);
-            if self.sent.iter().any(|sent| sent.kind == kind) {
+            // What is for the next file does not reach the one before.
+            let is_early = is_for_one_file(command) && self.waiting.iter().take(index).any(is_load);
+            if is_early || self.sent.iter().any(|sent| sent.kind == kind) {
                 index += 1;
                 continue;
             }
@@ -219,10 +265,14 @@ impl Supervisor {
             let sent = Sent {
                 id,
                 kind,
-                is_load: matches!(command, MediaCommand::Load { .. }),
+                is_load: is_load(&command),
                 is_jump: is_jump(&command),
                 at: self.processor_time(),
             };
+            if sent.is_load {
+                self.is_opening = true;
+                self.tell(News::Opening(self.loads));
+            }
             write_message(requests, &Request { id, command })
                 .map_err(|error| Error::new(ErrorKind::Damaged, error))?;
             self.sent.push(sent);
@@ -233,7 +283,14 @@ impl Supervisor {
     fn hear(&mut self, line: &[u8]) -> Result<(), Error> {
         let nonsense = || Error::new(ErrorKind::Damaged, "the worker makes no sense");
         match serde_json::from_slice(line).map_err(|_| nonsense())? {
-            Message::Event(event) => self.tell(News::Event(event)),
+            Message::Event(event) => {
+                if matches!(event, MediaEvent::Loaded(_)) {
+                    self.is_opening = false;
+                }
+                if !self.is_opening {
+                    self.tell(News::Event(event));
+                }
+            }
             Message::Reply(Reply { id, outcome }) => {
                 let index = self
                     .sent
@@ -241,12 +298,15 @@ impl Supervisor {
                     .position(|sent| sent.id == id)
                     .ok_or_else(nonsense)?;
                 let sent = self.sent.remove(index);
+                if sent.is_load {
+                    self.is_opening = false;
+                }
                 if let Err(error) = Result::<Done, Error>::from(outcome) {
-                    if sent.is_load {
-                        return Err(error);
-                    }
-                    // The rest are changes that can be asked for again.
                     trace::failure("media_command_failed", &error);
+                    // The rest are changes that can be asked for again.
+                    if sent.is_load {
+                        self.tell(News::Refused(error));
+                    }
                 }
                 if sent.is_jump && !self.waiting.iter().any(is_jump) {
                     self.tell(News::Arrived);

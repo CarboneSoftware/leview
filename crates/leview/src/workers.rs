@@ -14,11 +14,12 @@ use std::time::{Duration, Instant, SystemTime};
 use futures_channel::{mpsc as stream, oneshot};
 use leview_core::formats::{self, Family, FormatInfo, HEAD_BYTES};
 use leview_core::ipc::{
-    Done, FRAME_SLOTS, ImageCommand, ImageEvent, ImageInfo, PREFETCHED, Reply, Request, read_line,
-    write_message,
+    Done, FRAME_SLOTS, ImageCommand, ImageEvent, ImageInfo, PREFETCHED, Reply, Request, SongInfo,
+    read_line, write_message,
 };
 use leview_core::limits::{IMAGE_WORKER_BYTES, check_file_size, check_image_size};
 use leview_core::picture::{self, Size};
+use leview_core::text::cleaned;
 use leview_core::{Error, ErrorKind, trace};
 use leview_win::file;
 use leview_win::process::{Pipes, Worker};
@@ -35,6 +36,10 @@ pub const WATCH: Duration = Duration::from_secs(1);
 const GRACE: Duration = Duration::from_millis(250);
 /// How often that is looked at.
 const HURRY: Duration = Duration::from_millis(50);
+
+/// How long a process that has nothing of use waits for another request. The tags of the next song may be needed
+/// in some minutes, and until then it only takes memory.
+const IDLE: Duration = Duration::from_secs(30);
 
 /// Something that arrives later, or never if nobody can give it any more.
 pub type Pending<T> = oneshot::Receiver<Result<T, Error>>;
@@ -59,6 +64,12 @@ impl Pixels {
 pub struct Opened {
     pub info: ImageInfo,
     pub pixels: Pixels,
+}
+
+/// What a song says about itself, and its cover if it was asked for and has one.
+pub struct Song {
+    pub info: SongInfo,
+    pub cover: Option<Pixels>,
 }
 
 /// A picture of an animation. While it exists, the worker does not write in its place.
@@ -124,6 +135,12 @@ enum Job {
         frames: stream::UnboundedSender<Frame>,
     },
     Close,
+    Song {
+        path: PathBuf,
+        /// Without a size, the cover is not needed.
+        fit: Option<Size>,
+        reply: oneshot::Sender<Result<Song, Error>>,
+    },
 }
 
 enum Event {
@@ -195,6 +212,13 @@ impl ImageWorker {
         let (frames, receiver) = stream::unbounded();
         self.ask(Job::Animate { fit, frames });
         receiver
+    }
+
+    /// Reads the tags of a song and, with a size, its cover drawn to fit it. The open file stays.
+    pub fn song(&self, path: PathBuf, fit: Option<Size>) -> Pending<Song> {
+        let (reply, pending) = oneshot::channel();
+        self.ask(Job::Song { path, fit, reply });
+        pending
     }
 
     /// Forgets the open file, whose picture may be large. Those that were prepared stay.
@@ -297,6 +321,7 @@ impl Supervisor {
                 Job::Open { reply, .. } if reply.is_canceled() => false,
                 Job::Render { reply, .. } if reply.is_canceled() => false,
                 Job::Animate { frames, .. } if frames.is_closed() => false,
+                Job::Song { reply, .. } if reply.is_canceled() => false,
                 Job::Open { path, fit, reply } => {
                     // They were for the file before it.
                     self.likely.clear();
@@ -311,6 +336,10 @@ impl Supervisor {
                     matches!(self.animate(fit, frames), Err(Failure::Quit))
                 }
                 Job::Close => matches!(self.close(), Err(Failure::Quit)),
+                Job::Song { path, fit, reply } => {
+                    let result = self.song(&path, fit, &|_| reply.is_canceled());
+                    answer(reply, result)
+                }
             };
             if quit {
                 break;
@@ -350,6 +379,17 @@ impl Supervisor {
                     }
                     event => event.ok()?,
                 }
+            } else if self.is_idle() {
+                match self.received.recv_timeout(IDLE) {
+                    Err(RecvTimeoutError::Timeout) => {
+                        if let Some(process) = &self.process {
+                            trace::count("worker_idle", process.worker.id().into());
+                        }
+                        self.lose_process();
+                        continue;
+                    }
+                    event => event.ok()?,
+                }
             } else {
                 self.received.recv().ok()?
             };
@@ -376,6 +416,11 @@ impl Supervisor {
                 Event::Said(..) => {}
             }
         }
+    }
+
+    /// Whether there is a process that has nothing that another one would have to read again.
+    fn is_idle(&self) -> bool {
+        self.process.is_some() && self.file.is_none() && self.prefetched.is_empty()
     }
 
     fn like(&mut self, paths: Vec<PathBuf>, fit: Size) {
@@ -477,6 +522,52 @@ impl Supervisor {
         process.picture = None;
         let closed = self.request(|_| Ok(ImageCommand::Close), &|_| false);
         closed.map(|Done {}| ())
+    }
+
+    fn song(
+        &mut self,
+        path: &Path,
+        fit: Option<Size>,
+        is_needless: &dyn Fn(&Path) -> bool,
+    ) -> Result<Song, Failure> {
+        let (file, extension, format) = read_head(path)?;
+        if format.family == Family::Image {
+            return Err(Error::new(ErrorKind::Unsupported, "it is not a song").into());
+        }
+        let fit = fit.map(|fit| fit.map(|side| side.max(1)));
+        let section = fit
+            .map(|fit| Section::new(picture::byte_length(fit)))
+            .transpose()?;
+        let mut info: SongInfo = self.request(
+            |worker| {
+                let section = section.as_ref();
+                Ok(ImageCommand::Song {
+                    file: worker.give_file(&file)?,
+                    extension: extension.clone(),
+                    fit: fit.unwrap_or([1, 1]),
+                    section: section
+                        .map(|section| worker.give_section(section))
+                        .transpose()?,
+                })
+            },
+            is_needless,
+        )?;
+        for text in [&mut info.title, &mut info.artist, &mut info.album] {
+            // The worker does it too, if it is in order.
+            *text = text.take().and_then(|text| cleaned(&text));
+        }
+        let cover = match (info.cover, fit, section) {
+            (Some(size), Some(fit), Some(section)) => {
+                let fits = (0..2).all(|side| (1..=fit[side]).contains(&size[side]));
+                if !fits {
+                    return Err(self.give_up("the reply makes no sense"));
+                }
+                let bytes = section.copy_bordered(size)?;
+                Some(Pixels { size, bytes })
+            }
+            _ => None,
+        };
+        Ok(Song { info, cover })
     }
 
     /// The file as it was prefetched, if it was and has not changed. It may have been for another stage.

@@ -22,6 +22,7 @@ use gpui::{Application, Platform, QuitMode};
 use gpui_platform_windows::WindowsPlatform;
 use leview_core::ipc::{OpenRequest, WidePath};
 use leview_core::{Error, trace};
+use leview_media::Plays;
 use leview_win::instance::{self, Instance};
 use leview_win::process::{self, WORKER_ARGUMENT};
 use leview_win::window::main_screen;
@@ -55,14 +56,23 @@ fn work(kind: &OsString) -> anyhow::Result<()> {
         Some("media") => {
             trace::init("media");
             trace::event("process_start");
-            let library = env::current_exe()?.with_file_name(leview_media::LIBRARY);
             let cache = data_folder().map(|folder| folder.join("shaders"));
-            leview_media::run(&library, cache.as_deref())
+            let cache = cache.as_deref();
+            leview_media::run(&media_library()?, &Plays::Video { cache })
+        }
+        Some("music") => {
+            trace::init("music");
+            trace::event("process_start");
+            leview_media::run(&media_library()?, &Plays::Music)
         }
         _ => anyhow::bail!("there are no workers of that kind"),
     };
     outcome.inspect_err(|error| trace::failure("worker_failed", error))?;
     Ok(())
+}
+
+fn media_library() -> io::Result<PathBuf> {
+    Ok(env::current_exe()?.with_file_name(leview_media::LIBRARY))
 }
 
 /// The process with the windows, or one that hands its files to it.
@@ -108,7 +118,7 @@ fn show(paths: Vec<PathBuf>) -> anyhow::Result<()> {
         files,
         handed,
         settings,
-        pointer: Pointer(Rc::new(move || pointer.hide_cursor_until_mouse_moves())),
+        pointer: Pointer::new(move || pointer.hide_cursor_until_mouse_moves()),
     };
     Application::with_platform(platform)
         .with_assets(assets::Assets)

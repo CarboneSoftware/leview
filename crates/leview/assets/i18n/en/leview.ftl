@@ -53,6 +53,8 @@ shortcut-play = Space
 shortcut-mute = M
 shortcut-full-screen = F11
 shortcut-exit-full-screen = Esc
+shortcut-cancel = Esc
+shortcut-accept = Enter
 shortcut-left = Left
 shortcut-right = Right
 shortcut-page-up = Page Up
@@ -62,6 +64,33 @@ shortcut-zoom-out = -
 
 media-previous = Previous
 media-next = Next
+
+music-no-cover = No cover
+music-cover = Cover of { $name }
+music-shuffle = Shuffle
+music-repeat-off = Repeat off
+music-repeat-all = Repeat all
+music-repeat-one = Repeat this song
+music-skipped = { $name } can’t be played, so it was skipped
+music-skipped-many = { $count } songs can’t be played, so they were skipped
+music-damaged = { $name } is damaged from { $time }, so the rest of it was skipped
+music-damaged-last = { $name } is damaged from { $time } and can’t continue
+music-nothing-plays = None of these songs can be played
+
+queue-title = Queue
+queue-close = Close panel
+queue-failed = Can’t be played
+queue-current = Now playing
+
+open-many-title = Open { $count } windows?
+open-many-text = You chose { $count } images and videos, and each one opens in its own window.
+open-many-songs = { $count ->
+    [one] The song opens in one more window.
+   *[other] The { $count } songs open together in one more window.
+}
+open-many-accept = Open { $count } windows
+
+dialog-cancel = Cancel
 
 image-fit = Fit
 image-fit-name = Fit to window

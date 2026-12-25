@@ -4,4 +4,4 @@ mod length;
 mod mpv;
 mod worker;
 
-pub use worker::{LIBRARY, run};
+pub use worker::{LIBRARY, Plays, run};

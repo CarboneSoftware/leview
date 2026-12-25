@@ -170,8 +170,8 @@ impl Slider {
     }
 }
 
-/// A rail for a value that is not known yet.
-pub fn pending_rail(cx: &App) -> impl IntoElement {
+/// A rail without a value: it is not known yet, or nothing is `opening` that could have one.
+pub fn pending_rail(opening: bool, cx: &App) -> impl IntoElement {
     let Theme {
         colours, accent, ..
     } = Theme::of(cx);
@@ -180,12 +180,15 @@ pub fn pending_rail(cx: &App) -> impl IntoElement {
         .w_full()
         .h(px(HEIGHT))
         .child(line(TRACK).w_full().bg(colours.line_strong))
-        .child(
-            line(FILL)
-                .left(relative(0.30))
-                .w(relative(0.22))
-                .bg(accent.ui),
-        )
+        .when(opening, |rail| {
+            rail.child(
+                line(FILL)
+                    .debug_selector(|| "timeline-pending".to_owned())
+                    .left(relative(0.30))
+                    .w(relative(0.22))
+                    .bg(accent.ui),
+            )
+        })
 }
 
 fn line(thickness: f32) -> gpui::Div {

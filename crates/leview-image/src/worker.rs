@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use leview_core::ipc::{
     Done, FRAME_SLOTS, HandleValue, ImageCommand, ImageEvent, ImageInfo, Outcome, PREFETCHED,
-    Reply, Request, read_message, write_message,
+    Reply, Request, SongInfo, read_message, write_message,
 };
 use leview_core::limits::{IMAGE_FILE_BYTES, check_file_size};
 use leview_core::picture::{self, Size};
@@ -21,6 +21,7 @@ use crate::animate::Animation;
 use crate::decode::{Decoded, decode};
 use crate::failure;
 use crate::render::Picture;
+use crate::song::{self, Tags};
 
 /// Answers requests until the UI process closes the pipe.
 pub fn run() -> io::Result<()> {
@@ -55,6 +56,12 @@ pub fn run() -> io::Result<()> {
                 worker.close();
                 reply(id, Ok(Done {}))?;
             }
+            ImageCommand::Song {
+                file,
+                extension,
+                fit,
+                section,
+            } => reply(id, song(file, &extension, fit, section))?,
         }
     }
     Ok(())
@@ -194,6 +201,52 @@ impl ImageWorker {
             animation.release(slot);
         }
     }
+}
+
+/// A cover that cannot be shown is as if it were not there.
+fn song(
+    file: HandleValue,
+    extension: &str,
+    fit: Size,
+    section: Option<HandleValue>,
+) -> Result<SongInfo, Error> {
+    let mut file = process::receive_file(file)?;
+    let mut canvas = section
+        .map(|section| Canvas::receive(section, picture::byte_length(fit)))
+        .transpose()?;
+    let Tags {
+        title,
+        artist,
+        album,
+        duration,
+        cover,
+    } = song::read(&mut file, extension, canvas.is_some())?;
+    // Other programs can move it while its cover is drawn.
+    drop(file);
+    let cover = cover.zip(canvas.as_mut()).and_then(|(cover, canvas)| {
+        draw_cover(&cover, fit, canvas.bytes())
+            .inspect_err(|error| trace::failure("cover_failed", error))
+            .ok()
+    });
+    Ok(SongInfo {
+        title,
+        artist,
+        album,
+        duration_ms: duration.and_then(|duration| duration.as_millis().try_into().ok()),
+        cover,
+    })
+}
+
+/// It has the limits of any other image. Only its first picture is drawn, if it moves.
+fn draw_cover(cover: &[u8], fit: Size, canvas: &mut [u8]) -> Result<Size, Error> {
+    check_file_size(cover.len() as u64)?;
+    let picture = decode(cover, "")?.picture;
+    let out = picture::fitted(picture.size(), fit);
+    let canvas = canvas
+        .get_mut(..picture::byte_length(out))
+        .ok_or_else(|| failure(ErrorKind::Internal, "it does not fit"))?;
+    draw_whole(&picture, out, canvas)?;
+    Ok(out)
 }
 
 fn nothing_open() -> Error {

@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use futures_channel::oneshot;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollDelta, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, canvas, checkerboard, div, fill, point, px,
-    relative, rgb, size, text,
+    App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, HitboxBehavior,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollDelta, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas, checkerboard, div,
+    fill, point, px, relative, rgb, size, text,
 };
 use image::{Frame, RgbaImage};
 use leview_core::ipc::ImageInfo;
@@ -407,8 +407,8 @@ impl ImageView {
         let transparent = self.info.has_alpha;
         let this = cx.weak_entity();
         canvas(
-            |_, _, _| {},
-            move |stage, (), window, _| {
+            |stage, window, _| window.insert_hitbox(stage, HitboxBehavior::Normal),
+            move |stage, over, window, _| {
                 let scale = window.scale_factor();
                 let on_screen = |[left, top, width, height]: [f64; 4]| {
                     let start = |stage: Pixels, side: f64| {
@@ -436,6 +436,16 @@ impl ImageView {
                     paint_layer(detail, &on_screen, covered, window);
                 }
 
+                // As the wheel. `on_pinch` does nothing after a key, until the pointer moves.
+                let pinched = this.clone();
+                window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && over.should_handle_scroll(window) {
+                        let times = f64::from(1.0 + event.delta);
+                        let _ = pinched.update(cx, |this, cx| {
+                            this.zoom_over(times, event.position, window, cx);
+                        });
+                    }
+                });
                 let dragging = this.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture {
@@ -508,7 +518,7 @@ fn around(
 }
 
 /// Pixels for GPUI, which takes blue, green and red in the place of red, green and blue. It copies nothing.
-fn to_image(pixels: workers::Pixels) -> Arc<RenderImage> {
+pub fn to_image(pixels: workers::Pixels) -> Arc<RenderImage> {
     let [width, height] = pixels.whole_size();
     let pixels = RgbaImage::from_raw(width, height, pixels.bytes).unwrap_or_default();
     Arc::new(RenderImage::new([Frame::new(pixels)]))
@@ -558,10 +568,6 @@ impl Render for ImageView {
             .when_some(cursor, |view, cursor| view.cursor(cursor))
             .on_scroll(cx.listener(|this, event, window, cx| {
                 this.turn_wheel(event, window, cx);
-            }))
-            .on_pinch(cx.listener(|this, event: &PinchEvent, window, cx| {
-                let times = f64::from(1.0 + event.delta);
-                this.zoom_over(times, event.position, window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,

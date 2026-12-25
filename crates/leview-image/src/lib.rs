@@ -4,6 +4,7 @@ mod animate;
 mod colour;
 mod decode;
 mod render;
+mod song;
 mod worker;
 
 pub use worker::run;

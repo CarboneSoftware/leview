@@ -10,7 +10,7 @@ Base: main · Branch: main
 | 02 Open an image | done | pass | pass | review: general, security, performance; 2 review rounds (1 fix), 1 test round. Bench medians: 718 ms closed (one run over 1 s), 117 ms with a window open, 86 MB |
 | 03 Play a video | done | pass | pass | review: general, security, performance; 2 review rounds (1 fix) and 1 review of the test fix; 2 test rounds. Bench medians on mains: video 1065 ms, 0.27 % of frames dropped, 186 MB. |
 | 04 Zoom and folder browsing | done | pass | pass | review: general, performance; 2 review rounds (1 fix), 1 test round. Bench medians on mains: next 12-megapixel image 17 ms, image 338 ms closed and 114 ms with a window open, video 789 ms with no frames dropped |
-| 05 Music and queue | pending | — | — | |
+| 05 Music and queue | done | pass | pass | review: general, performance, and security, which the plan did not ask for (tags, covers and a new dependency); 2 review rounds (1 fix), 2 test rounds (1 fix). Bench medians on mains: first sound 571 ms, 59 MB; image 538 ms closed and 117 ms with a window open; video 959 ms |
 | 06 Settings | pending | — | — | |
 | 07 Installer and Windows integration | pending | — | — | |
 | 08 Information panel | pending | — | — | |
@@ -77,6 +77,20 @@ Base: main · Branch: main
 - 04: the image worker has one more command, `close`, which frees the open picture when a video takes its place.
 - 04: the worker keeps no file open, so an image prepared in advance is read again from its path at the first zoom; if another program changed the file (length or modification time), the picture on screen stays, stretched, until the file is opened again.
 - 04: neighbours are not prepared while an animation plays or is paused, so the image after an animation opens without that advantage.
+- 05: `lofty` 0.26.0 (with `lofty_attr`, `ogg_pager` and `data-encoding`; MIT or Apache-2.0) reads the tags in the image worker. WMA tags are read by a small parser of our own; tags of MKA, AC-3, DTS and AMR are not read, and the file name is shown.
+- 05: the image worker has a new command, `song`; the media worker has a new kind, `music`, without video, and a file that fails to load no longer ends its process.
+- 05: an image worker that nobody needs ends after 30 s and starts again when needed.
+- 05: a WAV or MP3 that was cut short ends as if it were complete; cut FLAC and AIFF files are told as damaged.
+- 05: compressed ID3 frames are refused, because `lofty` would expand them without a limit; such a song shows without the texts or cover of those frames.
+- 05: `flate2` (MIT or Apache-2.0) is a development-only dependency of leview-image, for the tests.
+- 05: shuffle and repeat stay in the bar of a narrow window, because the More menu is of phase 06; the Speed button of the design waits for its phase. In a narrow window the queue panel covers most of the cover and titles.
+- 05: the dialog about many windows adds a sentence about the songs when there are any, and its count includes their window.
+- 05: when several files are opened, those whose names say nothing are looked at for up to 1 s before their windows are chosen.
+- 05: `ui/announced.rs` replaces `ui/disabled.rs`. New trace events: `audio_started`, `worker_idle`, `tags_shown`, `queue_stopped`. The benches add the memory of the live processes that Windows reports.
+- 05: the APE sample is hand-made silence, because FFmpeg has no APE encoder.
+- 05: the pointer that sometimes stayed over a playing video (test note of phase 04) is hidden again while the controls are hidden, because GPUI shows it on every repeated WM_MOUSEMOVE. No unit test covers it.
+- 05: files dropped while the question about many windows is open are ignored; the design does not say what should happen.
+- 05: the window takes dropped files itself when the button is released, because `on_drop` of GPUI ignores them after a key. Files can also be dropped on the player controls.
 
 ## Non-blocking review notes
 
@@ -96,3 +110,11 @@ Base: main · Branch: main
 - 04 (performance): one Next from an animation to a 12-megapixel JPEG is not covered by `bench browse`, because nothing is prepared next to an animation.
 - 04 (test): `the_controls_and_the_pointer_hide_when_it_is_still_and_come_back_when_it_moves` (`crates/leview-e2e/tests/play_video.rs:386`, FR-21/AC-5) failed once in 8 runs, because the pointer was still shown over the timeline; cause unknown. It made the only full `cargo xtask check` of the phase stop; afterwards the whole end-to-end suite passed, 41 of 41.
 - 04 (test): not checked: the comparison of the bar with the design by eye in the final build, the speed of `animated.webp` on screen, a touchpad and a second monitor.
+- 05: `a_file_that_cannot_be_opened_does_not_stop_the_way` (`crates/leview-e2e/tests/browse.rs:129`) failed once, because a click on Previous never reached the browsing code, and then passed 7 times. The review found no cause in the program or the test. If it returns, look for the `input` event of `browse()` in the trace and record the pointer position after the release; do not add a retry.
+- 05: `crates/leview-core/src/queue.rs:214` — if Next is pressed before the first song has played for 1 s and every later song fails, the queue goes to the first playable song of the folder, not back to the one that was opened.
+- 05 (security): 200,000 nested CHAP frames end the image worker, because `lofty` has no depth limit; only the tags of that song are lost.
+- 05 (test): GPUI loses a click if a key goes down while the mouse button is held. Not changed.
+- 05 (test): the pinch zoom after a key was fixed with an interface test only; no real touchpad was tried.
+- 05 (test): `each_required_format_really_sounds` and the other sound tests need a sound device. They measure the level at the Windows audio session, not the pitch or the speakers.
+- 05 (test): not checked: Escape during a drag from another program, and a drag that leaves over another program.
+- 05 (test): the end-to-end test `a_file_opens_once_wherever_it_is_dropped` takes 167 s; its list of places can be shortened.

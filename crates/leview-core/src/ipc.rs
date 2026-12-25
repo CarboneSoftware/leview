@@ -127,6 +127,14 @@ pub enum ImageCommand {
     Release { slot: usize },
     /// Forgets the open picture and its animation. Those that were prefetched stay.
     Close,
+    /// Reads the tags of a song, and nothing of what the worker has changes. With a section, it also writes the
+    /// cover there, reduced to fit.
+    Song {
+        file: HandleValue,
+        extension: String,
+        fit: Size,
+        section: Option<HandleValue>,
+    },
 }
 
 /// Sections in which the frames of an animation come.
@@ -165,6 +173,18 @@ pub struct ImageInfo {
     pub animated: bool,
     /// Size of what was written in the section.
     pub rendered: Size,
+}
+
+/// What the tags of a song say. The texts are in one line and never empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SongInfo {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub duration_ms: Option<u64>,
+    /// Size of the cover that was written in the section. Nothing if it has none that can be shown, or if nobody
+    /// asked for it.
+    pub cover: Option<Size>,
 }
 
 /// What a media worker can do. It answers `load` when the file is open or cannot be opened, `seek` when
@@ -371,6 +391,15 @@ mod tests {
                 r#"{"id":7,"cmd":"release","slot":2}"#,
             ),
             (ImageCommand::Close, r#"{"id":7,"cmd":"close"}"#),
+            (
+                ImageCommand::Song {
+                    file: 12,
+                    extension: "mp3".to_owned(),
+                    fit: [288, 288],
+                    section: None,
+                },
+                r#"{"id":7,"cmd":"song","file":12,"extension":"mp3","fit":[288,288],"section":null}"#,
+            ),
         ] {
             let request = Request { id: 7, command };
             assert_eq!(serde_json::to_string(&request).unwrap(), text);
@@ -387,6 +416,16 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&frame).unwrap(),
             r#"{"event":"frame","slot":1,"delay_ms":40,"index":9}"#
+        );
+
+        let song = SongInfo {
+            title: Some("Bruma".to_owned()),
+            duration_ms: Some(5_000),
+            ..SongInfo::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&song).unwrap(),
+            r#"{"title":"Bruma","artist":null,"album":null,"duration_ms":5000,"cover":null}"#
         );
 
         let done = Reply {

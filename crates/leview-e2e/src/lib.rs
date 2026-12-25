@@ -4,13 +4,13 @@
 //! `cargo test -p leview-e2e -- --test-threads=1`.
 
 use std::ffi::OsStr;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{JoinHandle, sleep, spawn};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
 
 use anyhow::{Context, anyhow, bail};
@@ -20,7 +20,7 @@ use serde_json::Value;
 use uiautomation::core::UICondition;
 use uiautomation::inputs::{Keyboard, Mouse, MouseButton};
 use uiautomation::patterns::{
-    UIInvokePattern, UITransformPattern, UIValuePattern, UIWindowPattern,
+    UIInvokePattern, UITogglePattern, UITransformPattern, UIValuePattern, UIWindowPattern,
 };
 use uiautomation::screenshots::Screenshot;
 use uiautomation::types::{ControlType, Point, Rect, TreeScope, UIProperty, WindowVisualState};
@@ -193,6 +193,11 @@ impl Leview {
         Ok(self.find(id)?.get_pattern::<UIInvokePattern>()?.invoke()?)
     }
 
+    /// Presses a button that stays pressed, as a screen reader does.
+    pub fn toggle(&self, id: &str) -> anyhow::Result<()> {
+        Ok(self.find(id)?.get_pattern::<UITogglePattern>()?.toggle()?)
+    }
+
     /// Clicks a control with the pointer. It refuses to if another program covers the control, so
     /// that a test never presses something of the user.
     pub fn click(&self, id: &str) -> anyhow::Result<()> {
@@ -287,6 +292,16 @@ impl Leview {
         Watch::start(self.find(id)?.get_bounding_rectangle()?)
     }
 
+    /// Watches how loud the sound is that the processes that this Leview has now give to Windows, until the end of
+    /// what it returns. It needs a sound device, and a volume above 0, which can be very low.
+    pub fn listen(&self) -> anyhow::Result<Listener> {
+        let listener = Listener::start(&children(self.process.id())?)?;
+        self.wait_for("the level of the sound", || {
+            (!listener.levels().is_empty()).then_some(())
+        })?;
+        Ok(listener)
+    }
+
     fn point_in(&self, id: &str, [across, down]: [f64; 2]) -> anyhow::Result<Point> {
         let bounds = self.find(id)?.get_bounding_rectangle()?;
         let part = |from: i32, to: i32, part: f64| from + (f64::from(to - from) * part) as i32;
@@ -341,6 +356,11 @@ impl Leview {
 
     /// Chooses a file in the Open dialog of Windows, which must be open or about to.
     pub fn choose(&self, file: &Path) -> anyhow::Result<()> {
+        self.choose_all(&[file])
+    }
+
+    /// The same with several files of a folder.
+    pub fn choose_all(&self, files: &[&Path]) -> anyhow::Result<()> {
         let class = self.automation.create_property_condition(
             UIProperty::ClassName,
             Variant::from("#32770"),
@@ -367,10 +387,18 @@ impl Leview {
                 dialog.find_first(TreeScope::Descendants, &both).ok()
             })
         };
-        let name = file.to_str().context("the path is not Unicode")?;
+        let names: Vec<_> = files
+            .iter()
+            .map(|file| file.to_str().context("the path is not Unicode"))
+            .collect::<Result<_, _>>()?;
+        // Several names have quotes around them.
+        let names = match names[..] {
+            [name] => name.to_owned(),
+            _ => format!("\"{}\"", names.join("\" \"")),
+        };
         part("1148", "Edit")?
             .get_pattern::<UIValuePattern>()?
-            .set_value(name)?;
+            .set_value(&names)?;
         part("1", "Button")?
             .get_pattern::<UIInvokePattern>()?
             .invoke()?;
@@ -386,6 +414,27 @@ impl Leview {
         on: &str,
         held: impl FnOnce() -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
+        self.drag_files(files, on, true, held)
+    }
+
+    /// Drags files over this window as [`Self::drop_files`] does, but on the control there is another small window,
+    /// where they are released. It takes no files, so they leave this Leview without being dropped.
+    pub fn drag_files_past(
+        &self,
+        files: &[&Path],
+        on: &str,
+        held: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        self.drag_files(files, on, false, held)
+    }
+
+    fn drag_files(
+        &self,
+        files: &[&Path],
+        on: &str,
+        are_dropped: bool,
+        held: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         let target = self.uncovered_point(on)?;
         let bounds = self.window()?.get_bounding_rectangle()?;
         let (left, top) = (bounds.get_left() + 60, bounds.get_top() + 120);
@@ -393,6 +442,10 @@ impl Leview {
         let mut source = Command::new("powershell.exe")
             .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(script)
+            .args(
+                (!are_dropped)
+                    .then(|| format!("-End:{},{}", target.get_x() - 30, target.get_y() - 30)),
+            )
             .args([left.to_string(), top.to_string()])
             .args(files)
             .stdout(Stdio::piped())
@@ -409,8 +462,9 @@ impl Leview {
             output.read_to_string(&mut said)?;
         }
         result?;
-        if !said.contains("ended with Copy") {
-            bail!("the files were not dropped\nUnder the pointer: {under}\nThe drag:\n{said}");
+        let end = if are_dropped { "Copy" } else { "None" };
+        if !said.contains(&format!("ended with {end}")) {
+            bail!("the drag did not end with {end}\nUnder the pointer: {under}\nThe drag:\n{said}");
         }
         Ok(())
     }
@@ -515,6 +569,29 @@ impl Leview {
     /// around it to resize it.
     pub fn screenshot(&self) -> anyhow::Result<Picture> {
         Picture::of(&self.window()?)
+    }
+
+    /// Minimises the window, or brings it back.
+    pub fn minimise(&self, minimised: bool) -> anyhow::Result<()> {
+        let state = if minimised {
+            WindowVisualState::Minimized
+        } else {
+            WindowVisualState::Normal
+        };
+        let window = self.window()?.get_pattern::<UIWindowPattern>()?;
+        Ok(window.set_window_visual_state(state)?)
+    }
+
+    /// The titles of all the windows, in alphabetical order.
+    pub fn titles(&self) -> anyhow::Result<Vec<String>> {
+        let desktop = self.automation.get_root_element()?;
+        let windows = desktop.find_all(TreeScope::Children, &self.windows()?)?;
+        let mut titles = windows
+            .iter()
+            .map(UIElement::get_name)
+            .collect::<Result<Vec<_>, _>>()?;
+        titles.sort();
+        Ok(titles)
     }
 
     /// Asks the window to close, as Alt+F4 does.
@@ -679,6 +756,91 @@ pub struct Sample {
     pub pointer: [i32; 2],
     /// The two pixels in the middle, one beside the other.
     pub middle: [[u8; 3]; 2],
+}
+
+/// How loud the sound was at one moment.
+#[derive(Clone, Copy, Debug)]
+pub struct Level {
+    /// Microseconds since 1970, as in the trace.
+    pub t_us: u64,
+    /// From 0 to 1. Nothing if no sound was playing, not even silence.
+    pub peak: Option<f32>,
+}
+
+/// Looks again and again at the level of the sound, in the background.
+pub struct Listener {
+    source: Child,
+    levels: Arc<Mutex<Vec<Level>>>,
+}
+
+impl Listener {
+    fn start(processes: &[u32]) -> anyhow::Result<Self> {
+        let processes: Vec<_> = processes.iter().map(u32::to_string).collect();
+        let mut source = Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("sound-levels.ps1"))
+            .arg(processes.join(","))
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let output = source.stdout.take().context("it says nothing")?;
+        let levels = Arc::new(Mutex::new(Vec::new()));
+        let heard = levels.clone();
+        spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                let Some((time, peak)) = line.split_once(' ') else {
+                    continue;
+                };
+                // Anything else is why it cannot go on, and then nothing is heard.
+                let Ok(t_us) = time.parse() else {
+                    eprintln!("{line}");
+                    continue;
+                };
+                let peak = peak.parse().ok();
+                heard
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(Level { t_us, peak });
+            }
+        });
+        Ok(Self { source, levels })
+    }
+
+    /// What it has seen until now, in order.
+    pub fn levels(&self) -> Vec<Level> {
+        self.levels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// What it has seen from a moment, in microseconds since 1970, until another.
+    pub fn between(&self, from: u64, until: u64) -> Vec<Level> {
+        let mut levels = self.levels();
+        levels.retain(|level| (from..until).contains(&level.t_us));
+        levels
+    }
+
+    /// The levels of the time that comes now.
+    pub fn during(&self, time: Duration) -> Vec<Level> {
+        let from = now_us();
+        sleep(time);
+        self.between(from, now_us())
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = self.source.kill();
+        let _ = self.source.wait();
+    }
+}
+
+/// Microseconds since 1970, as in the trace.
+pub fn now_us() -> u64 {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    time.map_or(0, |time| {
+        u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
+    })
 }
 
 /// How much of a control had one of the colours that it has behind the image, from 0 to 1.
