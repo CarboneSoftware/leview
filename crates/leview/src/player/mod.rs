@@ -52,6 +52,8 @@ actions!(
 pub const PLAYER: &str = "Player";
 /// The controls hide after the pointer has been still for this long.
 const STILL: Duration = Duration::from_secs(3);
+/// While they are hidden, how often the pointer is hidden again in case Windows has shown it.
+const HIDE_AGAIN: Duration = Duration::from_millis(50);
 
 /// Behind a video there is black in both themes.
 const BLACK: u32 = 0x000000;
@@ -134,6 +136,8 @@ pub struct PlayerView {
     pointer: Option<Point<Pixels>>,
     /// Hides the controls. Only while the video plays.
     hiding: Option<Task<()>>,
+    /// Keeps the pointer hidden. Only while the controls are.
+    keeping_hidden: Option<Task<()>>,
     _events: Subscription,
     _late: Task<()>,
 }
@@ -167,6 +171,7 @@ impl PlayerView {
             stirred: cx.background_executor().now(),
             pointer: None,
             hiding: None,
+            keeping_hidden: None,
             _late: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(LOADING_DELAY).await;
                 let _ = this.update(cx, |this, cx| {
@@ -229,7 +234,6 @@ impl PlayerView {
                 });
             }
             PlaybackEvent::Moved { new_second } => {
-                self.keep_pointer_hidden(window, cx);
                 // Hidden controls are only drawn for the screen reader, and that is not needed more often.
                 if self.controls_hidden && !(*new_second && window.is_a11y_active()) {
                     return;
@@ -259,6 +263,7 @@ impl PlayerView {
         trace::failure("open_failed", error);
         self.late = false;
         self.hiding = None;
+        self.keeping_hidden = None;
         self.controls_hidden = false;
         self.playback.update(cx, |playback, _| playback.end());
         // Later, because it may still be on its way to its window, which does not listen yet.
@@ -272,6 +277,7 @@ impl PlayerView {
         self.stirred = cx.background_executor().now();
         if self.controls_hidden {
             self.controls_hidden = false;
+            self.keeping_hidden = None;
             cx.notify();
         }
         if !self.playback.read(cx).is_playing() {
@@ -293,7 +299,7 @@ impl PlayerView {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.hiding = None;
                     this.controls_hidden = true;
-                    Pointer::hide(window, cx);
+                    this.keep_pointer_hidden(window, cx);
                     cx.notify();
                 });
             }));
@@ -302,10 +308,17 @@ impl PlayerView {
 
     /// Windows repeats the last message of the mouse when something changes below the pointer, such as the
     /// controls that have just gone. GPUI shows the pointer again with it and tells nobody, because it has not moved.
-    fn keep_pointer_hidden(&self, window: &Window, cx: &App) {
-        if self.controls_hidden {
-            Pointer::hide(window, cx);
-        }
+    /// The news of the video are not enough to notice: one of few frames per second has them seldom.
+    fn keep_pointer_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Pointer::hide(window, cx);
+        self.keeping_hidden = Some(cx.spawn_in(window, async move |_, cx| {
+            loop {
+                cx.background_executor().timer(HIDE_AGAIN).await;
+                if cx.update(|window, cx| Pointer::hide(window, cx)).is_err() {
+                    return;
+                }
+            }
+        }));
     }
 
     fn pointer_moved(&mut self, to: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -944,7 +957,7 @@ mod tests {
         assert!(!video.is_hidden());
         video.wait(1_100);
         assert!(video.is_hidden());
-        assert_eq!(*hidden.borrow(), 1);
+        assert!(*hidden.borrow() > 0);
         // They still say where it is, but are not drawn again for each position.
         let mut said = |ms| {
             video.event(MediaEvent::Time { ms });
@@ -1001,13 +1014,16 @@ mod tests {
             video.wait(3_100);
             assert!(video.is_hidden());
             let first = *hidden.borrow();
-            // Windows may have shown it since then, and says nothing.
-            video.say(News::Arrived);
-            video.event(MediaEvent::Time { ms: 20_100 });
-            [first, *hidden.borrow()]
+            // Windows may have shown it since then, and says nothing. Neither does the video.
+            video.wait(100);
+            let again = *hidden.borrow();
+            press(&mut video.cx, "right");
+            video.wait(1_000);
+            assert_eq!(*hidden.borrow(), again, "the controls are back");
+            [first > 0, again > first]
         };
-        assert_eq!(wait_over(|_| true), [1, 2]);
-        assert_eq!(wait_over(|_| false), [0, 0]);
+        assert_eq!(wait_over(|_| true), [true, true]);
+        assert_eq!(wait_over(|_| false), [false, false]);
     }
 
     #[gpui::test]
