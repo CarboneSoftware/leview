@@ -475,10 +475,30 @@ fn longest_blank(watched: &[leview_e2e::Coverage]) -> (Duration, f64) {
     (longest, largest)
 }
 
+/// How far from the middle a drag can start to end as far on the other side, as parts of the stage: no more than
+/// what is left of the image, which is little on a large screen, so that it can go as far as the pointer.
+fn furthest_drag(leview: &Leview) -> anyhow::Result<[f64; 2]> {
+    const FURTHEST: f64 = 0.2;
+    let middle = wait_for_exact(leview);
+    let stage = Picture::of(&leview.find("image")?)?.size();
+    let far = [0, 1].map(|axis| {
+        let stage = f64::from(stage[axis]);
+        // The pointer goes to whole pixels.
+        let left = f64::from(MAP[axis]) - f64::from(middle[axis]) - stage / 2.0 - 4.0;
+        (left / stage / 2.0).min(FURTHEST)
+    });
+    ensure!(
+        far.iter().all(|far| *far > 0.0),
+        "the image has no room to be dragged"
+    );
+    Ok(far)
+}
+
 /// Drags and pans at 100 % and checks both limits of P04/AC-3.
 fn assert_follows(leview: &Leview, when: &str) {
-    // Less than what is left of the image on each side, so that it can go as far as the pointer.
-    for (from, to) in [([0.7, 0.7], [0.3, 0.3]), ([0.3, 0.3], [0.7, 0.7])] {
+    let far = furthest_drag(leview).unwrap();
+    let [start, end] = [far.map(|part| 0.5 + part), far.map(|part| 0.5 - part)];
+    for (from, to) in [(start, end), (end, start)] {
         wait_for_exact(leview);
         leview.hover_at("image", from).unwrap();
         sleep(Duration::from_millis(200));
@@ -501,14 +521,22 @@ fn assert_follows(leview: &Leview, when: &str) {
         );
         assert!(blank <= LONGEST_BLANK, "{when}: blank for {blank:?}");
     }
-    for (key, axis, towards) in [
-        ("Right", 0, 1),
-        ("Left", 0, -1),
-        ("Down", 1, 1),
-        ("Up", 1, -1),
-    ] {
+    // Once to see whether a part is blank, and again to measure how soon it moves.
+    for (whole, (key, axis, towards)) in [true, false].into_iter().flat_map(|whole| {
+        [
+            ("Right", 0, 1),
+            ("Left", 0, -1),
+            ("Down", 1, 1),
+            ("Up", 1, -1),
+        ]
+        .map(|key| (whole, key))
+    }) {
         let before = wait_for_exact(leview);
-        let watch: Watch = leview.watch("image").unwrap();
+        let watch: Watch = if whole {
+            leview.watch("image").unwrap()
+        } else {
+            leview.watch_middle("image").unwrap()
+        };
         sleep(Duration::from_millis(100));
         let sent = leview.press_at_once(&format!("{{Ctrl}}{{{key}}}")).unwrap();
         sleep(Duration::from_millis(500));
@@ -525,7 +553,7 @@ fn assert_follows(leview: &Leview, when: &str) {
         assert!((after[axis] - before[axis]) * towards > 50, "{when}: {key}");
         assert_eq!(after[1 - axis], before[1 - axis], "{when}: {key}");
         assert!(
-            changed.is_some_and(|changed| changed < RESPONSE),
+            changed.is_some_and(|changed| whole || changed < RESPONSE),
             "{when}: {key} took {changed:?}"
         );
         assert!(blank <= LONGEST_BLANK, "{when}: blank for {blank:?}");

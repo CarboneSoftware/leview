@@ -10,7 +10,7 @@ use std::{ffi::c_void, mem, ptr};
 use leview_core::ipc::HandleValue;
 use windows::Win32::Foundation::{
     DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, FILETIME, GetHandleInformation, HANDLE,
-    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_TIMEOUT,
 };
 use windows::Win32::Storage::FileSystem::FILE_GENERIC_READ;
 use windows::Win32::System::Diagnostics::Debug::{
@@ -29,8 +29,9 @@ use windows::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetProcessTimes, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_FORCEOFFFEEDBACK,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
+    WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -298,6 +299,19 @@ pub struct Memory {
     pub peak: usize,
 }
 
+/// Whether a process goes on. One that has ended can still be opened while another program, such as the sound
+/// service of Windows, keeps a handle to it.
+pub fn is_running(process: u32) -> bool {
+    // SAFETY: a new handle that nobody else owns, and it is only asked for its state.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) else {
+            return false;
+        };
+        let process = OwnedHandle::from_raw_handle(process.0);
+        WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) == WAIT_TIMEOUT
+    }
+}
+
 pub fn memory(process: u32) -> io::Result<Memory> {
     // SAFETY: a new handle that nobody else owns, and a structure of ours with its size.
     unsafe {
@@ -333,6 +347,19 @@ mod tests {
     fn the_memory_of_a_process_is_known() {
         let memory = memory(std::process::id()).unwrap();
         assert!(memory.private > 0 && memory.peak >= memory.private / 2);
+    }
+
+    #[test]
+    fn a_process_that_has_ended_does_not_run_although_it_can_be_opened() {
+        assert!(is_running(std::process::id()));
+        // This value keeps a handle to it.
+        let mut ended = std::process::Command::new("cmd")
+            .args(["/c", "exit"])
+            .spawn()
+            .unwrap();
+        ended.wait().unwrap();
+        assert!(memory(ended.id()).is_ok());
+        assert!(!is_running(ended.id()));
     }
 
     /// It runs again in a process of its own, because the restriction cannot be undone.

@@ -173,6 +173,10 @@ fn title(file: &str) -> String {
 fn check_card(leview: &Leview, window: &UIElement, size: [f64; 2]) -> anyhow::Result<()> {
     window.set_focus()?;
     let picture = Picture::of(&leview.find_in(window, "video")?)?;
+    check_corners(&picture, window, size)
+}
+
+fn check_corners(picture: &Picture, window: &UIElement, size: [f64; 2]) -> anyhow::Result<()> {
     let [width, height] = picture.size().map(f64::from);
     let scale = (width / size[0]).min(height / size[1]);
     let shown = size.map(|side| side * scale);
@@ -736,16 +740,20 @@ fn a_video_that_plays_follows_the_window_under_its_controls() {
     let leview = Leview::start(&[fixture("long.mkv")]).unwrap();
     let window = leview.window().unwrap();
     let assert_both = |when: &str| {
-        // The controls come back, if they were hidden.
-        leview.hover_at("video", [0.5, 0.4]).unwrap();
-        leview.hover_at("video", [0.5, 0.5]).unwrap();
+        let look = || {
+            window.set_focus()?;
+            // The controls come back, if they were hidden. They hide again soon, and looking at a large screen takes
+            // long, so both things are looked for in the same picture.
+            leview.hover_at("video", [0.5, 0.4])?;
+            leview.hover_at("video", [0.5, 0.5])?;
+            let element = leview.find("video")?;
+            let picture = Picture::of(&element)?;
+            check_corners(&picture, &window, [320.0, 200.0])?;
+            check_bar(&leview, &element.get_bounding_rectangle()?, &picture)
+        };
         let mut last = Ok(());
         let right = leview.wait_for(when, || {
-            last = check_card(&leview, &window, [320.0, 200.0]).and_then(|()| {
-                let element = leview.find("video")?;
-                let whole = element.get_bounding_rectangle()?;
-                check_bar(&leview, &whole, &Picture::of(&element)?)
-            });
+            last = look();
             last.is_ok().then_some(())
         });
         assert!(right.is_ok(), "{when}: {last:?}");

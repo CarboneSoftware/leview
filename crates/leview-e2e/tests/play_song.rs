@@ -89,6 +89,27 @@ fn wait_until_plays(leview: &Leview, file: &str) {
     plays.unwrap();
 }
 
+/// The file that plays once it is not `last`: a worker says that a song sounds before the window has its name.
+#[track_caller]
+fn wait_for_another(leview: &Leview, last: Option<&String>) -> String {
+    let another = leview.wait_for("the name of another song", || {
+        playing(leview).filter(|name| last != Some(name))
+    });
+    another.unwrap()
+}
+
+/// Windows ends the workers when Leview has ended, which takes it a moment.
+#[track_caller]
+fn assert_ended(workers: &[u32]) {
+    let limit = Instant::now() + Duration::from_secs(2);
+    for worker in workers {
+        while leview_win::process::is_running(*worker) {
+            assert!(Instant::now() < limit, "{worker} lives");
+            sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 /// Waits until that many songs have sounded.
 #[track_caller]
 fn wait_until_sounds(leview: &Leview, count: usize) {
@@ -123,7 +144,7 @@ fn elapsed(leview: &Leview) -> u64 {
 fn the_fourth_song_of_a_folder_plays_and_the_fifth_follows() {
     let leview = Leview::start(&[samples().join("music/04 Marea baja.flac")]).unwrap();
     wait_until_sounds(&leview, 1);
-    assert_eq!(playing(&leview).unwrap(), "04 Marea baja.flac");
+    wait_until_plays(&leview, "04 Marea baja.flac");
     wait_for_name(&leview, "song-title", "Marea baja");
     for text in ["Los Faroles", "Costa sur"] {
         leview.find_named(text).unwrap();
@@ -196,7 +217,7 @@ fn shuffle_plays_all_once_and_repeat_says_what_comes_after() {
     let mut heard = vec![playing(&leview).unwrap()];
     for count in 2..=names.len() {
         wait_until_sounds(&leview, count);
-        heard.push(playing(&leview).unwrap());
+        heard.push(wait_for_another(&leview, heard.last()));
     }
     let different: BTreeSet<_> = heard.iter().collect();
     assert_eq!(different.len(), names.len(), "{heard:?}");
@@ -288,12 +309,7 @@ fn it_goes_on_minimised_and_ends_with_its_window() {
     assert!(!workers.is_empty());
     leview.close().unwrap();
     assert!(leview.wait_for_exit().unwrap().success());
-    for worker in workers {
-        assert!(
-            leview_win::process::memory(worker).is_err(),
-            "{worker} lives"
-        );
-    }
+    assert_ended(&workers);
 }
 
 /// FR-02/AC-1 and FR-32/AC-1: every kind of song, one after another in the same window.
@@ -324,7 +340,7 @@ fn songs_that_are_opened_together_play_one_after_another() {
     let mut heard = Vec::new();
     for count in 1..=NAMES.len() {
         wait_until_sounds(&leview, count);
-        heard.push(playing(&leview).unwrap());
+        heard.push(wait_for_another(&leview, heard.last()));
     }
     assert_eq!(heard, NAMES);
     wait_for_name(
@@ -644,9 +660,14 @@ fn every_round_of_a_shuffled_queue_has_every_song_once() {
         let mut said = Vec::new();
         for turn in 1..=names.len() {
             wait_until_sounds(&leview, round * names.len() + turn);
-            heard.push(stem(&playing(&leview).unwrap()));
-            let (rows, current) = rows(&leview);
-            assert_eq!(current, [turn], "the song that is marked");
+            // The worker says it before the window has the name and the mark.
+            let shown = leview.wait_for(&format!("the mark and the name of song {turn}"), || {
+                let (rows, current) = rows(&leview);
+                let name = stem(&playing(&leview)?);
+                (current == [turn] && rows.get(turn - 1) == Some(&name)).then_some((name, rows))
+            });
+            let (name, rows) = shown.unwrap();
+            heard.push(name);
             if turn == 1 {
                 said = rows;
             }
@@ -695,12 +716,7 @@ fn a_long_song_goes_on_minimised_and_is_silent_once_closed() {
     let workers = children(leview.process()).unwrap();
     leview.close().unwrap();
     assert!(leview.wait_for_exit().unwrap().success());
-    for worker in workers {
-        assert!(
-            leview_win::process::memory(worker).is_err(),
-            "{worker} lives"
-        );
-    }
+    assert_ended(&workers);
     let after = listener.during(Duration::from_secs(1));
     assert!(after.iter().all(|level| level.peak.is_none()), "{after:?}");
 }

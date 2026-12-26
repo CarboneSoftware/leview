@@ -15,7 +15,7 @@ use std::{env, fs, io};
 
 use anyhow::{Context, anyhow, bail};
 use leview_win::process::children;
-use leview_win::window::front_program;
+use leview_win::window::{front_program, main_screen};
 use serde_json::Value;
 use uiautomation::core::UICondition;
 use uiautomation::inputs::{Keyboard, Mouse, MouseButton};
@@ -289,7 +289,13 @@ impl Leview {
 
     /// Watches what is on screen in a control until [`Watch::stop`]. Another window in front would be in it.
     pub fn watch(&self, id: &str) -> anyhow::Result<Watch> {
-        Watch::start(self.find(id)?.get_bounding_rectangle()?)
+        Watch::start(self.find(id)?.get_bounding_rectangle()?, true)
+    }
+
+    /// The same, but only its middle, to measure how soon it changes: looking at the whole of a large screen takes so
+    /// long that it delays what is measured.
+    pub fn watch_middle(&self, id: &str) -> anyhow::Result<Watch> {
+        Watch::start(self.find(id)?.get_bounding_rectangle()?, false)
     }
 
     /// Watches how loud the sound is that the processes that this Leview has now give to Windows, until the end of
@@ -503,12 +509,14 @@ impl Leview {
         result
     }
 
-    /// Asks Windows for a window of this size, in real pixels. The window may not go below its minimum.
+    /// Asks Windows for a window of this size, in design pixels, so that what fits in it does not depend on the
+    /// scale of the screen. The window may not go below its minimum.
     pub fn resize(&self, width: f64, height: f64) -> anyhow::Result<()> {
+        let scale = f64::from(main_screen().context("there is no screen")?.scale);
         Ok(self
             .window()?
             .get_pattern::<UITransformPattern>()?
-            .resize(width, height)?)
+            .resize(width * scale, height * scale)?)
     }
 
     /// An empty file of this test, removed at its end.
@@ -862,7 +870,7 @@ impl Watch {
     /// The stage in light, in dark and in full screen.
     const BEHIND: [[u8; 3]; 3] = [[0xE3; 3], [0x10; 3], [0; 3]];
 
-    fn start(bounds: Rect) -> anyhow::Result<Self> {
+    fn start(bounds: Rect, whole: bool) -> anyhow::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let middle = [
             i32::midpoint(bounds.get_left(), bounds.get_right()),
@@ -893,7 +901,7 @@ impl Watch {
         let is_over = stop.clone();
         let coverages = spawn(move || {
             let mut coverages = Vec::new();
-            while !is_over.load(Ordering::Relaxed) {
+            while whole && !is_over.load(Ordering::Relaxed) {
                 let at = Instant::now();
                 let seen = Screenshot::capture_rect(bounds)?;
                 let width = seen.width() as usize;
@@ -954,15 +962,17 @@ fn in_front() -> String {
 /// Repeats `attempt` until it gives something or the time is over.
 fn poll<T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
     let start = Instant::now();
-    loop {
+    // Not always the same, so that it does not go at the pace of an animation and always see the same frames.
+    for more in (0..50).step_by(17).cycle() {
         if let Some(found) = attempt() {
             return Some(found);
         }
         if start.elapsed() > TIMEOUT {
-            return None;
+            break;
         }
-        sleep(INTERVAL);
+        sleep(INTERVAL + Duration::from_millis(more));
     }
+    None
 }
 
 /// The program to test: `LEVIEW_E2E_EXE` if it is set, otherwise a debug build of this source.
