@@ -11,7 +11,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 03 Play a video | done | pass | pass | review: general, security, performance; 2 review rounds (1 fix) and 1 review of the test fix; 2 test rounds. Bench medians on mains: video 1065 ms, 0.27 % of frames dropped, 186 MB. |
 | 04 Zoom and folder browsing | done | pass | pass | review: general, performance; 2 review rounds (1 fix), 1 test round. Bench medians on mains: next 12-megapixel image 17 ms, image 338 ms closed and 114 ms with a window open, video 789 ms with no frames dropped |
 | 05 Music and queue | done | pass | pass | review: general, performance, and security, which the plan did not ask for (tags, covers and a new dependency); 2 review rounds (1 fix), 2 test rounds (1 fix). Bench medians on mains: first sound 571 ms, 59 MB; image 538 ms closed and 117 ms with a window open; video 959 ms |
-| 06 Settings | pending | — | — | |
+| 06 Settings | done | self | pass | review: only by its author, no separate reviewer. Whole end-to-end suite once: 69 of 69 in 1166 s. Not checked: FR-39/AC-2 and the accent of Windows changing while Leview is open |
 | 07 Installer and Windows integration | pending | — | — | |
 | 08 Information panel | pending | — | — | |
 | 09 Remaining formats and sandbox | pending | — | — | |
@@ -91,6 +91,12 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 05: the pointer that sometimes stayed over a playing video (test note of phase 04) is hidden again while the controls are hidden, because GPUI shows it on every repeated WM_MOUSEMOVE. No unit test covers it.
 - 05: files dropped while the question about many windows is open are ignored; the design does not say what should happen.
 - 05: the window takes dropped files itself when the button is released, because `on_drop` of GPUI ignores them after a key. Files can also be dropped on the player controls.
+- 06: `cargo xtask licences` takes from `cargo tree` what goes into the program and writes `crates/leview/assets/licences.json`, which is in the repository; `cargo xtask check` fails if it is not up to date. The Rust standard library is in the list too. Texts that a crate does not bring are in `native/licences/`: those of `taffy` and `seahash` come from their repositories.
+- 06: the More menu has only Open and Settings; it is not there in full screen. Shuffle and repeat stay in the bar of a narrow music window.
+- 06: the design has no names for screen readers in the picker, nor a text for the maker: "Saturation and brightness", its value and "Back to settings" were written in both languages. The link to the repository goes under "Made by Servaltek".
+- 06: the handle of the hue has the pure hue and not the chosen colour, and the square goes to that hue, so that the rail and the square agree. The design draws both with the chosen colour.
+- 06: `unicode-segmentation` 1.14.0 (MIT or Apache-2.0) moves the text cursor by whole characters; it was already used by GPUI.
+- 06: a damaged settings file is written again with the default values as soon as it is read.
 
 ## Non-blocking review notes
 
@@ -118,4 +124,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 05 (test): `each_required_format_really_sounds` and the other sound tests need a sound device. They measure the level at the Windows audio session, not the pitch or the speakers.
 - 05 (test): not checked: Escape during a drag from another program, and a drag that leaves over another program.
 - 05 (test): the end-to-end test `a_file_opens_once_wherever_it_is_dropped` takes 167 s; its list of places can be shortened.
+- 06 (test): not checked, because it changes the settings of the computer: Windows changing its theme or its accent while Leview is open. Interface tests cover what Leview does with the news, not that Windows sends it.
+- 06 (test): writing with an input method (IME) in the text field was not tried.
+- 06: in a window of 420 px the last colour goes to a second row.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

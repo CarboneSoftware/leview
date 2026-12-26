@@ -10,16 +10,18 @@ use gpui::{
 };
 use leview_core::formats::{Family, family_of_name};
 use leview_core::open_plan::OpenPlan;
+use leview_core::settings::Preset;
 use leview_core::trace;
 use leview_win::instance::Listener;
 
+use crate::appearance::{Accents, System};
 use crate::i18n::{Language, Texts};
 use crate::opening::{FolderSource, MusicTools, Opening, Sources};
 use crate::player::{self, Pointer};
 use crate::preferences::{Preferences, Reading};
-use crate::ui::dialog;
 use crate::ui::frame::bring_to_front;
-use crate::ui::tokens::{Mode, Theme};
+use crate::ui::tokens::{Mode, Theme, preset};
+use crate::ui::{dialog, menu};
 use crate::windows::media::{self, MediaWindow};
 use crate::workers::recognise;
 
@@ -73,6 +75,7 @@ pub struct Start {
     pub files: Vec<Opening>,
     pub handed: Option<UnboundedReceiver<Handed>>,
     pub settings: Reading,
+    pub accents: Accents,
     pub pointer: Pointer,
 }
 
@@ -82,6 +85,7 @@ pub fn start(start: Start, cx: &mut App) {
         files,
         handed,
         settings,
+        accents,
         pointer,
     } = start;
     init(
@@ -89,6 +93,7 @@ pub fn start(start: Start, cx: &mut App) {
         cx,
     );
     settings.apply(cx);
+    accents.follow(cx);
     cx.set_global(pointer);
     cx.on_app_quit(|cx| {
         cx.global::<Preferences>().flush();
@@ -133,8 +138,14 @@ fn receive(mut handed: UnboundedReceiver<Handed>, cx: &mut App) {
 
 /// Everything a window needs to exist first.
 pub fn init(language: Language, cx: &mut App) {
+    let mode = Mode::from(cx.window_appearance());
+    cx.set_global(System {
+        mode,
+        language,
+        accent: None,
+    });
     cx.set_global(Texts::new(language));
-    cx.set_global(Theme::new(Mode::from(cx.window_appearance())));
+    cx.set_global(Theme::new(mode, preset(Preset::default())));
     cx.set_global(Sources::default());
     cx.set_global(FolderSource::default());
     cx.set_global(MusicTools::default());
@@ -148,6 +159,7 @@ pub fn init(language: Language, cx: &mut App) {
     cx.bind_keys(player::keys());
     cx.bind_keys(media::keys());
     cx.bind_keys(dialog::keys());
+    cx.bind_keys(menu::keys());
 }
 
 /// Opens files. Every way of opening one while Leview is running ends here.

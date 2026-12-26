@@ -2,8 +2,10 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod appearance;
 mod assets;
 mod i18n;
+mod licences;
 mod media_worker;
 mod opening;
 mod player;
@@ -28,6 +30,7 @@ use leview_win::process::{self, WORKER_ARGUMENT};
 use leview_win::window::main_screen;
 
 use crate::app::Start;
+use crate::appearance::Accents;
 use crate::opening::Opening;
 use crate::player::Pointer;
 use crate::preferences::{Reading, data_folder};
@@ -102,6 +105,7 @@ fn show(paths: Vec<PathBuf>) -> anyhow::Result<()> {
 
     // Everything that takes time to be ready starts before GPUI, and goes on while it starts.
     let settings = Reading::start();
+    let accents = Accents::start();
     let mut files = Vec::new();
     if !paths.is_empty()
         && let Some(screen) = main_screen()
@@ -118,6 +122,7 @@ fn show(paths: Vec<PathBuf>) -> anyhow::Result<()> {
         files,
         handed,
         settings,
+        accents,
         pointer: Pointer::new(move || pointer.hide_cursor_until_mouse_moves()),
     };
     Application::with_platform(platform)

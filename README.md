@@ -8,9 +8,9 @@ Made by Servaltek.
 
 ## State
 
-In development. There is no version to download yet. Today Leview shows its start screen, in light or dark
-and in Spanish or English as Windows is set. You can choose or drop a file, but it does not open any format
-yet.
+In development. There is no version to download yet. Today Leview opens images, videos and
+music, goes through the files of a folder and plays songs in a queue. The theme, the accent colour and the
+language can be changed in its settings. It does not edit anything yet.
 
 The plan is in [`docs/summary.md`](docs/summary.md).
 

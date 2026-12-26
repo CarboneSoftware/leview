@@ -8,6 +8,7 @@ mod fetch_native;
 mod fixtures;
 mod folders;
 mod icon;
+mod licences;
 mod songs;
 mod videos;
 
@@ -24,7 +25,8 @@ Commands:
   cargo xtask bench browse      Time to go to the next image of 12 megapixels. Opens windows
   cargo xtask fetch-native      Download libmpv and FFmpeg, and place them beside the program
   cargo xtask fixtures          Make and download the sample files of the tests
-  cargo xtask icon              Make the .ico of the application from its SVG";
+  cargo xtask icon              Make the .ico of the application from its SVG
+  cargo xtask licences          List what others made and check that its licences are allowed";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,6 +42,7 @@ fn main() -> ExitCode {
         ["fetch-native"] => fetch_native::run(),
         ["fixtures"] => fixtures::run(),
         ["icon"] => icon::run(),
+        ["licences"] => licences::run(false),
         _ => {
             eprintln!("{HELP}");
             return ExitCode::FAILURE;

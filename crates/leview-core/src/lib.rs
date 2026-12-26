@@ -1,5 +1,6 @@
 //! The logic of Leview that needs neither Windows nor GPUI.
 
+pub mod colour;
 mod error;
 pub mod formats;
 pub mod ipc;
@@ -10,6 +11,7 @@ pub mod queue;
 pub mod sequence;
 pub mod settings;
 pub mod text;
+pub mod text_edit;
 pub mod trace;
 pub mod viewport;
 

@@ -2,6 +2,7 @@
 
 use gpui::{
     Modifiers, PinchEvent, TestAppContext, TouchPhase, VisualTestContext, WindowAppearance, point,
+    px, size,
 };
 use leview_core::ErrorKind;
 use leview_core::viewport::Drawing;
@@ -10,8 +11,9 @@ use super::*;
 use crate::i18n::Language;
 use crate::opening::testing::{Fakes, use_fake_files};
 use crate::ui::testing::{assert_announced, focused, press};
-use crate::ui::tokens::{Mode, STRONG, space};
+use crate::ui::tokens::{Mode, STRONG, Theme, space};
 use crate::viewer::image::testing::{Shared, answer};
+use crate::windows::MIN_SIZE;
 
 fn open<'a>(
     path: Option<&str>,
@@ -61,7 +63,9 @@ fn the_start_screen_offers_to_open_a_file(cx: &mut TestAppContext) {
 fn tab_goes_through_every_control_with_its_ring(cx: &mut TestAppContext) {
     let (_, cx) = open(None, cx);
     assert!(cx.debug_bounds("focus-ring").is_none());
-    for control in ["Open…", "Minimize", "Maximize", "Close", "Open…"] {
+    for control in [
+        "Settings", "Open…", "Minimize", "Maximize", "Close", "Settings",
+    ] {
         press(cx, "tab");
         assert_eq!(focused(cx), control);
         assert!(cx.debug_bounds("focus-ring").is_some(), "{control}");
@@ -72,7 +76,7 @@ fn tab_goes_through_every_control_with_its_ring(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_chosen_file_is_shown_in_the_same_window(cx: &mut TestAppContext) {
-    for keys in ["ctrl-o", "tab enter", "tab space"] {
+    for keys in ["ctrl-o", "tab tab enter", "tab tab space"] {
         let (media, cx) = open(None, cx);
         let windows = cx.windows().len();
         press(cx, keys);
@@ -407,13 +411,54 @@ fn a_long_name_fits_in_the_smallest_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_more_menu_opens_files_and_the_settings(cx: &mut TestAppContext) {
+    let (_, cx) = open(Some(r"C:\Studio session.prproj"), cx);
+    let click = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.run_until_parked();
+        let centre = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_click(centre, Modifiers::default());
+        cx.run_until_parked();
+    };
+    // With the pointer. Another press closes it and does nothing else.
+    click(cx, "more");
+    assert_announced(cx, "Menu", "More");
+    assert_announced(cx, "MenuItem", "Open…");
+    let bounds = cx.debug_bounds("menu").unwrap();
+    let button = cx.debug_bounds("more").unwrap();
+    assert_eq!(bounds.right(), button.right());
+    cx.simulate_click(point(px(5.0), px(300.0)), Modifiers::default());
+    assert!(cx.debug_bounds("menu").is_none());
+    click(cx, "more");
+    click(cx, "more-open");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu").is_none());
+
+    // With the keyboard, which goes back to the button.
+    press(cx, "tab enter");
+    assert_eq!(focused(cx), "Open…");
+    press(cx, "up");
+    assert_eq!(focused(cx), "Settings");
+    press(cx, "down end home");
+    assert_eq!(focused(cx), "Open…");
+    press(cx, "escape");
+    assert_eq!(focused(cx), "More");
+    assert!(cx.debug_bounds("menu").is_none());
+    let windows = cx.windows().len();
+    press(cx, "enter end enter");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), windows + 1);
+}
+
+#[gpui::test]
 fn the_theme_follows_windows(cx: &mut TestAppContext) {
     let (_, cx) = open(None, cx);
     for (appearance, mode) in [
         (WindowAppearance::Dark, Mode::Dark),
         (WindowAppearance::Light, Mode::Light),
     ] {
-        cx.update(|_, cx| Theme::follow(appearance, cx));
-        assert_eq!(cx.update(|_, cx| Theme::of(cx)), Theme::new(mode));
+        cx.update(|_, cx| follow_windows(appearance, cx));
+        assert_eq!(cx.update(|_, cx| Theme::of(cx)).mode, mode);
     }
 }

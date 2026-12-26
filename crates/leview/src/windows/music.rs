@@ -17,6 +17,7 @@ use leview_core::ipc::SongInfo;
 use leview_core::queue::{Queue, Repeat};
 use leview_core::{Error, ErrorKind, sequence, trace};
 
+use super::more::more_menu;
 use super::queue_panel::{self, QueueEvent, QueuePanel};
 use crate::i18n::{t, t_with, t_with_all};
 use crate::opening::{FolderSource, MusicTools, SongSource};
@@ -26,6 +27,7 @@ use crate::player::{time, with_keys};
 use crate::ui::button::IconButton;
 use crate::ui::frame::{TitleBar, stage};
 use crate::ui::icon::{Icon, icon};
+use crate::ui::menu::MenuButton;
 use crate::ui::notice::Notice;
 use crate::ui::tokens::{BODY, DISPLAY, SUBTITLE, StyledText, Theme, radius, space};
 use crate::viewer::file_error::file_name;
@@ -78,6 +80,7 @@ struct Shown {
 
 pub struct MusicView {
     focus: FocusHandle,
+    more: Entity<MenuButton>,
     playback: Entity<Playback>,
     queue: Queue,
     /// The rest of the folder is on its way.
@@ -126,6 +129,7 @@ impl MusicView {
         let others = all.into_iter().skip(1);
         let tags = (cx.global::<MusicTools>().tags.clone())();
         let mut this = Self {
+            more: more_menu(&focus, window, cx),
             focus,
             _events: cx.subscribe_in(&playback, window, |this, _, event, window, cx| {
                 this.hear(event, window, cx);
@@ -716,7 +720,7 @@ impl Render for MusicView {
             .bg(colours.surface)
             .text(BODY)
             .text_color(colours.text)
-            .child(TitleBar::new(file_name(self.queue.current())))
+            .child(TitleBar::new(file_name(self.queue.current())).actions(self.more.clone()))
             .child(
                 div()
                     .relative()

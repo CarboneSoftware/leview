@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use futures_channel::oneshot;
 use gpui::{
     Modifiers, MouseButton, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    point,
+    point, px, size,
 };
 use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo};
 use leview_core::viewport::Drawing;
@@ -17,6 +17,7 @@ use crate::media_worker::News;
 use crate::opening::testing::{FakeFolder, FakeWorker, Fakes, use_fake_files};
 use crate::ui::testing::{assert_announced, can_press, focused, press};
 use crate::viewer::image::testing::{Shared, answer_openings, pixels};
+use crate::windows::MIN_SIZE;
 use crate::workers::Frame;
 
 struct Folder<'a> {
@@ -182,6 +183,8 @@ fn the_keys_go_through_the_folder(cx: &mut TestAppContext) {
         assert_eq!(window.title(), title, "{keys}");
     }
     // While a control has the focus, the arrows are its own.
+    press(window.cx, "tab");
+    assert_eq!(focused(window.cx), "More");
     press(window.cx, "tab");
     assert_eq!(focused(window.cx), "Previous");
     press(window.cx, "right");

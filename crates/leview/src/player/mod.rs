@@ -29,10 +29,12 @@ use crate::ui::button::{Button, ButtonKind, IconButton};
 use crate::ui::focus::CONTROL;
 use crate::ui::frame::TitleBar;
 use crate::ui::icon::Icon;
+use crate::ui::menu::MenuButton;
 use crate::ui::notice::Notice;
 use crate::ui::tokens::{BODY, StyledText, Theme, size as sizes, space};
 use crate::viewer::file_error::file_name;
 use crate::viewer::image::LOADING_DELAY;
+use crate::windows::more::more_menu;
 
 actions!(
     player,
@@ -123,6 +125,8 @@ enum Message {
 
 pub struct PlayerView {
     focus: FocusHandle,
+    more: Entity<MenuButton>,
+    _more: Subscription,
     name: SharedString,
     playback: Entity<Playback>,
     /// It has taken long enough to say that it is opening.
@@ -159,7 +163,11 @@ impl PlayerView {
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
             .detach();
         let playback = cx.new(|cx| Playback::new(worker, news, sound, cx));
+        let more = more_menu(&focus, window, cx);
         let mut this = Self {
+            // The controls stay while it is open, and for a while after it closes.
+            _more: cx.observe_in(&more, window, |this, _, window, cx| this.stir(window, cx)),
+            more,
             focus,
             name: file_name(&path),
             _events: cx.subscribe_in(&playback, window, Self::hear),
@@ -288,7 +296,15 @@ impl PlayerView {
                 loop {
                     cx.background_executor().timer(left).await;
                     let now = cx.background_executor().now();
-                    let Ok(still) = this.read_with(cx, |this, _| now - this.stirred) else {
+                    let still = this.read_with(cx, |this, cx| {
+                        let is_choosing = this.more.read(cx).is_open();
+                        if is_choosing {
+                            Duration::ZERO
+                        } else {
+                            now - this.stirred
+                        }
+                    });
+                    let Ok(still) = still else {
                         return;
                     };
                     left = STILL.saturating_sub(still);
@@ -348,7 +364,8 @@ impl PlayerView {
     /// Everything over the picture.
     fn chrome(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let title = (!window.is_fullscreen()).then(|| TitleBar::new(self.name.clone()));
+        let title = (!window.is_fullscreen())
+            .then(|| TitleBar::new(self.name.clone()).actions(self.more.clone()));
         div()
             .debug_selector(|| "player-controls".to_owned())
             .absolute()

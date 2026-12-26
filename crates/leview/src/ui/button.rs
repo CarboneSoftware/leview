@@ -1,9 +1,12 @@
 //! Buttons with a border and a text, and those of a bar, which have only an icon or a word.
 
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, Rgba, Role,
-    SharedString, StatefulInteractiveElement, Styled, Toggled, Window, div, px,
+    AccessibleAction, App, ClickEvent, InteractiveElement, IntoElement, KeyboardClickEvent,
+    ParentElement, RenderOnce, Rgba, Role, SharedString, StatefulInteractiveElement, Styled,
+    Toggled, Window, div, px,
 };
 
 use super::announced::disabled;
@@ -22,7 +25,7 @@ const SMALL_ICON: f32 = 16.0;
 /// Size of the icon that goes before a text.
 const LEADING_ICON: f32 = 18.0;
 
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// What a button is for. The main one, one per view at most, carries the accent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,7 +98,7 @@ impl Button {
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_click = Some(Box::new(handler));
+        self.on_click = Some(Rc::new(handler));
         self
     }
 }
@@ -187,7 +190,9 @@ impl RenderOnce for Button {
                     .aria_keyshortcuts(keys.clone())
                     .tooltip(Tooltip::builder(self.label, Some(keys)))
             })
-            .when_some(self.on_click, |button, handler| button.on_click(handler))
+            .when_some(self.on_click, |button, press| {
+                button.on_click(move |event, window, cx| press(event, window, cx))
+            })
             .children(focus_ring(
                 &focus,
                 BORDER + RING,
@@ -216,6 +221,7 @@ pub struct IconButton {
     main: bool,
     active: bool,
     pressed: Option<bool>,
+    expanded: Option<bool>,
     disabled: bool,
     unseen: bool,
     on_click: Option<ClickHandler>,
@@ -242,6 +248,7 @@ impl IconButton {
             main: false,
             active: false,
             pressed: None,
+            expanded: None,
             disabled: false,
             unseen: false,
             on_click: None,
@@ -278,6 +285,12 @@ impl IconButton {
         self
     }
 
+    /// One that opens a menu, and whether it is open.
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.expanded = Some(expanded);
+        self
+    }
+
     /// One that stays pressed until it is pressed again. Then it is also active.
     pub fn toggled(mut self, pressed: bool) -> Self {
         self.pressed = Some(pressed);
@@ -293,7 +306,7 @@ impl IconButton {
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_click = Some(Box::new(handler));
+        self.on_click = Some(Rc::new(handler));
         self
     }
 }
@@ -384,7 +397,25 @@ impl RenderOnce for IconButton {
             .cursor_pointer()
             .hover(|style| style.bg(look.hover))
             .active(|style| style.bg(look.pressed))
-            .when_some(self.on_click, |button, handler| button.on_click(handler))
+            .when_some(
+                self.expanded.zip(self.on_click.clone()),
+                |button, (expanded, press)| {
+                    let action = if expanded {
+                        AccessibleAction::Collapse
+                    } else {
+                        AccessibleAction::Expand
+                    };
+                    button
+                        .aria_expanded(expanded)
+                        .on_a11y_action(action, move |_, window, cx| {
+                            let event = ClickEvent::Keyboard(KeyboardClickEvent::default());
+                            press(&event, window, cx);
+                        })
+                },
+            )
+            .when_some(self.on_click, |button, press| {
+                button.on_click(move |event, window, cx| press(event, window, cx))
+            })
             .children(focus_ring(&focus, border + RING, corner + RING, window, cx))
             .into_any_element()
     }

@@ -78,11 +78,12 @@ fn tab_gives_each_control_the_ring_and_its_role_and_name_are_known() {
     leview.hover("open").unwrap();
     sleep(Duration::from_millis(500));
     let controls = [
+        ("settings", expected("Configuración", "Settings")),
         ("open", expected("Abrir…", "Open…")),
         ("window-minimise", expected("Minimizar", "Minimize")),
         ("window-maximise", expected("Maximizar", "Maximize")),
         ("window-close", expected("Cerrar", "Close")),
-        ("open", expected("Abrir…", "Open…")),
+        ("settings", expected("Configuración", "Settings")),
     ];
     for (id, name) in controls {
         let before = ring_pixels(&leview, id).unwrap();

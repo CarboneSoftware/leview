@@ -7,12 +7,14 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AccessibleAction, Anchor, App, Bounds, CursorStyle, DispatchPhase, Entity, HitboxBehavior,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, px, relative,
+    MouseUpEvent, ParentElement, Pixels, RenderOnce, Rgba, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, linear_color_stop,
+    linear_gradient, px, relative,
 };
 
+use super::colour_picker::handle;
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
-use super::tokens::{StyledText, Theme, radius, space};
+use super::tokens::{StyledText, Theme, colour, radius, space};
 
 /// Height of the part that answers to the pointer.
 pub const HEIGHT: f32 = 20.0;
@@ -25,6 +27,12 @@ const RING: f32 = KNOB_BORDER + 1.0 + space::S2;
 /// The mark under the pointer, and where it is.
 const MARK: [f32; 2] = [2.0, 12.0];
 const MARK_TOP: f32 = 4.0;
+/// The rail of the hues and its knob, which are thicker.
+const RAINBOW: f32 = 8.0;
+const RAINBOW_KNOB: f32 = 16.0;
+const HUES: [u32; 7] = [
+    0xFF0000, 0xFFFF00, 0x00FF00, 0x00FFFF, 0x0000FF, 0xFF00FF, 0xFF0000,
+];
 /// Least distance from the label to the edges of the window.
 const LABEL_MARGIN: f32 = space::S8;
 
@@ -107,6 +115,8 @@ pub struct Slider {
     text: SharedString,
     /// The text for the point under the pointer, and how far above the rail it goes.
     hover: Option<(HoverText, f32)>,
+    /// The colour of the knob, if the rail is that of the hues.
+    rainbow: Option<Rgba>,
     on_change: ChangeHandler,
 }
 
@@ -159,8 +169,15 @@ impl Slider {
             value: scale.clamp(value),
             text,
             hover: None,
+            rainbow: None,
             on_change: Rc::new(on_change),
         }
+    }
+
+    /// Makes it the rail of the hues, whose knob has this colour.
+    pub fn rainbow(mut self, knob: Rgba) -> Self {
+        self.rainbow = Some(knob);
+        self
     }
 
     /// Shows a text for the point under the pointer, `above` design pixels over the rail.
@@ -199,6 +216,24 @@ fn line(thickness: f32) -> gpui::Div {
         .rounded(px(radius::FULL))
 }
 
+/// A rail with every hue.
+fn hues() -> impl IntoElement {
+    let last = HUES.len() - 2;
+    line(RAINBOW)
+        .w_full()
+        .flex()
+        .children(HUES.windows(2).enumerate().map(|(place, pair)| {
+            let [from, to] = [(pair[0], 0.0), (pair[1], 1.0)]
+                .map(|(hue, at)| linear_color_stop(colour(hue), at));
+            div()
+                .flex_1()
+                .h_full()
+                .bg(linear_gradient(90.0, from, to))
+                .when(place == 0, |part| part.rounded_l(px(radius::FULL)))
+                .when(place == last, |part| part.rounded_r(px(radius::FULL)))
+        }))
+}
+
 impl RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Theme {
@@ -211,6 +246,7 @@ impl RenderOnce for Slider {
             value,
             text,
             hover,
+            rainbow,
             on_change,
         } = self;
         let state = window.use_keyed_state((id, 1_usize), cx, |_, _| State::default());
@@ -270,8 +306,12 @@ impl RenderOnce for Slider {
             .relative()
             .w_full()
             .h(px(HEIGHT))
-            .child(line(TRACK).w_full().bg(colours.line_strong))
-            .child(line(FILL).left_0().w(relative(filled)).bg(accent.ui))
+            .map(|rail| match rainbow {
+                Some(_) => rail.child(hues()),
+                None => rail
+                    .child(line(TRACK).w_full().bg(colours.line_strong))
+                    .child(line(FILL).left_0().w(relative(filled)).bg(accent.ui)),
+            })
             .when_some(hovered, |rail, at| {
                 rail.child(
                     div()
@@ -285,19 +325,25 @@ impl RenderOnce for Slider {
                         .bg(colours.text),
                 )
             })
-            .child(
-                div()
-                    .absolute()
-                    .left(relative(filled))
-                    .ml(px(-KNOB / 2.0))
-                    .top(px((HEIGHT - KNOB) / 2.0))
-                    .size(px(KNOB))
-                    .rounded(px(radius::FULL))
-                    .border(px(KNOB_BORDER))
-                    .border_color(colours.surface)
-                    .bg(accent.ui)
-                    .children(focus_ring(&focus, RING, radius::FULL, window, cx)),
-            )
+            .child({
+                let (knob, side) = match rainbow {
+                    Some(colour) => (handle(RAINBOW_KNOB, colour), RAINBOW_KNOB),
+                    None => {
+                        let knob = div()
+                            .absolute()
+                            .size(px(KNOB))
+                            .rounded(px(radius::FULL))
+                            .border(px(KNOB_BORDER))
+                            .border_color(colours.surface)
+                            .bg(accent.ui);
+                        (knob, KNOB)
+                    }
+                };
+                knob.left(relative(filled))
+                    .ml(px(-side / 2.0))
+                    .top(px((HEIGHT - side) / 2.0))
+                    .children(focus_ring(&focus, RING, radius::FULL, window, cx))
+            })
             .child(pointer(state, scale, on_change))
             .when_some(hovered.zip(hover), |rail, (at, (text, above))| {
                 rail.child(hover_label(at, text(scale.value(f64::from(at))), above, cx))

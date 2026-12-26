@@ -2,6 +2,7 @@
 
 use std::num::NonZeroIsize;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AccessibleAction, AnyElement, App, ClickEvent, Div, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -9,6 +10,7 @@ use gpui::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use super::button::IconButton;
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
 use super::icon::{Icon, icon};
 use super::tokens::{BODY, STRONG, StyledText, Theme, size, space};
@@ -36,14 +38,14 @@ pub fn stage(cx: &App) -> Div {
 /// A title bar with a view below it, which takes the rest of the window.
 #[derive(IntoElement)]
 pub struct WindowFrame {
-    title: SharedString,
+    bar: TitleBar,
     body: AnyElement,
 }
 
 impl WindowFrame {
-    pub fn new(title: SharedString, body: impl IntoElement) -> Self {
+    pub fn new(bar: TitleBar, body: impl IntoElement) -> Self {
         Self {
-            title,
+            bar,
             body: body.into_any_element(),
         }
     }
@@ -59,7 +61,7 @@ impl RenderOnce for WindowFrame {
             .bg(colours.surface)
             .text(BODY)
             .text_color(colours.text)
-            .child(TitleBar::new(self.title))
+            .child(self.bar)
             .child(div().flex().flex_1().min_h_0().child(self.body))
     }
 }
@@ -68,22 +70,43 @@ impl RenderOnce for WindowFrame {
 #[derive(IntoElement)]
 pub struct TitleBar {
     title: SharedString,
+    back: Option<IconButton>,
+    actions: Option<AnyElement>,
 }
 
 impl TitleBar {
     pub fn new(title: SharedString) -> Self {
-        Self { title }
+        Self {
+            title,
+            back: None,
+            actions: None,
+        }
+    }
+
+    /// A button before the name, to leave what is on screen.
+    pub fn back(mut self, button: IconButton) -> Self {
+        self.back = Some(button);
+        self
+    }
+
+    /// What goes before the buttons of the window.
+    pub fn actions(mut self, actions: impl IntoElement) -> Self {
+        self.actions = Some(actions.into_any_element());
+        self
     }
 }
 
 impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let has_back = self.back.is_some();
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(space::S4))
             .h(px(size::TITLE_BAR))
+            .when(self.back.is_some(), |bar| bar.pl(px(space::S4)))
+            .children(self.back)
             .child(
                 // Only this part moves the window. GPUI takes the first area under the pointer, so an area
                 // around the buttons would hide theirs.
@@ -93,7 +116,7 @@ impl RenderOnce for TitleBar {
                     .min_w_0()
                     .h_full()
                     .items_center()
-                    .pl(px(space::S16))
+                    .when(!has_back, |bar| bar.pl(px(space::S16)))
                     .window_control_area(WindowControlArea::Drag)
                     .child(
                         div()
@@ -104,6 +127,7 @@ impl RenderOnce for TitleBar {
                             .child(text!(self.title)),
                     ),
             )
+            .children(self.actions)
             .child(div().flex().flex_none().ml(px(space::S4)).children(
                 WindowControl::ALL.map(|control| control.render(window, cx).into_any_element()),
             ))

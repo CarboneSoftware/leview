@@ -6,15 +6,22 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, text,
 };
 
+use super::settings;
 use crate::app::OpenFiles;
 use crate::i18n::{t, t_with};
-use crate::ui::button::{Button, ButtonKind};
+use crate::ui::button::{Button, ButtonKind, IconButton};
 use crate::ui::icon::{Icon, icon};
 use crate::ui::tokens::{CAPTION, DISPLAY, StyledText, Theme, radius, space};
 
 /// Icons that say which kinds of file Leview opens.
 const KIND_ICON: f32 = 28.0;
 const DROP_ICON: f32 = 40.0;
+
+/// The start screen has no menu, so its bar opens the settings.
+pub fn settings_button(cx: &App) -> IconButton {
+    IconButton::new("settings", Icon::Settings, t(cx, "menu-settings"))
+        .on_click(|_, _, cx| settings::open(cx))
+}
 
 pub fn start_screen(cx: &App) -> impl IntoElement {
     let colours = Theme::of(cx).colours;

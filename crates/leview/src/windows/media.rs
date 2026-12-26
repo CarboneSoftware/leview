@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use futures_channel::mpsc::Receiver;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, DispatchPhase, Div, DragMoveEvent, Empty, Entity,
+    AnyElement, App, AppContext, Context, DispatchPhase, Div, DragMoveEvent, Empty, Entity,
     ExternalPaths, FileDropEvent, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
     MouseUpEvent, ParentElement, PathPromptOptions, Render, SharedString, Size, Styled,
-    Subscription, Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, actions, canvas, div, prelude::FluentBuilder, px, size,
+    Subscription, Task, Window, WindowBackgroundAppearance, actions, canvas, div,
+    prelude::FluentBuilder,
 };
 use leview_core::formats::{Family, family_of_name};
 use leview_core::open_plan::OpenPlan;
@@ -20,9 +20,12 @@ use leview_core::{Error, ErrorKind, picture, trace};
 use leview_win::window::Screen;
 
 use super::bar::bar;
+use super::more::more_menu;
 use super::music::{MusicEvent, MusicView, Songs};
-use super::start::{drop_screen, start_screen};
+use super::start::{drop_screen, settings_button, start_screen};
+use super::{APP_NAME, window_options};
 use crate::app::{self, FocusNext, FocusPrevious, OpenFiles, Origin};
+use crate::appearance::follow_windows;
 use crate::i18n::t_with;
 use crate::media_worker::News;
 use crate::opening::{FolderSource, MusicTools, Opening, Playing, Source, Sources, received};
@@ -30,8 +33,9 @@ use crate::player::playback::{Playback, Sound};
 use crate::player::{FullScreen, LeaveFullScreen, PlayOrPause, PlayerEvent, PlayerView};
 use crate::ui::dialog::Dialog;
 use crate::ui::focus::CONTROL;
-use crate::ui::frame::{WindowFrame, bring_to_front, stage};
-use crate::ui::tokens::{Theme, size as sizes};
+use crate::ui::frame::{TitleBar, WindowFrame, bring_to_front, stage};
+use crate::ui::menu::MenuButton;
+use crate::ui::tokens::size as sizes;
 use crate::viewer::file_error::{file_error, file_name};
 use crate::viewer::image::{ImageSource, ImageView, LOADING_DELAY, loading, whole_stage};
 use crate::workers::{Opened, Pending};
@@ -42,8 +46,6 @@ actions!(
         Previous, Next, ZoomIn, ZoomOut, PanLeft, PanRight, PanUp, PanDown
     ]
 );
-
-const APP_NAME: &str = "Leview";
 
 /// The key contexts of a window with a file, and of one without a player.
 const FILE: &str = "File";
@@ -76,8 +78,7 @@ pub fn keys() -> Vec<KeyBinding> {
     ]
 }
 
-/// First sizes, reduced to fit the screen, and the smallest one. In design pixels. The first one is for the start
-/// screen and for songs.
+/// First sizes, reduced to fit the screen. In design pixels. The first one is for the start screen and for songs.
 pub const START_SIZE: Size<f32> = Size {
     width: 960.0,
     height: 640.0,
@@ -85,10 +86,6 @@ pub const START_SIZE: Size<f32> = Size {
 const MEDIA_SIZE: Size<f32> = Size {
     width: 1280.0,
     height: 800.0,
-};
-const MIN_SIZE: Size<f32> = Size {
-    width: 420.0,
-    height: 480.0,
 };
 
 /// The real pixels that the first window will have for its image in this screen. It is known before the
@@ -160,6 +157,8 @@ struct Question {
 
 pub struct MediaWindow {
     focus: FocusHandle,
+    /// That of an image or an error. The players have their own.
+    more: Entity<MenuButton>,
     /// Without one it is the start screen.
     file: Option<OpenFile>,
     /// What opens the images of the window, from the first one on.
@@ -199,20 +198,7 @@ impl MediaWindow {
         init: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut App,
     ) {
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(first_size.width), px(first_size.height)),
-                cx,
-            ))),
-            window_min_size: Some(size(px(MIN_SIZE.width), px(MIN_SIZE.height))),
-            titlebar: Some(TitlebarOptions {
-                title: Some(APP_NAME.into()),
-                appears_transparent: true,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+        let options = window_options(first_size, APP_NAME.into(), cx);
         let opening = cx.open_window(options, move |window, cx| {
             // The first frame is on screen when the second one starts.
             window.on_next_frame(|window, _| {
@@ -240,7 +226,7 @@ impl MediaWindow {
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_window_appearance(window, |_, window, cx| {
-            Theme::follow(window.appearance(), cx);
+            follow_windows(window.appearance(), cx);
         })
         .detach();
         // While the user was somewhere else, the folder may have changed.
@@ -262,6 +248,7 @@ impl MediaWindow {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
+            more: more_menu(&focus, window, cx),
             focus,
             file: None,
             images: None,
@@ -896,7 +883,8 @@ impl Render for MediaWindow {
                 Some(files) => drop_screen(files.paths().len(), cx).into_any_element(),
                 None => start_screen(cx).into_any_element(),
             };
-            let frame = WindowFrame::new(APP_NAME.into(), stage(cx).child(screen));
+            let bar = TitleBar::new(APP_NAME.into()).actions(settings_button(cx));
+            let frame = WindowFrame::new(bar, stage(cx).child(screen));
             return self.whole(frame, cx);
         };
         let is_late = file.change.as_ref().is_some_and(|change| change.late);
@@ -925,7 +913,8 @@ impl Render for MediaWindow {
             .min_w_0()
             .child(view)
             .child(bar(image.as_ref(), can_go, window, cx));
-        self.whole(WindowFrame::new(name, body), cx)
+        let title = TitleBar::new(name).actions(self.more.clone());
+        self.whole(WindowFrame::new(title, body), cx)
     }
 }
 

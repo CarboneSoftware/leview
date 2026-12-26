@@ -25,6 +25,7 @@ Run them from the repository root. Phase 01 creates them unless another phase is
 | Sample files and all of the above checks | `cargo xtask check` (`--no-e2e` skips the end-to-end tests) |
 | Measure speed and memory | `cargo xtask bench <scenario>`: `image`, `video`, `audio`, `browse`. Opens windows |
 | Make the icon after changing `leview.svg` | `cargo xtask icon` |
+| List the licences after changing a dependency | `cargo xtask licences` |
 | Build the installer | `cargo xtask dist` (phase 07) |
 | Rehearse a release | `cargo xtask release <version> --dry-run` (phase 07) |
 

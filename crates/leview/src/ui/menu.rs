@@ -1,0 +1,302 @@
+//! A button of a title bar that opens a menu under it. Design: `*-more`.
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    App, AppContext, ClickEvent, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyBinding, KeyDownEvent, ParentElement, Render, Role, StatefulInteractiveElement, Styled,
+    Subscription, Window, actions, anchored, deferred, div, point, px,
+};
+
+use super::button::IconButton;
+use super::focus::{CONTROL, focus_ring};
+use super::icon::{Icon, icon};
+use super::tokens::{BODY, CAPTION, StyledText, Theme, radius, size, space};
+use crate::app::{FocusNext, FocusPrevious};
+use crate::i18n::t;
+
+actions!(menu, [Close]);
+
+/// The key context of an open menu.
+const MENU: &str = "Menu";
+const WIDTH: f32 = 240.0;
+const ITEM_HEIGHT: f32 = 36.0;
+const ITEM_ICON: f32 = 18.0;
+/// From the top of the button to that of the menu, which touches the title bar.
+const TOP: f32 = size::ICON_BUTTON + (size::TITLE_BAR - size::ICON_BUTTON) / 2.0;
+
+pub fn keys() -> Vec<KeyBinding> {
+    vec![KeyBinding::new("escape", Close, Some(MENU))]
+}
+
+/// Something that a menu does.
+#[derive(Clone, Copy)]
+pub struct Item {
+    /// Also the identifier that UI Automation reports.
+    pub id: &'static str,
+    pub icon: Icon,
+    /// The keys of its text and of the name of its shortcut.
+    pub label: &'static str,
+    pub shortcut: Option<&'static str>,
+    pub act: fn(&mut Window, &mut App),
+}
+
+#[derive(Clone, Copy)]
+pub enum Entry {
+    Item(Item),
+    Separator,
+}
+
+/// The button and its menu.
+pub struct MenuButton {
+    id: &'static str,
+    icon: Icon,
+    label: &'static str,
+    /// Each item, with its focus.
+    entries: Vec<(Entry, FocusHandle)>,
+    /// That of the menu.
+    focus: FocusHandle,
+    /// That of the view, which has it again after an item is chosen with the pointer.
+    view: FocusHandle,
+    /// While it is open, what has the focus when it closes.
+    back: Option<FocusHandle>,
+    _events: [Subscription; 2],
+}
+
+impl MenuButton {
+    /// `label` is the key of its text, and `view` the focus of the view where it is.
+    pub fn new(
+        id: &'static str,
+        icon: Icon,
+        label: &'static str,
+        entries: &[Entry],
+        view: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        cx.new(|cx: &mut Context<Self>| {
+            let focus = cx.focus_handle();
+            Self {
+                id,
+                icon,
+                label,
+                entries: entries
+                    .iter()
+                    .map(|entry| (*entry, cx.focus_handle()))
+                    .collect(),
+                _events: [
+                    // Something else has it now, or the menu is not on screen any more.
+                    cx.on_focus_out(&focus, window, |this, _, _, cx| {
+                        this.back = None;
+                        cx.notify();
+                    }),
+                    cx.observe_window_activation(window, |this, window, cx| {
+                        if !window.is_window_active() {
+                            this.close(window, cx);
+                        }
+                    }),
+                ],
+                focus,
+                view: view.clone(),
+                back: None,
+            }
+        })
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.back.is_some()
+    }
+
+    fn open(&mut self, by_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let button = window.focused(cx).filter(|_| by_keyboard);
+        self.back = Some(button.unwrap_or_else(|| self.view.clone()));
+        window.focus(&self.focus, cx);
+        if by_keyboard {
+            self.move_to(|_, _| 0, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(back) = self.back.take() {
+            window.focus(&back, cx);
+            cx.notify();
+        }
+    }
+
+    fn press(&mut self, by_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_open() {
+            self.close(window, cx);
+        } else {
+            self.open(by_keyboard, window, cx);
+        }
+    }
+
+    fn choose(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(window, cx);
+        // Later, when the view has the focus and this menu is not busy.
+        window.defer(cx, move |window, cx| (item.act)(window, cx));
+    }
+
+    /// Takes the focus to the item that `to` says, from the place of the one that has it and how many there are.
+    fn move_to(
+        &self,
+        to: impl FnOnce(Option<usize>, usize) -> usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(entry, _)| matches!(entry, Entry::Item(_)))
+            .map(|(_, focus)| focus)
+            .collect();
+        let at = items.iter().position(|focus| focus.is_focused(window));
+        if let Some(focus) = items.get(to(at, items.len())) {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn press_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let to: fn(Option<usize>, usize) -> usize = match event.keystroke.key.as_str() {
+            "down" => |at, count| at.map_or(0, |at| (at + 1) % count),
+            "up" => |at, count| at.map_or(count - 1, |at| (at + count - 1) % count),
+            "home" => |_, _| 0,
+            "end" => |_, count| count - 1,
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.move_to(to, window, cx);
+    }
+
+    fn menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = Theme::of(cx);
+        let colours = theme.colours;
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .map(|(entry, focus)| match entry {
+                Entry::Item(item) => self.item(*item, focus, window, cx).into_any_element(),
+                Entry::Separator => div()
+                    .h(px(1.0))
+                    .mx(px(space::S8))
+                    .my(px(space::S4))
+                    .bg(colours.line)
+                    .into_any_element(),
+            })
+            .collect();
+        div()
+            .id("menu")
+            .debug_selector(|| "menu".to_owned())
+            .role(Role::Menu)
+            .accessibility_id("menu")
+            .aria_label(t(cx, self.label))
+            .track_focus(&self.focus)
+            // The keys of the menu are not shortcuts of the view.
+            .key_context(format!("{MENU} {CONTROL}").as_str())
+            .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
+            .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.close(window, cx)))
+            .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| this.close(window, cx)))
+            .on_key_down(cx.listener(Self::press_key))
+            .occlude()
+            .absolute()
+            .top(px(TOP))
+            .right_0()
+            .flex()
+            .flex_col()
+            .min_w(px(WIDTH))
+            .p(px(space::S4))
+            .bg(colours.raised)
+            .border_1()
+            .border_color(colours.line)
+            .rounded(px(radius::PANEL))
+            .shadow(theme.shadow())
+            .text(BODY)
+            .text_color(colours.text)
+            .children(entries)
+    }
+
+    fn item(
+        &self,
+        item: Item,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colours = Theme::of(cx).colours;
+        let label = t(cx, item.label);
+        let shortcut = item.shortcut.map(|keys| t(cx, keys));
+        div()
+            .id(item.id)
+            .debug_selector(|| item.id.to_owned())
+            .role(Role::MenuItem)
+            .accessibility_id(item.id)
+            .aria_label(label.clone())
+            .when_some(shortcut.clone(), |item, keys| item.aria_keyshortcuts(keys))
+            .track_focus(focus)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(space::S12))
+            .min_h(px(ITEM_HEIGHT))
+            .p(px(space::S8))
+            .rounded(px(radius::CONTROL))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|style| style.bg(colours.hover))
+            .active(|style| style.bg(colours.pressed))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.choose(item, window, cx);
+            }))
+            .child(icon(item.icon, ITEM_ICON, colours.text))
+            .child(label)
+            .children(shortcut.map(|keys| {
+                div()
+                    .ml_auto()
+                    .pl(px(space::S16))
+                    .text(CAPTION)
+                    .text_color(colours.text_2)
+                    .child(keys)
+            }))
+            // Inside, because the items touch each other.
+            .children(focus_ring(focus, 0.0, radius::CONTROL, window, cx))
+    }
+}
+
+impl Render for MenuButton {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_open = self.is_open();
+        let press = cx.listener(|this, event: &ClickEvent, window, cx| {
+            this.press(event.is_keyboard(), window, cx);
+        });
+        let button = IconButton::new(self.id, self.icon, t(cx, self.label))
+            .active(is_open)
+            .expanded(is_open)
+            // It would be over the menu.
+            .unseen(is_open)
+            .on_click(press);
+        let wrap = div().relative().flex_none().child(button);
+        if !is_open {
+            return wrap;
+        }
+        let whole = window.viewport_size();
+        // A press anywhere else closes it, and does nothing more.
+        let behind = div()
+            .id("menu-behind")
+            .occlude()
+            .w(whole.width)
+            .h(whole.height)
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                this.close(window, cx);
+            }));
+        wrap.child(deferred(
+            anchored().position(point(px(0.0), px(0.0))).child(behind),
+        ))
+        .child(deferred(self.menu(window, cx)).with_priority(1))
+    }
+}

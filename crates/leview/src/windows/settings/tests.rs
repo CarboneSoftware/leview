@@ -1,0 +1,187 @@
+//! The settings with other windows around.
+
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, size};
+
+use super::*;
+use crate::app;
+use crate::i18n::Language;
+use crate::licences::Licences;
+use crate::ui::testing::{announced, assert_announced, focused, press};
+use crate::ui::tokens::Mode;
+
+fn windows(cx: &TestAppContext) -> Vec<WindowHandle<SettingsWindow>> {
+    let all = cx.windows().into_iter();
+    all.filter_map(|window| window.downcast()).collect()
+}
+
+fn show(cx: &mut TestAppContext) -> VisualTestContext {
+    cx.update(|cx| {
+        app::init(Language::English, cx);
+        open(cx);
+        // Twice before there is a window.
+        open(cx);
+    });
+    cx.run_until_parked();
+    let windows = windows(cx);
+    assert_eq!(windows.len(), 1);
+    let mut cx = VisualTestContext::from_window(windows[0].into(), cx);
+    cx.simulate_accessibility_activation();
+    cx
+}
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    cx.run_until_parked();
+    let centre = cx.debug_bounds(id).unwrap().center();
+    cx.simulate_click(centre, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn settings(cx: &mut VisualTestContext) -> leview_core::settings::Settings {
+    cx.update(|_, cx| Preferences::of(cx))
+}
+
+#[gpui::test]
+fn there_is_only_one_window(cx: &mut TestAppContext) {
+    let mut settings = show(cx);
+    settings.update(|_, cx| open(cx));
+    settings.run_until_parked();
+    assert_eq!(windows(&settings).len(), 1);
+}
+
+#[gpui::test]
+fn each_choice_is_used_at_once(cx: &mut TestAppContext) {
+    let mut cx = show(cx);
+    let cx = &mut cx;
+    click(cx, "theme-dark");
+    assert_eq!(settings(cx).theme, ThemeChoice::Dark);
+    assert_eq!(cx.update(|_, cx| Theme::of(cx)).mode, Mode::Dark);
+
+    click(cx, "accent-red");
+    let red = preset(Preset::Red);
+    assert_eq!(
+        cx.update(|_, cx| Theme::of(cx)),
+        Theme::new(Mode::Dark, red)
+    );
+
+    click(cx, "language-spanish");
+    assert_eq!(settings(cx).language, LanguageChoice::Spanish);
+    assert_announced(cx, "RadioGroup", "Idioma");
+    assert_eq!(cx.window_title().as_deref(), Some("Configuración - Leview"));
+    click(cx, "language-english");
+    assert_eq!(cx.window_title().as_deref(), Some("Settings - Leview"));
+}
+
+#[gpui::test]
+fn a_colour_of_the_user_begins_with_the_one_there_was(cx: &mut TestAppContext) {
+    let mut cx = show(cx);
+    let cx = &mut cx;
+    click(cx, "accent-red");
+    assert!(cx.debug_bounds("colour-picker").is_none());
+    click(cx, "accent-custom");
+    let red = preset(Preset::Red);
+    assert_eq!(settings(cx).accent, AccentChoice::Custom { hex: red });
+
+    let shade = cx.debug_bounds("colour-shade").unwrap();
+    let corner = point(shade.right() - px(0.1), shade.top() + px(0.1));
+    cx.simulate_mouse_down(corner, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(corner, MouseButton::Left, Modifiers::default());
+    let AccentChoice::Custom { hex } = settings(cx).accent else {
+        panic!("it is not a colour of the user");
+    };
+    assert_ne!(hex, red);
+    assert_eq!(cx.update(|_, cx| appearance::accent(cx)), hex);
+
+    // The accent of Windows leaves it aside, and comes back to it.
+    click(cx, "accent-windows");
+    assert_eq!(settings(cx).accent, AccentChoice::Windows);
+    assert!(cx.debug_bounds("colour-picker").is_none());
+    click(cx, "accent-windows");
+    assert_eq!(settings(cx).accent, AccentChoice::Custom { hex });
+    assert!(cx.debug_bounds("colour-picker").is_some());
+    click(cx, "accent-windows");
+    click(cx, "accent-blue");
+    let name = Preset::Blue;
+    assert_eq!(settings(cx).accent, AccentChoice::Preset { name });
+}
+
+#[gpui::test]
+fn the_keyboard_reaches_everything_and_brings_it_into_view(cx: &mut TestAppContext) {
+    let mut cx = show(cx);
+    let cx = &mut cx;
+    cx.simulate_resize(size(px(420.0), px(480.0)));
+    cx.run_until_parked();
+    let mut reached = Vec::new();
+    for _ in 0..6 {
+        press(cx, "tab");
+        reached.push(focused(cx));
+    }
+    assert_eq!(
+        reached,
+        [
+            "System",
+            "Teal",
+            "Use Windows accent colour",
+            "System",
+            "github.com/CarboneSoftware/leview",
+            "Third-party licences",
+        ]
+    );
+    cx.run_until_parked();
+    let button = cx.debug_bounds("about-licences").unwrap();
+    assert!(button.bottom() <= px(480.0), "{button:?}");
+    assert!(button.right() <= px(420.0), "{button:?}");
+}
+
+#[gpui::test]
+fn about_says_who_made_it(cx: &mut TestAppContext) {
+    let mut cx = show(cx);
+    let cx = &mut cx;
+    assert_announced(cx, "Label", &format!("Leview {VERSION}"));
+    assert_announced(cx, "Label", "Made by Servaltek");
+    click(cx, "language-spanish");
+    assert_announced(cx, "Label", "Hecho por Servaltek");
+}
+
+#[gpui::test]
+fn the_licence_of_each_component_can_be_read(cx: &mut TestAppContext) {
+    let mut cx = show(cx);
+    let cx = &mut cx;
+    click(cx, "about-licences");
+    let is_read = |cx: &mut VisualTestContext, start: &str| {
+        let mut all = announced(cx).into_iter();
+        all.any(|(_, name)| name.contains(start))
+    };
+    let gpl = "The GNU General Public License is a free, copyleft license";
+    assert!(!is_read(cx, gpl));
+    // With the pointer.
+    click(cx, "licence-libmpv-0.42.0");
+    assert!(is_read(cx, "GNU GENERAL PUBLIC LICENSE"));
+    click(cx, "licence-libmpv-0.42.0");
+    assert!(!is_read(cx, "GNU GENERAL PUBLIC LICENSE"));
+    // With the keyboard, from the button that goes back.
+    press(cx, "shift-tab");
+    assert_eq!(focused(cx), "Back to settings");
+    press(cx, "tab");
+    assert_eq!(focused(cx), "libmpv 0.42.0");
+    press(cx, "down enter");
+    assert_eq!(focused(cx), "FFmpeg 9.1");
+    assert!(is_read(cx, "GNU GENERAL PUBLIC LICENSE"));
+    press(cx, "end");
+    cx.run_until_parked();
+    let last = Licences::all().components.last().unwrap();
+    assert_eq!(focused(cx), format!("{} {}", last.name, last.version));
+    let id: &str = format!("licence-{}-{}", last.name, last.version).leak();
+    let (row, whole) = (
+        cx.debug_bounds(id).unwrap(),
+        cx.debug_bounds("licences").unwrap(),
+    );
+    assert!(
+        row.bottom() <= whole.bottom(),
+        "{row:?} is out of {whole:?}"
+    );
+    press(cx, "home");
+    cx.run_until_parked();
+    assert_eq!(focused(cx), "libmpv 0.42.0");
+    click(cx, "licences-back");
+    assert_announced(cx, "RadioGroup", "Theme");
+}

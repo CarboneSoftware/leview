@@ -2,19 +2,73 @@
 
 pub mod announced;
 pub mod button;
+pub mod choice;
+pub mod colour_picker;
 pub mod dialog;
 pub mod focus;
 pub mod frame;
 pub mod icon;
+pub mod link;
+pub mod menu;
 pub mod notice;
 pub mod slider;
+pub mod switch;
+pub mod text_field;
 pub mod tokens;
 pub mod tooltip;
 
 #[cfg(test)]
 pub mod testing {
-    use gpui::{KeyUpEvent, Keystroke, VisualTestContext};
+    use gpui::{
+        AnyView, AppContext, Context, FocusHandle, InteractiveElement, IntoElement, KeyUpEvent,
+        Keystroke, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div,
+        px,
+    };
     use serde_json::Value;
+
+    use super::tokens::space;
+    use crate::app::{self, FocusNext};
+    use crate::i18n::Language;
+
+    /// A window with one view, which Tab goes through.
+    struct Host {
+        focus: FocusHandle,
+        view: AnyView,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .track_focus(&self.focus)
+                .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+                .size_full()
+                .p(px(space::S24))
+                .child(self.view.clone())
+        }
+    }
+
+    /// Opens a window with the view that `view` makes.
+    pub fn show<V: Render>(
+        cx: &mut TestAppContext,
+        view: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+    ) -> (gpui::Entity<V>, &mut VisualTestContext) {
+        cx.update(|cx| app::init(Language::English, cx));
+        let mut shown = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| view(window, cx));
+            shown = Some(view.clone());
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            // Only in the active one something hears that it has the focus.
+            window.activate_window();
+            Host {
+                focus,
+                view: view.into(),
+            }
+        });
+        cx.simulate_accessibility_activation();
+        (shown.unwrap(), cx)
+    }
 
     /// Presses and releases keys. A button acts when its key is released, and GPUI's
     /// `simulate_keystrokes` never releases them.

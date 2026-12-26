@@ -42,6 +42,7 @@ impl Language {
 
 /// The texts in the language in use.
 pub struct Texts {
+    language: Language,
     bundle: FluentBundle<FluentResource>,
 }
 
@@ -57,7 +58,11 @@ impl Texts {
         let resource = FluentResource::try_new(language.source().to_owned())
             .unwrap_or_else(|(valid_part, _)| valid_part);
         let _ = bundle.add_resource(resource);
-        Self { bundle }
+        Self { language, bundle }
+    }
+
+    pub fn language(&self) -> Language {
+        self.language
     }
 
     fn get(&self, key: &str, args: Option<&FluentArgs>) -> SharedString {

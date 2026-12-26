@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use gpui::{App, BoxShadow, FontFeatures, FontWeight, Global, Rgba, Styled, WindowAppearance, px};
+use leview_core::settings::Preset;
 
 /// Theme in use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,7 +156,7 @@ colours! {
     }
 }
 
-/// Accents offered in Settings. The first one is the default.
+/// Accents offered in Settings, in the order of [`Preset`].
 pub const ACCENT_PRESETS: [(&str, u32); 9] = [
     ("Teal", 0x017F89),
     ("Blue", 0x2872CF),
@@ -167,6 +168,16 @@ pub const ACCENT_PRESETS: [(&str, u32); 9] = [
     ("Green", 0x078443),
     ("Graphite", 0x727272),
 ];
+
+/// An accent of Leview, as `0xRRGGBB`.
+pub const fn preset(name: Preset) -> u32 {
+    ACCENT_PRESETS[name as usize].1
+}
+
+/// A colour that is data and not part of the design, such as one that the user can choose.
+pub fn colour(value: u32) -> Rgba {
+    hex(value)
+}
 
 impl Accent {
     /// Works out the accent colours of `0xRRGGBB`, so that text and controls stay legible with any
@@ -331,11 +342,12 @@ pub struct Theme {
 impl Global for Theme {}
 
 impl Theme {
-    pub fn new(mode: Mode) -> Self {
+    /// `accent` is `0xRRGGBB`.
+    pub fn new(mode: Mode, accent: u32) -> Self {
         Self {
             mode,
             colours: Palette::of(mode),
-            accent: Accent::derive(ACCENT_PRESETS[0].1, mode),
+            accent: Accent::derive(accent, mode),
         }
     }
 
@@ -349,15 +361,6 @@ impl Theme {
             BoxShadow::new(px(0.0), px(space::S2), self.colours.shadow.into())
                 .blur_radius(px(space::S8)),
         ]
-    }
-
-    /// Repaints every window if Windows changed between light and dark.
-    pub fn follow(appearance: WindowAppearance, cx: &mut App) {
-        let mode = Mode::from(appearance);
-        if cx.global::<Self>().mode != mode {
-            cx.set_global(Self::new(mode));
-            cx.refresh_windows();
-        }
     }
 }
 
@@ -484,7 +487,7 @@ mod tests {
     fn colours_match_the_design() {
         let design = design();
         for (mode, name) in [(Light, "light"), (Dark, "dark")] {
-            let theme = Theme::new(mode);
+            let theme = Theme::new(mode, preset(Preset::default()));
             let mut ours = theme.colours.named();
             ours.extend(theme.accent.named());
             let expected = design["color"][name].as_object().unwrap();
@@ -508,6 +511,9 @@ mod tests {
             )
             .collect();
         assert_eq!(Value::from(ours), design()["accentPresets"]);
+        for (preset, (name, _)) in Preset::ALL.into_iter().zip(ACCENT_PRESETS) {
+            assert_eq!(format!("{preset:?}"), name);
+        }
     }
 
     #[test]
@@ -585,6 +591,33 @@ mod tests {
                     expected[name][field].as_f64().unwrap(),
                     "{name}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn everything_is_legible_with_any_accent() {
+        let rgb = |colour: Rgba| accent::split(u32::from(colour) >> 8);
+        let extremes = [0xFFFFFF, 0x000000, 0xFFF7C2];
+        for value in ACCENT_PRESETS
+            .map(|(_, value)| value)
+            .into_iter()
+            .chain(extremes)
+        {
+            for mode in [Light, Dark] {
+                let Theme {
+                    colours, accent, ..
+                } = Theme::new(mode, value);
+                for fill in [accent.fill, accent.fill_hover, accent.fill_pressed] {
+                    let contrast = accent::contrast(rgb(accent.on_fill), rgb(fill));
+                    assert!(contrast >= 4.5, "{value:06X} {mode:?}: text {contrast}");
+                }
+                for background in [colours.stage, colours.surface, colours.raised] {
+                    let ui = accent::contrast(rgb(accent.ui), rgb(background));
+                    let text = accent::contrast(rgb(accent.text), rgb(background));
+                    assert!(ui >= 3.0, "{value:06X} {mode:?}: controls {ui}");
+                    assert!(text >= 4.5, "{value:06X} {mode:?}: links {text}");
+                }
             }
         }
     }

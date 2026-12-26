@@ -8,8 +8,10 @@ use std::{env, thread};
 
 use futures_channel::oneshot;
 use gpui::{App, Global};
-use leview_core::settings::{self, Settings};
+use leview_core::settings::{self, Read, Settings};
 use leview_core::trace;
+
+use crate::appearance;
 
 /// Changes closer than this, such as those of a slider, are written only once.
 const REST: Duration = Duration::from_millis(400);
@@ -66,6 +68,7 @@ impl Reading {
                     let settings = self.settings.await.ok();
                     cx.update(|cx| {
                         cx.global_mut::<Preferences>().arrive(settings);
+                        appearance::apply(cx);
                         cx.refresh_windows();
                     });
                 })
@@ -87,12 +90,15 @@ pub fn data_folder() -> Option<PathBuf> {
 }
 
 fn serve(path: &std::path::Path, sender: oneshot::Sender<Settings>, tasks: &Receiver<Task>) {
-    let mut settings = match Settings::read(path) {
-        Ok(settings) => settings,
+    let Read {
+        mut settings,
+        is_damaged,
+    } = match Settings::read(path) {
+        Ok(read) => read,
         Err(error) => return trace::failure("settings_failed", &error),
     };
     let _ = sender.send(settings);
-    let mut is_saved = true;
+    let mut is_saved = !is_damaged;
     loop {
         let task = if is_saved {
             tasks.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -152,7 +158,7 @@ impl Preferences {
         }
     }
 
-    /// Changes them for the next windows, and for the next time that Leview starts.
+    /// Changes them for every window, and for the next time that Leview starts.
     pub fn change(cx: &mut App, change: impl FnOnce(&mut Settings)) {
         let this = cx.global_mut::<Self>();
         let before = this.settings;
@@ -166,6 +172,7 @@ impl Preferences {
             if let Some(tasks) = &this.tasks {
                 let _ = tasks.send(Task::Save(change));
             }
+            appearance::apply(cx);
         }
     }
 
@@ -199,6 +206,8 @@ mod tests {
     use leview_core::settings::TimeDisplay;
 
     use super::*;
+    use crate::app;
+    use crate::i18n::Language;
 
     #[gpui::test]
     fn the_last_of_many_changes_is_written(cx: &mut TestAppContext) {
@@ -216,6 +225,7 @@ mod tests {
         };
         // The user changes something before the file is read.
         cx.update(|cx| {
+            app::init(Language::English, cx);
             reading.apply(cx);
             assert!(Preferences::are_coming(cx));
             for volume in 0..=30 {
@@ -228,12 +238,36 @@ mod tests {
         cx.run_until_parked();
 
         settings.volume = 30;
-        assert_eq!(Settings::read(&path).unwrap(), settings);
+        assert_eq!(Settings::read(&path).unwrap().settings, settings);
         cx.update(|cx| {
             assert!(!Preferences::are_coming(cx));
             assert_eq!(Preferences::of(cx), settings);
             cx.set_global(Preferences::default());
         });
+        thread.join().unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_is_replaced() {
+        let folder = env::temp_dir().join(format!("leview-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(settings::FILE);
+        std::fs::write(&path, "{\"volume\":").unwrap();
+        let (sender, mut read) = oneshot::channel();
+        let (tasks, received) = mpsc::channel();
+        let file = path.clone();
+        let thread = thread::spawn(move || serve(&file, sender, &received));
+        let (done, wait) = mpsc::channel();
+        tasks.send(Task::Finish(done)).unwrap();
+        wait.recv().unwrap();
+        assert_eq!(read.try_recv().unwrap(), Some(Settings::default()));
+        let read = Settings::read(&path).unwrap();
+        assert_eq!(
+            (read.settings, read.is_damaged),
+            (Settings::default(), false)
+        );
+        drop(tasks);
         thread.join().unwrap();
         std::fs::remove_dir_all(folder).unwrap();
     }

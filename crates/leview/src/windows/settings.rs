@@ -1,0 +1,417 @@
+//! The settings, which every window follows at once. There is only one window with them. Design: `settings-*`.
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Global,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString, Size,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+};
+use leview_core::settings::{AccentChoice, LanguageChoice, Preset, ThemeChoice};
+use leview_core::trace;
+
+use super::licences::LicencesView;
+use super::{APP_NAME, window_options};
+use crate::app::{FocusNext, FocusPrevious};
+use crate::appearance::{self, follow_windows};
+use crate::i18n::{Texts, t};
+use crate::preferences::Preferences;
+use crate::ui::button::{Button, IconButton};
+use crate::ui::choice::{Custom, Segments, Swatches};
+use crate::ui::colour_picker::{ColourPicker, Picked};
+use crate::ui::frame::{TitleBar, WindowFrame, bring_to_front};
+use crate::ui::icon::Icon;
+use crate::ui::link::Link;
+use crate::ui::switch::Switch;
+use crate::ui::tokens::{CAPTION, STRONG, StyledText, Theme, colour, preset, space};
+
+const SIZE: Size<f32> = Size {
+    width: 840.0,
+    height: 924.0,
+};
+/// In a narrower window, the name of each section goes over it.
+const NARROW: f32 = 640.0;
+const NAME_WIDTH: f32 = 176.0;
+const SEGMENTS_WIDTH: f32 = 360.0;
+const SECTION_PADDING: f32 = 20.0;
+
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const THEMES: [(ThemeChoice, &str); 3] = [
+    (ThemeChoice::Light, "theme-light"),
+    (ThemeChoice::Dark, "theme-dark"),
+    (ThemeChoice::System, "theme-system"),
+];
+const LANGUAGES: [(LanguageChoice, &str); 3] = [
+    (LanguageChoice::System, "language-system"),
+    (LanguageChoice::Spanish, "language-spanish"),
+    (LanguageChoice::English, "language-english"),
+];
+
+/// The key of the name of each accent, which is also its identifier.
+const fn name_of(accent: Preset) -> &'static str {
+    match accent {
+        Preset::Teal => "accent-teal",
+        Preset::Blue => "accent-blue",
+        Preset::Violet => "accent-violet",
+        Preset::Magenta => "accent-magenta",
+        Preset::Red => "accent-red",
+        Preset::Orange => "accent-orange",
+        Preset::Olive => "accent-olive",
+        Preset::Green => "accent-green",
+        Preset::Graphite => "accent-graphite",
+    }
+}
+
+/// The window is on its way, so that nobody asks for another one.
+struct Opening;
+
+impl Global for Opening {}
+
+/// Opens the settings, or brings their window to the front if there is one.
+pub fn open(cx: &mut App) {
+    let mut windows = cx.windows().into_iter();
+    if let Some(window) = windows.find_map(|window| window.downcast::<SettingsWindow>()) {
+        let shown = window.update(cx, |_, window, _| {
+            window.activate_window();
+            bring_to_front(window);
+        });
+        if let Err(error) = shown {
+            trace::failure("window_failed", &error);
+        }
+        return;
+    }
+    if cx.has_global::<Opening>() {
+        return;
+    }
+    cx.set_global(Opening);
+    let options = window_options(SIZE, title(cx), cx);
+    let opening = cx.open_window(options, |window, cx| {
+        cx.new(|cx| SettingsWindow::new(window, cx))
+    });
+    cx.spawn(async move |cx| {
+        if let Err(error) = opening.await {
+            trace::failure("window_failed", &error);
+        }
+        cx.update(|cx| cx.remove_global::<Opening>());
+    })
+    .detach();
+}
+
+fn title(cx: &App) -> SharedString {
+    format!("{} - {APP_NAME}", t(cx, "settings-title")).into()
+}
+
+pub struct SettingsWindow {
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    /// Those of the sections, and the last one where the keyboard was.
+    sections: [FocusHandle; 4],
+    revealed: Option<usize>,
+    /// While a colour of the user is chosen.
+    picker: Option<(Entity<ColourPicker>, Subscription)>,
+    /// The accent to go back to when that of Windows is not used any more.
+    before_windows: AccentChoice,
+    licences: Option<Entity<LicencesView>>,
+}
+
+impl SettingsWindow {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_window_appearance(window, |_, window, cx| {
+            follow_windows(window.appearance(), cx);
+        })
+        .detach();
+        // Not while it is drawn: Windows would leave the title as it was.
+        cx.observe_global_in::<Texts>(window, |_, window, cx| window.set_window_title(&title(cx)))
+            .detach();
+        // The control that had it may be gone.
+        cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
+            .detach();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut this = Self {
+            focus,
+            scroll: ScrollHandle::new(),
+            sections: std::array::from_fn(|_| cx.focus_handle()),
+            revealed: None,
+            picker: None,
+            before_windows: AccentChoice::default(),
+            licences: None,
+        };
+        this.follow_accent(window, cx);
+        this
+    }
+
+    /// Shows the picker only while a colour of the user is chosen, and with that colour.
+    fn follow_accent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let AccentChoice::Custom { hex } = Preferences::of(cx).accent else {
+            self.picker = None;
+            return;
+        };
+        if let Some((picker, _)) = &self.picker {
+            picker.update(cx, |picker, cx| picker.follow(hex, cx));
+            return;
+        }
+        let picker = ColourPicker::new(hex, window, cx);
+        let picked = cx.subscribe_in(&picker, window, |this, _, Picked(hex), window, cx| {
+            this.choose_accent(AccentChoice::Custom { hex: *hex }, window, cx);
+        });
+        self.picker = Some((picker, picked));
+    }
+
+    fn choose_accent(&mut self, accent: AccentChoice, window: &mut Window, cx: &mut Context<Self>) {
+        Preferences::change(cx, |settings| settings.accent = accent);
+        self.follow_accent(window, cx);
+        cx.notify();
+    }
+
+    fn use_windows_accent(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let accent = if on {
+            self.before_windows = Preferences::of(cx).accent;
+            AccentChoice::Windows
+        } else {
+            self.before_windows
+        };
+        self.choose_accent(accent, window, cx);
+    }
+
+    fn show_licences(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.licences = shown.then(|| LicencesView::new(cx));
+        // The button that was pressed goes away.
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn theme(&self, cx: &mut Context<Self>) -> Div {
+        let chosen = Preferences::of(cx).theme;
+        let place = THEMES.iter().position(|(theme, _)| *theme == chosen);
+        let choice = Segments::new(
+            "theme",
+            t(cx, "settings-theme"),
+            THEMES.map(|(_, name)| (name, t(cx, name))).into(),
+            place.unwrap_or_default(),
+            |place, _, cx| {
+                Preferences::change(cx, |settings| settings.theme = THEMES[place].0);
+            },
+        );
+        div().max_w(px(SEGMENTS_WIDTH)).child(choice)
+    }
+
+    fn language(&self, cx: &mut Context<Self>) -> Div {
+        let chosen = Preferences::of(cx).language;
+        let place = LANGUAGES
+            .iter()
+            .position(|(language, _)| *language == chosen);
+        let choice = Segments::new(
+            "language",
+            t(cx, "settings-language"),
+            LANGUAGES.map(|(_, name)| (name, t(cx, name))).into(),
+            place.unwrap_or_default(),
+            |place, _, cx| {
+                Preferences::change(cx, |settings| settings.language = LANGUAGES[place].0);
+            },
+        );
+        div().max_w(px(SEGMENTS_WIDTH)).child(choice)
+    }
+
+    fn accent(&self, cx: &mut Context<Self>) -> Div {
+        let accent = Preferences::of(cx).accent;
+        let colours = Preset::ALL.map(|accent| {
+            let name = name_of(accent);
+            (name, t(cx, name), colour(preset(accent)))
+        });
+        let chosen = match accent {
+            AccentChoice::Preset { name } => Preset::ALL.iter().position(|this| *this == name),
+            AccentChoice::Custom { .. } => Some(Preset::ALL.len()),
+            AccentChoice::Windows => None,
+        };
+        let custom = Custom {
+            id: "accent-custom",
+            label: t(cx, "accent-custom"),
+        };
+        let this = cx.weak_entity();
+        let swatches = Swatches::new(
+            "accent",
+            t(cx, "settings-accent"),
+            colours.into(),
+            custom,
+            chosen,
+            move |place, window, cx| {
+                let accent = Preset::ALL.get(place).map_or_else(
+                    // It begins with the colour that there is, and the user changes it.
+                    || AccentChoice::Custom {
+                        hex: appearance::accent(cx),
+                    },
+                    |name| AccentChoice::Preset { name: *name },
+                );
+                let _ = this.update(cx, |this, cx| this.choose_accent(accent, window, cx));
+            },
+        );
+        let this = cx.weak_entity();
+        let windows = Switch::new(
+            "accent-windows",
+            t(cx, "accent-windows"),
+            accent == AccentChoice::Windows,
+            move |on, window, cx| {
+                let _ = this.update(cx, |this, cx| this.use_windows_accent(on, window, cx));
+            },
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S12))
+            .child(swatches)
+            .children(self.picker.as_ref().map(|(picker, _)| picker.clone()))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap(px(space::S16))
+                    .child(div().min_w_0().child(t(cx, "accent-windows")))
+                    .child(windows),
+            )
+    }
+
+    fn about(&self, cx: &mut Context<Self>) -> Div {
+        let version = SharedString::from(format!("{APP_NAME} {VERSION}"));
+        let maker = t(cx, "about-maker");
+        // A screen reader reads the whole text, and it is copied as one.
+        let line = |id: &'static str, text: SharedString| {
+            div()
+                .id(id)
+                .debug_selector(|| id.to_owned())
+                .role(Role::Label)
+                .accessibility_id(id)
+                .aria_value(text.clone())
+                .child(text)
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .justify_between()
+            .gap(px(space::S12))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(space::S4))
+                    .child(line("about-version", version).tabular())
+                    .child(
+                        line("about-maker", maker)
+                            .text(CAPTION)
+                            .text_color(Theme::of(cx).colours.text_2),
+                    )
+                    .child(div().pt(px(space::S4)).child(Link::new(
+                        "about-repository",
+                        REPOSITORY.trim_start_matches("https://").into(),
+                        REPOSITORY,
+                    ))),
+            )
+            .child(
+                Button::new("about-licences", t(cx, "about-licences")).on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| this.show_licences(true, window, cx),
+                )),
+            )
+    }
+
+    fn sections(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let is_narrow = window.viewport_size().width < px(NARROW);
+        let line = Theme::of(cx).colours.line;
+        let contents = [
+            ("settings-theme", self.theme(cx)),
+            ("settings-accent", self.accent(cx)),
+            ("settings-language", self.language(cx)),
+            ("settings-about", self.about(cx)),
+        ];
+        // Tab may take the focus to a section that is out of view.
+        let focused = self
+            .sections
+            .iter()
+            .position(|section| section.contains_focused(window, cx));
+        if focused != self.revealed {
+            self.revealed = focused;
+            if let Some(place) = focused.filter(|_| window.last_input_was_keyboard()) {
+                self.scroll.scroll_to_item(place);
+            }
+        }
+        let last = contents.len() - 1;
+        let sections = contents
+            .into_iter()
+            .zip(&self.sections)
+            .enumerate()
+            .map(|(place, ((name, content), focus))| {
+                let heading = div()
+                    .id(name)
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .aria_label(t(cx, name))
+                    .flex_none()
+                    .text(STRONG)
+                    .when(!is_narrow, |heading| heading.w(px(NAME_WIDTH)))
+                    .child(t(cx, name));
+                div()
+                    .track_focus(focus)
+                    .flex()
+                    .flex_none()
+                    .when(is_narrow, |section| section.flex_col())
+                    .gap(px(space::S24))
+                    .py(px(SECTION_PADDING))
+                    .when(place < last, |section| {
+                        section.border_b_1().border_color(line)
+                    })
+                    .child(heading)
+                    .child(content.min_w_0().map(|content| {
+                        if is_narrow {
+                            content.w_full()
+                        } else {
+                            content.flex_1()
+                        }
+                    }))
+            })
+            .collect::<Vec<_>>();
+        div()
+            .id("settings")
+            .debug_selector(|| "settings".to_owned())
+            .track_scroll(&self.scroll)
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .size_full()
+            .px(px(space::S24))
+            .pb(px(space::S8))
+            .children(sections)
+            .into_any_element()
+    }
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (bar, body) = match &self.licences {
+            None => (
+                TitleBar::new(t(cx, "settings-title")),
+                self.sections(window, cx),
+            ),
+            Some(licences) => {
+                let back = IconButton::new("licences-back", Icon::Previous, t(cx, "licences-back"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.show_licences(false, window, cx);
+                    }));
+                (
+                    TitleBar::new(t(cx, "about-licences")).back(back),
+                    licences.clone().into_any_element(),
+                )
+            }
+        };
+        div()
+            .track_focus(&self.focus)
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+            .size_full()
+            .child(WindowFrame::new(bar, body))
+    }
+}
+
+#[cfg(test)]
+mod tests;
