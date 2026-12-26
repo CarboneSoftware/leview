@@ -2,7 +2,7 @@
 
 Status: in progress
 Mode: Default · Checkpoints: Run to the end · Sessions: One session · Pull requests: None (new local repository)
-Base: main · Branch: main
+Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 
 | Phase | Status | Review | Test | Notes |
 | --- | --- | --- | --- | --- |
@@ -108,7 +108,7 @@ Base: main · Branch: main
 - 04: `crates/leview/src/viewer/image.rs` (`drawn`) — if an image prepared in advance is moved or deleted before its first zoom, it stays blurred when zoomed and nothing tells the user why.
 - 04: `architecture.md:237` says that the worker decodes the full picture for the first `render` after `use_prefetched`; in the code the UI process sends `open` again. The table of the image worker also lacks `close`.
 - 04 (performance): one Next from an animation to a 12-megapixel JPEG is not covered by `bench browse`, because nothing is prepared next to an animation.
-- 04 (test): `the_controls_and_the_pointer_hide_when_it_is_still_and_come_back_when_it_moves` (`crates/leview-e2e/tests/play_video.rs:386`, FR-21/AC-5) failed once in 8 runs, because the pointer was still shown over the timeline; cause unknown. It made the only full `cargo xtask check` of the phase stop; afterwards the whole end-to-end suite passed, 41 of 41.
+- 04 (test): `the_controls_and_the_pointer_hide_when_it_is_still_and_come_back_when_it_moves` (`crates/leview-e2e/tests/play_video.rs:386`, FR-21/AC-5) failed once in 8 runs, because the pointer was still shown over the timeline. Cause found after phase 05: the pointer was hidden again only with the news of the video's time, so it could be seen for up to 1 s; now it is hidden again every 50 ms while the controls are hidden. It made the only full `cargo xtask check` of the phase stop; afterwards the whole end-to-end suite passed, 41 of 41.
 - 04 (test): not checked: the comparison of the bar with the design by eye in the final build, the speed of `animated.webp` on screen, a touchpad and a second monitor.
 - 05: `a_file_that_cannot_be_opened_does_not_stop_the_way` (`crates/leview-e2e/tests/browse.rs:129`) failed once, because a click on Previous never reached the browsing code, and then passed 7 times. The review found no cause in the program or the test. If it returns, look for the `input` event of `browse()` in the trace and record the pointer position after the release; do not add a retry.
 - 05: `crates/leview-core/src/queue.rs:214` — if Next is pressed before the first song has played for 1 s and every later song fails, the queue goes to the first playable song of the folder, not back to the one that was opened.
@@ -118,3 +118,4 @@ Base: main · Branch: main
 - 05 (test): `each_required_format_really_sounds` and the other sound tests need a sound device. They measure the level at the Windows audio session, not the pitch or the speakers.
 - 05 (test): not checked: Escape during a drag from another program, and a drag that leaves over another program.
 - 05 (test): the end-to-end test `a_file_opens_once_wherever_it_is_dropped` takes 167 s; its list of places can be shortened.
+- After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.
