@@ -23,17 +23,20 @@ use super::bar::bar;
 use super::more::more_menu;
 use super::music::{MusicEvent, MusicView, Songs};
 use super::start::{drop_screen, settings_button, start_screen};
-use super::{APP_NAME, window_options};
-use crate::app::{self, FocusNext, FocusPrevious, OpenFiles, Origin};
+use super::{APP_NAME, default_app, window_options};
+use crate::app::{self, FocusNext, FocusPrevious, OpenFiles, Origin, Underway};
 use crate::appearance::follow_windows;
-use crate::i18n::t_with;
+use crate::default_app::{DefaultApp, is_everything};
+use crate::i18n::{t, t_with};
 use crate::media_worker::News;
 use crate::opening::{FolderSource, MusicTools, Opening, Playing, Source, Sources, received};
 use crate::player::playback::{Playback, Sound};
 use crate::player::{FullScreen, LeaveFullScreen, PlayOrPause, PlayerEvent, PlayerView};
+use crate::preferences::Preferences;
 use crate::ui::dialog::Dialog;
 use crate::ui::focus::CONTROL;
 use crate::ui::frame::{TitleBar, WindowFrame, bring_to_front, stage};
+use crate::ui::icon::Icon;
 use crate::ui::menu::MenuButton;
 use crate::ui::tokens::size as sizes;
 use crate::viewer::file_error::{file_error, file_name};
@@ -155,6 +158,22 @@ struct Question {
     focus: FocusHandle,
 }
 
+/// The offer to make Leview the default application.
+struct Offer {
+    focus: FocusHandle,
+    stage: Stage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// It says what to do.
+    Steps,
+    /// Windows Settings is open. When the user comes back, Windows is asked how it was left.
+    Away,
+    /// It says how it was left.
+    Outcome,
+}
+
 pub struct MediaWindow {
     focus: FocusHandle,
     /// That of an image or an error. The players have their own.
@@ -171,6 +190,7 @@ pub struct MediaWindow {
     /// The files that the user is holding over the window.
     held_files: Option<ExternalPaths>,
     question: Option<Question>,
+    offer: Option<Offer>,
 }
 
 impl MediaWindow {
@@ -185,8 +205,9 @@ impl MediaWindow {
             if from_outside {
                 bring_to_front(window);
             }
-            if let Some(file) = file {
-                media.show(file, window, cx);
+            match file {
+                Some(file) => media.show(file, window, cx),
+                None => media.consider_offer(window, cx),
             }
         };
         Self::open_with(first_size, show, cx);
@@ -210,8 +231,11 @@ impl MediaWindow {
                 media
             })
         });
+        let underway = Underway::new(cx);
         cx.spawn(async move |cx| {
-            if let Err(error) = opening.await {
+            let opened = opening.await;
+            drop(underway);
+            if let Err(error) = opened {
                 trace::failure("window_failed", &error);
                 cx.update(|cx| {
                     // Without a window nothing would ever close the program.
@@ -233,13 +257,26 @@ impl MediaWindow {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.read_folder(window, cx);
+                this.come_back(cx);
             }
+        })
+        .detach();
+        cx.observe_global_in::<DefaultApp>(window, |this, window, cx| {
+            this.consider_offer(window, cx);
+            this.follow_default_app(cx);
+        })
+        .detach();
+        // They may arrive after the window.
+        cx.observe_global_in::<Preferences>(window, |this, window, cx| {
+            this.consider_offer(window, cx);
         })
         .detach();
         // The control that had it may be gone or disabled.
         cx.on_focus_lost(window, |this, window, cx| {
             if let Some(question) = &this.question {
                 window.focus(&question.focus, cx);
+            } else if let Some(offer) = &this.offer {
+                window.focus(&offer.focus, cx);
             } else if this.player().is_none() && this.music().is_none() {
                 window.focus(&this.focus, cx);
             }
@@ -257,6 +294,7 @@ impl MediaWindow {
             prefetching: None,
             held_files: None,
             question: None,
+            offer: None,
         }
     }
 
@@ -287,7 +325,7 @@ impl MediaWindow {
 
     /// Whether a file can be shown in it, and nobody is asking anything in it.
     pub fn is_start_screen(&self) -> bool {
-        self.file.is_none() && self.question.is_none()
+        self.file.is_none() && self.question.is_none() && self.offer.is_none()
     }
 
     /// Asks whether to open all these windows.
@@ -324,7 +362,129 @@ impl MediaWindow {
         }
     }
 
-    fn dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
+    /// The first start screen of all offers to make Leview the default application, unless it already is.
+    fn consider_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_known = !Preferences::are_coming(cx);
+        if !self.is_start_screen() || !is_known || Preferences::of(cx).default_app_offer_done {
+            return;
+        }
+        let Some(defaults) = DefaultApp::known(cx) else {
+            return DefaultApp::ask_once(cx);
+        };
+        // Without the installer, Windows does not know Leview and nobody can choose it.
+        if !defaults.is_registered {
+            return;
+        }
+        let is_needed = !is_everything(defaults);
+        Preferences::change(cx, |settings| settings.default_app_offer_done = true);
+        if is_needed {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            self.held_files = None;
+            self.offer = Some(Offer {
+                focus,
+                stage: Stage::Steps,
+            });
+            cx.notify();
+        }
+    }
+
+    /// The user is in Leview again.
+    fn come_back(&self, cx: &mut Context<Self>) {
+        let is_waiting = |offer: &Offer| offer.stage != Stage::Steps;
+        if self.offer.as_ref().is_some_and(is_waiting) {
+            DefaultApp::ask(cx);
+        }
+    }
+
+    /// Windows has said which formats open with Leview now.
+    fn follow_default_app(&mut self, cx: &mut Context<Self>) {
+        if let Some(offer) = self.offer.as_mut().filter(|_| !DefaultApp::is_asking(cx)) {
+            if offer.stage == Stage::Away {
+                offer.stage = Stage::Outcome;
+            }
+            cx.notify();
+        }
+    }
+
+    fn open_windows_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(offer) = &mut self.offer {
+            offer.stage = Stage::Away;
+            DefaultApp::open_settings(cx);
+        }
+    }
+
+    fn repeat_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(offer) = &mut self.offer {
+            offer.stage = Stage::Steps;
+            // The button that was pressed goes away.
+            window.focus(&offer.focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn close_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.offer = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn offer(&self, window: &Window, cx: &mut Context<Self>) -> Option<Dialog> {
+        let Offer { focus, stage } = self.offer.as_ref()?;
+        let on = |act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let this = cx.weak_entity();
+            move |window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| act(this, window, cx));
+            }
+        };
+        let close = || on(Self::close_offer);
+        let defaults = DefaultApp::known(cx).filter(|_| *stage == Stage::Outcome);
+        let Some(defaults) = defaults else {
+            let dialog = Dialog::new(
+                focus.clone(),
+                t(cx, "offer-title"),
+                t(cx, "offer-text"),
+                t(cx, "default-open"),
+                on(|this, _, cx| this.open_windows_settings(cx)),
+                close(),
+                cx,
+            );
+            return Some(
+                dialog
+                    .cancel(t(cx, "offer-not-now"))
+                    .accept_icon(Icon::External)
+                    .content(default_app::steps(window, cx)),
+            );
+        };
+        let everything = is_everything(defaults);
+        let (title, accept) = if everything {
+            ("offer-done-title", "offer-done")
+        } else if defaults.ours.contains(&true) {
+            ("offer-some-title", "offer-close")
+        } else {
+            ("offer-none-title", "offer-close")
+        };
+        let dialog = Dialog::new(
+            focus.clone(),
+            t(cx, title),
+            SharedString::default(),
+            t(cx, accept),
+            close(),
+            close(),
+            cx,
+        );
+        let dialog = dialog.content(default_app::outcome(defaults, cx));
+        Some(if everything {
+            dialog.only_accept()
+        } else {
+            dialog.other(t(cx, "offer-again"), on(Self::repeat_offer))
+        })
+    }
+
+    fn dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<Dialog> {
+        if self.question.is_none() {
+            return self.offer(window, cx);
+        }
         let Question { plan, focus } = self.question.as_ref()?;
         let windows = plan.windows();
         let mut text = t_with(cx, "open-many-text", "count", plan.media.len()).to_string();
@@ -345,6 +505,7 @@ impl MediaWindow {
             t_with(cx, "open-many-accept", "count", windows),
             answer(true),
             answer(false),
+            cx,
         ))
     }
 
@@ -885,12 +1046,12 @@ impl Render for MediaWindow {
             };
             let bar = TitleBar::new(APP_NAME.into()).actions(settings_button(cx));
             let frame = WindowFrame::new(bar, stage(cx).child(screen));
-            return self.whole(frame, cx);
+            return self.whole(frame, window, cx);
         };
         let is_late = file.change.as_ref().is_some_and(|change| change.late);
         let view: AnyElement = match &file.view {
-            View::Player { view, .. } => return self.whole(view.clone(), cx),
-            View::Music { view, .. } => return self.whole(view.clone(), cx),
+            View::Player { view, .. } => return self.whole(view.clone(), window, cx),
+            View::Music { view, .. } => return self.whole(view.clone(), window, cx),
             View::Image(image) => {
                 let image = image.clone();
                 image.update(cx, |image, cx| image.follow(window, cx));
@@ -902,7 +1063,7 @@ impl Render for MediaWindow {
         };
         let view = stage(cx).min_h_0().child(view);
         if window.is_fullscreen() {
-            return self.whole(view.size_full(), cx);
+            return self.whole(view.size_full(), window, cx);
         }
         let name = file.name.clone();
         let (image, can_go) = (self.image().cloned(), self.can_go());
@@ -914,20 +1075,20 @@ impl Render for MediaWindow {
             .child(view)
             .child(bar(image.as_ref(), can_go, window, cx));
         let title = TitleBar::new(name).actions(self.more.clone());
-        self.whole(WindowFrame::new(title, body), cx)
+        self.whole(WindowFrame::new(title, body), window, cx)
     }
 }
 
 impl MediaWindow {
     /// What every window answers to, around what it shows.
-    fn whole(&self, content: impl IntoElement, cx: &mut Context<Self>) -> Div {
+    fn whole(&self, content: impl IntoElement, window: &Window, cx: &mut Context<Self>) -> Div {
         let context = match self.file.as_ref().map(|file| &file.view) {
             None => None,
             Some(View::Player { .. } | View::Music { .. }) => Some(FILE.to_owned()),
             Some(_) => Some(format!("{FILE} {VIEWER}")),
         };
         let whole = div().relative().size_full();
-        if let Some(dialog) = self.dialog(cx) {
+        if let Some(dialog) = self.dialog(window, cx) {
             // What is behind does nothing until there is an answer.
             return whole.child(content).child(dialog);
         }
@@ -1003,5 +1164,7 @@ fn held_files_end(cx: &mut Context<MediaWindow>) -> impl IntoElement {
 
 #[cfg(test)]
 mod folder_tests;
+#[cfg(test)]
+mod offer_tests;
 #[cfg(test)]
 mod tests;

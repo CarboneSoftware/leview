@@ -2,6 +2,7 @@
 
 mod bench;
 mod check;
+mod dist;
 mod doctor;
 mod download;
 mod fetch_native;
@@ -9,11 +10,14 @@ mod fixtures;
 mod folders;
 mod icon;
 mod licences;
+mod release;
 mod songs;
 mod videos;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+use release::Options;
 
 const HELP: &str = "\
 Commands:
@@ -26,7 +30,11 @@ Commands:
   cargo xtask fetch-native      Download libmpv and FFmpeg, and place them beside the program
   cargo xtask fixtures          Make and download the sample files of the tests
   cargo xtask icon              Make the .ico of the application from its SVG
-  cargo xtask licences          List what others made and check that its licences are allowed";
+  cargo xtask licences          List what others made and check that its licences are allowed
+  cargo xtask dist              Build the installer in target/dist. Installs nothing
+  cargo xtask release <version> [--dry-run [--no-e2e]]
+                                Check, build, sign and publish a version, after asking. With --dry-run it
+                                does not sign or publish: it says what it would do";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,10 +51,27 @@ fn main() -> ExitCode {
         ["fixtures"] => fixtures::run(),
         ["icon"] => icon::run(),
         ["licences"] => licences::run(false),
-        _ => {
-            eprintln!("{HELP}");
-            return ExitCode::FAILURE;
+        ["dist"] => dist::run(),
+        ["release", version, options @ ..] if !version.starts_with('-') => {
+            let options = match options {
+                [] => Options {
+                    is_rehearsal: false,
+                    end_to_end: true,
+                },
+                ["--dry-run"] => Options {
+                    is_rehearsal: true,
+                    end_to_end: true,
+                },
+                // Only here: what is published has passed every check.
+                ["--dry-run", "--no-e2e"] => Options {
+                    is_rehearsal: true,
+                    end_to_end: false,
+                },
+                _ => return help(),
+            };
+            release::run(version, &options)
         }
+        _ => return help(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -55,6 +80,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn help() -> ExitCode {
+    eprintln!("{HELP}");
+    ExitCode::FAILURE
 }
 
 /// The root of the repository, whatever folder the command runs from.

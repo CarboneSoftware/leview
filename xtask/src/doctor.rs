@@ -8,6 +8,10 @@ use anyhow::bail;
 /// First build of Windows 11.
 const WINDOWS_11: u32 = 22000;
 
+pub const INNO_SETUP_INSTALL: &str = "winget install JRSoftware.InnoSetup";
+pub const RSIGN_INSTALL: &str = "cargo install rsign2";
+pub const GITHUB_INSTALL: &str = "winget install GitHub.cli";
+
 struct Tool {
     name: &'static str,
     /// The version found, or nothing if the tool is missing.
@@ -64,11 +68,49 @@ pub fn run() -> anyhow::Result<()> {
             }
         }
     }
+
+    println!("\nOnly to build the installer and to publish it:");
+    for (name, version, install) in [
+        (
+            "Inno Setup 6",
+            inno_setup().map(|path| path.display().to_string()),
+            INNO_SETUP_INSTALL,
+        ),
+        ("GitHub CLI", github(), GITHUB_INSTALL),
+        ("rsign", rsign(), RSIGN_INSTALL),
+    ] {
+        match version {
+            Some(version) => println!("[ok]      {name}: {version}"),
+            None => println!("[absent]  {name}\n          {install}"),
+        }
+    }
     if missing > 0 {
         bail!("{missing} missing. Nothing was installed");
     }
-    println!("\nNothing is missing.");
+    println!("\nNothing is missing to build Leview.");
     Ok(())
+}
+
+/// The compiler of the installer, for this user or for all of them.
+pub fn inno_setup() -> Option<PathBuf> {
+    let folders = [
+        std::env::var_os("LOCALAPPDATA").map(|folder| Path::new(&folder).join("Programs")),
+        program_files_x86(),
+        std::env::var_os("ProgramFiles").map(PathBuf::from),
+    ];
+    folders
+        .into_iter()
+        .flatten()
+        .map(|folder| folder.join(r"Inno Setup 6\ISCC.exe"))
+        .find(|path| path.is_file())
+}
+
+pub fn github() -> Option<String> {
+    output("gh", &["--version"])
+}
+
+pub fn rsign() -> Option<String> {
+    output("rsign", &["--version"])
 }
 
 /// First line that a command prints, or nothing if it cannot run or fails.

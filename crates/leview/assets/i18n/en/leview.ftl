@@ -135,3 +135,42 @@ about-maker = Made by Servaltek
 about-licences = Third-party licences
 licences-back = Back to settings
 licences-intro = Leview includes work by other people. Select a component to read its licence.
+
+# What Windows says about Leview in its settings and in "Open with".
+application-description = Free application that opens images, videos and music, made by Servaltek
+
+settings-default = Default application
+family-images = Images
+family-videos = Videos
+family-music = Music
+default-count = { $ours } of { $all } open with Leview
+default-format-ours = { $format }: opens with Leview
+default-format-other = { $format }: opens with another application
+default-everything = Leview opens every format it supports.
+default-open = Open Windows Settings
+# “Set default” is the button that Windows shows after choosing an application for a type of file. Windows
+# has one for all the types of an application only for browsers.
+default-how = On the page that opens, select a file type, such as .jpg, then Leview and “Set default”. Windows only lets you make this choice there, one type at a time.
+default-how-general = On the page that opens, search for Leview and select it. Then select a file type, such as .jpg, then Leview and “Set default”. Windows only lets you make this choice there, one type at a time.
+
+offer-title = Open your files with Leview?
+offer-text = Images, videos and music would open in Leview with a double click. Windows needs you to confirm it:
+offer-step-own = Windows Settings will open on Leview’s page.
+offer-step-general = Windows Settings will open on the list of applications.
+offer-step-search = Search for Leview and select it.
+offer-step-type = Select a file type, such as .jpg, then Leview and “Set default”.
+offer-step-back = Do the same with the other types you want, and come back here.
+offer-drawing = In Windows Settings, the button to select after choosing Leview for a file type
+offer-drawing-general = In Windows Settings, the box to search for Leview, and the button to select after choosing it for a file type
+offer-set-default = Set default
+offer-once = This offer won’t appear again. You can do it later from Settings.
+offer-not-now = Not now
+offer-done-title = Leview now opens your files
+offer-some-title = Leview opens some of your files
+offer-none-title = Leview isn’t the default yet
+offer-ours = Open with Leview
+offer-other = Another application
+offer-later = You can change it whenever you like from Settings.
+offer-done = Done
+offer-again = Try again
+offer-close = Close

@@ -133,3 +133,42 @@ about-maker = Hecho por Servaltek
 about-licences = Licencias de terceros
 licences-back = Volver a la configuración
 licences-intro = Leview incluye trabajo de otras personas. Selecciona un componente para leer su licencia.
+
+# Lo que Windows dice de Leview en su Configuración y en «Abrir con».
+application-description = Aplicación gratuita que abre imágenes, videos y música, hecha por Servaltek
+
+settings-default = Aplicación predeterminada
+family-images = Imágenes
+family-videos = Videos
+family-music = Música
+default-count = { $ours } de { $all } se abren con Leview
+default-format-ours = { $format }: se abre con Leview
+default-format-other = { $format }: se abre con otra aplicación
+default-everything = Leview abre todos los formatos que admite.
+default-open = Abrir Configuración de Windows
+# «Establecer predeterminado» es el botón que muestra Windows al elegir una aplicación para un tipo de archivo.
+# Solo para los navegadores tiene uno que sirve para todos sus tipos.
+default-how = En la página que se abre, elige un tipo de archivo, como .jpg, después Leview y «Establecer predeterminado». Windows solo permite elegirlo allí, un tipo cada vez.
+default-how-general = En la página que se abre, busca Leview y selecciónalo. Después elige un tipo de archivo, como .jpg, luego Leview y «Establecer predeterminado». Windows solo permite elegirlo allí, un tipo cada vez.
+
+offer-title = ¿Abrir tus archivos con Leview?
+offer-text = Las imágenes, los videos y la música se abrirían en Leview con doble clic. Windows necesita que lo confirmes:
+offer-step-own = Se abrirá la Configuración de Windows en la página de Leview.
+offer-step-general = Se abrirá la Configuración de Windows en la lista de aplicaciones.
+offer-step-search = Busca Leview y selecciónalo.
+offer-step-type = Elige un tipo de archivo, como .jpg, después Leview y «Establecer predeterminado».
+offer-step-back = Haz lo mismo con los demás tipos que quieras y vuelve aquí.
+offer-drawing = En la Configuración de Windows, el botón que hay que elegir después de seleccionar Leview para un tipo de archivo
+offer-drawing-general = En la Configuración de Windows, el cuadro para buscar Leview y el botón que hay que elegir después de seleccionarlo para un tipo de archivo
+offer-set-default = Establecer predeterminado
+offer-once = Esta sugerencia no volverá a aparecer. Puedes hacerlo más tarde desde Configuración.
+offer-not-now = Ahora no
+offer-done-title = Leview ya abre tus archivos
+offer-some-title = Leview abre algunos de tus archivos
+offer-none-title = Leview aún no es la aplicación predeterminada
+offer-ours = Se abren con Leview
+offer-other = Otra aplicación
+offer-later = Puedes cambiarlo cuando quieras desde Configuración.
+offer-done = Listo
+offer-again = Intentar de nuevo
+offer-close = Cerrar

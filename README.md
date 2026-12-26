@@ -10,7 +10,8 @@ Made by Servaltek.
 
 In development. There is no version to download yet. Today Leview opens images, videos and
 music, goes through the files of a folder and plays songs in a queue. The theme, the accent colour and the
-language can be changed in its settings. It does not edit anything yet.
+language can be changed in its settings. It has an installer, and it can open the files of File Explorer. It
+does not edit anything yet.
 
 The plan is in [`docs/summary.md`](docs/summary.md).
 
@@ -31,12 +32,21 @@ cargo xtask check                  # format, clippy, tests and end-to-end tests
 cargo xtask check --no-e2e         # without the last ones
 ```
 
+To build the installer, which also needs [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+```powershell
+cargo xtask dist                   # leaves it in target/dist
+```
+
 The end-to-end tests open windows of Leview and can move the pointer. Do not use the computer while they
 run.
 
 ## Licence
 
 [GPL-3.0-or-later](LICENSE). © 2026 Servaltek.
+
+The installer includes mpv and FFmpeg. [`native/SOURCES.md`](native/SOURCES.md) says where their source code
+is.
 
 `vendor/gpui_renderer_d3d11` is part of [GPUI](https://github.com/zed-industries/gpui), under the
 [Apache License 2.0](vendor/gpui_renderer_d3d11/LICENSE-APACHE), with

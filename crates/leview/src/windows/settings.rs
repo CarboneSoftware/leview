@@ -10,9 +10,10 @@ use leview_core::settings::{AccentChoice, LanguageChoice, Preset, ThemeChoice};
 use leview_core::trace;
 
 use super::licences::LicencesView;
-use super::{APP_NAME, window_options};
+use super::{APP_NAME, default_app, window_options};
 use crate::app::{FocusNext, FocusPrevious};
 use crate::appearance::{self, follow_windows};
+use crate::default_app::DefaultApp;
 use crate::i18n::{Texts, t};
 use crate::preferences::Preferences;
 use crate::ui::button::{Button, IconButton};
@@ -106,7 +107,7 @@ pub struct SettingsWindow {
     focus: FocusHandle,
     scroll: ScrollHandle,
     /// Those of the sections, and the last one where the keyboard was.
-    sections: [FocusHandle; 4],
+    sections: [FocusHandle; 5],
     revealed: Option<usize>,
     /// While a colour of the user is chosen.
     picker: Option<(Entity<ColourPicker>, Subscription)>,
@@ -121,6 +122,16 @@ impl SettingsWindow {
             follow_windows(window.appearance(), cx);
         })
         .detach();
+        // The user may come back from choosing another application in Windows Settings.
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                DefaultApp::ask(cx);
+            }
+        })
+        .detach();
+        cx.observe_global::<DefaultApp>(|_, cx| cx.notify())
+            .detach();
+        DefaultApp::ask(cx);
         // Not while it is drawn: Windows would leave the title as it was.
         cx.observe_global_in::<Texts>(window, |_, window, cx| window.set_window_title(&title(cx)))
             .detach();
@@ -323,6 +334,7 @@ impl SettingsWindow {
             ("settings-theme", self.theme(cx)),
             ("settings-accent", self.accent(cx)),
             ("settings-language", self.language(cx)),
+            ("settings-default", default_app::section(cx)),
             ("settings-about", self.about(cx)),
         ];
         // Tab may take the focus to a section that is out of view.

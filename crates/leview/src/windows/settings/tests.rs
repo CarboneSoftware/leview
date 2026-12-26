@@ -2,8 +2,12 @@
 
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, size};
 
+use leview_core::formats::Family;
+use leview_win::default_app::Page;
+
 use super::*;
 use crate::app;
+use crate::default_app::testing::FakeWindows;
 use crate::i18n::Language;
 use crate::licences::Licences;
 use crate::ui::testing::{announced, assert_announced, focused, press};
@@ -111,7 +115,7 @@ fn the_keyboard_reaches_everything_and_brings_it_into_view(cx: &mut TestAppConte
     cx.simulate_resize(size(px(420.0), px(480.0)));
     cx.run_until_parked();
     let mut reached = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..7 {
         press(cx, "tab");
         reached.push(focused(cx));
     }
@@ -122,6 +126,7 @@ fn the_keyboard_reaches_everything_and_brings_it_into_view(cx: &mut TestAppConte
             "Teal",
             "Use Windows accent colour",
             "System",
+            "Open Windows Settings",
             "github.com/CarboneSoftware/leview",
             "Third-party licences",
         ]
@@ -130,6 +135,48 @@ fn the_keyboard_reaches_everything_and_brings_it_into_view(cx: &mut TestAppConte
     let button = cx.debug_bounds("about-licences").unwrap();
     assert!(button.bottom() <= px(480.0), "{button:?}");
     assert!(button.right() <= px(420.0), "{button:?}");
+}
+
+/// FR-41/AC-2, AC-3 and AC-4.
+#[gpui::test]
+fn it_says_which_formats_open_with_leview_and_is_up_to_date(cx: &mut TestAppContext) {
+    let mut cx = show(cx);
+    let cx = &mut cx;
+    let windows = cx.update(|_, cx| FakeWindows::install(Page::Own, cx));
+    let come_back = |cx: &mut VisualTestContext| {
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+    };
+    windows.choose(|family, name| family == Family::Video || name == "JPEG");
+    come_back(cx);
+    assert_announced(cx, "Heading", "Default application");
+    assert_announced(cx, "Label", "1 of 7 open with Leview");
+    assert_announced(cx, "Label", "12 of 12 open with Leview");
+    assert_announced(cx, "Label", "0 of 14 open with Leview");
+    assert_announced(cx, "ListItem", "JPEG: opens with Leview");
+    assert_announced(cx, "ListItem", "PNG: opens with another application");
+    assert_announced(cx, "ListItem", "Opus: opens with another application");
+    let how = |cx: &mut VisualTestContext, start: &str| {
+        let mut all = announced(cx).into_iter();
+        all.any(|(_, text)| text.starts_with(start))
+    };
+    assert!(how(cx, "On the page that opens, select a file type"));
+    click(cx, "default-open");
+    assert_eq!(*windows.opened.lock().unwrap(), [Page::Own]);
+
+    windows.choose(|_, _| true);
+    come_back(cx);
+    assert_announced(cx, "Label", "7 of 7 open with Leview");
+    assert_announced(cx, "Label", "Leview opens every format it supports.");
+    assert!(cx.debug_bounds("default-open").is_none());
+
+    // Where Windows has no page for each application.
+    let windows = cx.update(|_, cx| FakeWindows::install(Page::General, cx));
+    come_back(cx);
+    assert!(how(cx, "On the page that opens, search for Leview"));
+    click(cx, "default-open");
+    assert_eq!(*windows.opened.lock().unwrap(), [Page::General]);
 }
 
 #[gpui::test]

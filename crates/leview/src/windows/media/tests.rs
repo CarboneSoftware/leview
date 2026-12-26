@@ -340,7 +340,7 @@ fn a_file_of_the_command_line_uses_a_start_screen(cx: &mut TestAppContext) {
     let (media, cx) = open(None, cx);
     let ask = |paths: &[&str], cx: &mut VisualTestContext| {
         let paths = paths.iter().map(PathBuf::from).collect();
-        cx.update(|_, cx| app::open(paths, Origin::CommandLine, cx));
+        cx.update(|_, cx| app::open(paths, Origin::Outside, cx));
         cx.run_until_parked();
         cx.windows().len()
     };

@@ -1,7 +1,7 @@
 # Progress — Feature 001 Initial build
 
 Status: in progress
-Mode: Default · Checkpoints: Run to the end · Sessions: One session · Pull requests: None (new local repository)
+Mode: Default · Execution: sequential · Checkpoints: Run to the end · Sessions: One session · Pull requests: None (new local repository)
 Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 
 | Phase | Status | Review | Test | Notes |
@@ -12,7 +12,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 04 Zoom and folder browsing | done | pass | pass | review: general, performance; 2 review rounds (1 fix), 1 test round. Bench medians on mains: next 12-megapixel image 17 ms, image 338 ms closed and 114 ms with a window open, video 789 ms with no frames dropped |
 | 05 Music and queue | done | pass | pass | review: general, performance, and security, which the plan did not ask for (tags, covers and a new dependency); 2 review rounds (1 fix), 2 test rounds (1 fix). Bench medians on mains: first sound 571 ms, 59 MB; image 538 ms closed and 117 ms with a window open; video 959 ms |
 | 06 Settings | done | self | pass | review: only by its author, no separate reviewer. Whole end-to-end suite once: 69 of 69 in 1166 s. Not checked: FR-39/AC-2 and the accent of Windows changing while Leview is open |
-| 07 Installer and Windows integration | pending | — | — | |
+| 07 Installer and Windows integration | done | pass | pass | review: general, security; 1 review round, 2 test rounds (1 fix). Really installed and uninstalled, in Spanish and English, from File Explorer. Installer 112.5 MB; a 12-megapixel JPEG from File Explorer with Leview closed in about 0.5 s. Whole end-to-end suite 69 of 69 in 1162 s, before the fix of the installer |
 | 08 Information panel | pending | — | — | |
 | 09 Remaining formats and sandbox | pending | — | — | |
 | 10 File actions | pending | — | — | |
@@ -97,6 +97,16 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 06: the handle of the hue has the pure hue and not the chosen colour, and the square goes to that hue, so that the rail and the square agree. The design draws both with the chosen colour.
 - 06: `unicode-segmentation` 1.14.0 (MIT or Apache-2.0) moves the text cursor by whole characters; it was already used by GPUI.
 - 06: a damaged settings file is written again with the default values as soon as it is read.
+- 07: `windows-core` 0.62.2 and `windows-registry` 0.6.1 (MIT or Apache-2.0) are direct dependencies; both were already in `Cargo.lock`.
+- 07: Settings and the first-run offer explain how to choose one file type at a time ("Establecer predeterminado" / "Set default"), because Windows shows the single button of the design only for browsers. The English wording was read in the resource files of Windows, not on screen.
+- 07: the offer has one more result than the design, "Leview opens some of your files", and appears only if Leview is registered. It hides its drawing in windows lower than 600 px, and dialogs scroll when they do not fit.
+- 07: the program ends through its own check (`QuitMode::Explicit`) and not `LastWindowClosed` as in architecture section 6, so that files on their way are not lost.
+- 07: with `-Embedding`, Leview waits up to 5 s for the first files before GPUI starts. An instance with `LEVIEW_DATA_DIR` does not serve File Explorer unless COM started it.
+- 07: a hidden window takes the foreground when File Explorer opens files, so that the real window can come to the front.
+- 07: file types are registered as `Leview.<extension>`, with a classic command beside the COM one.
+- 07: `cargo xtask release` has `--no-e2e`, only with `--dry-run`; a rehearsal does not ask GitHub whether the tag exists. It already calls `rsign` (decision 0011), and without the public update key it only warns until phase 19.
+- 07: `native/SOURCES.md` is not fully exact: the revisions of the mpv build image are inferred from its date, a few libraries have no fixed revision, and eight inside FFmpeg have no published version. To settle before the first public release.
+- 07: the installer closes Leview with a normal close message to each window of the copy it installs, and `--unregister` runs from the script of the uninstaller, which can report its exit code.
 
 ## Non-blocking review notes
 
@@ -127,4 +137,13 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 06 (test): not checked, because it changes the settings of the computer: Windows changing its theme or its accent while Leview is open. Interface tests cover what Leview does with the news, not that Windows sends it.
 - 06 (test): writing with an input method (IME) in the text field was not tried.
 - 06: in a window of 420 px the last colour goes to a second row.
+- 07 (security): `xtask/src/doctor.rs:12` — the suggested `cargo install rsign2` has no version and no `--locked`, and that tool reads the update key.
+- 07: `xtask/src/release.rs:39` — the commit to publish is read after the checks and the build; a commit made meanwhile would be tagged without having been checked.
+- 07: `crates/leview/src/windows/default_app.rs:62` — if Leview is not registered, the section still sends the user to look for it in Windows Settings.
+- 07 (test): removing the registration also deletes extension keys that were there before but empty (15 on the test computer). Harmless.
+- 07 (test): a format that no application opens is described as "opens with another application".
+- 07 (test): if Windows Settings already shows the list of default applications from before the installation, the first click stays on that old list.
+- 07 (test): in the installer, "Hecho por Servaltek" has a grey patch behind it on the white page.
+- 07 (test): not checked: the dark theme of the offer and the section by eye, a Windows without a page per application, the offer when every format opens with Leview, a start after a reboot, the message for a failed `--unregister`, and groups of JPEG, PNG or video files from File Explorer (tried with `.ico`, `.mp3` and `.ogg`).
+- 07 (test): programs started from a packaged application, such as the Claude app, see a private copy of the registry and of AppData. Start a real installation from File Explorer and check it from outside.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

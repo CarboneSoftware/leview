@@ -10,7 +10,7 @@ use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
-const LIST: &str = "crates/leview/assets/licences.json";
+pub const LIST: &str = "crates/leview/assets/licences.json";
 /// Texts for those that are published without theirs: `<component>.txt`, or `<licence>.txt` for the licences that
 /// name nobody.
 const TEXTS: &str = "native/licences";
@@ -44,20 +44,21 @@ const NAMES: [&str; 6] = [
     "unlicense",
 ];
 
-#[derive(Serialize)]
-struct List {
-    components: Vec<Component>,
+#[derive(Deserialize, Serialize)]
+pub struct List {
+    pub components: Vec<Component>,
     /// Each text once, because many components share theirs.
-    texts: Vec<String>,
+    pub texts: Vec<String>,
 }
 
-#[derive(Serialize)]
-struct Component {
-    name: String,
-    version: String,
-    licence: String,
-    source: Option<String>,
-    texts: Vec<usize>,
+#[derive(Deserialize, Serialize)]
+pub struct Component {
+    pub name: String,
+    pub version: String,
+    pub licence: String,
+    pub source: Option<String>,
+    /// Places in [`List::texts`].
+    pub texts: Vec<usize>,
 }
 
 #[derive(Deserialize)]

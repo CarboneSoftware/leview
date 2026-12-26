@@ -81,9 +81,12 @@ impl Reading {
     }
 }
 
+/// The variable with another data folder, which also makes another instance of the program.
+pub const DATA_FOLDER: &str = "LEVIEW_DATA_DIR";
+
 /// Where Leview keeps its files.
 pub fn data_folder() -> Option<PathBuf> {
-    match env::var_os("LEVIEW_DATA_DIR") {
+    match env::var_os(DATA_FOLDER) {
         Some(folder) => Some(PathBuf::from(folder)),
         None => Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Leview")),
     }

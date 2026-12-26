@@ -31,6 +31,10 @@ use uiautomation::{UIAutomation, UIElement};
 const TIMEOUT: Duration = Duration::from_secs(20);
 const INTERVAL: Duration = Duration::from_millis(50);
 
+/// Settings with which Leview makes no sound and does not offer to be the default application, which it does if it
+/// is installed on this computer.
+pub const SILENT: &str = r#"{"version":1,"volume":0,"default_app_offer_done":true}"#;
+
 /// A running Leview with a data folder of its own. Its process always ends with this value.
 pub struct Leview {
     process: Child,
@@ -43,7 +47,7 @@ impl Leview {
     /// Starts Leview with these arguments and waits for its first window.
     pub fn start<A: AsRef<OsStr>>(args: &[A]) -> anyhow::Result<Self> {
         // The tests make no sound.
-        Self::start_with_settings(args, r#"{"version":1,"volume":0}"#)
+        Self::start_with_settings(args, SILENT)
     }
 
     /// The same with this `settings.json`, whose volume has to be 0 or very low.
@@ -56,7 +60,7 @@ impl Leview {
 
     /// Starts the program that users have, for what is measured: the debug one draws much more slowly.
     pub fn start_optimised<A: AsRef<OsStr>>(args: &[A]) -> anyhow::Result<Self> {
-        Self::start_program(optimised_executable()?, args, r#"{"version":1,"volume":0}"#)
+        Self::start_program(optimised_executable()?, args, SILENT)
     }
 
     fn start_program<A: AsRef<OsStr>>(

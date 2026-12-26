@@ -44,10 +44,27 @@ pub fn ffmpeg() -> PathBuf {
     cache().join("ffmpeg").join("ffmpeg.exe")
 }
 
+fn manifest() -> anyhow::Result<Manifest> {
+    const PATH: &str = "native/manifest.toml";
+    let manifest = fs::read_to_string(crate::root().join(PATH)).context(PATH)?;
+    toml::from_str(&manifest).context(PATH)
+}
+
+/// The files that go beside the program.
+pub fn installed() -> anyhow::Result<Vec<String>> {
+    let archives = manifest()?.archive.into_iter();
+    Ok(archives.flat_map(|archive| archive.installed).collect())
+}
+
+/// Where each archive comes from.
+#[cfg(test)]
+pub fn addresses() -> anyhow::Result<Vec<String>> {
+    let archives = manifest()?.archive.into_iter();
+    Ok(archives.map(|archive| archive.url).collect())
+}
+
 pub fn run() -> anyhow::Result<()> {
-    let manifest = fs::read_to_string(crate::root().join("native/manifest.toml"))
-        .context("native/manifest.toml")?;
-    let manifest: Manifest = toml::from_str(&manifest).context("native/manifest.toml")?;
+    let manifest = manifest()?;
     for archive in &manifest.archive {
         let folder = cache().join(&archive.folder);
         archive
@@ -183,9 +200,7 @@ mod tests {
 
     #[test]
     fn the_manifest_can_be_read() {
-        let manifest = fs::read_to_string(crate::root().join("native/manifest.toml")).unwrap();
-        let manifest: Manifest = toml::from_str(&manifest).unwrap();
-        for archive in &manifest.archive {
+        for archive in &manifest().unwrap().archive {
             assert!(archive.url.starts_with("https://"));
             assert_eq!(archive.sha256.len(), 64);
             for name in &archive.installed {

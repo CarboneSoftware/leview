@@ -2,13 +2,15 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, FocusHandle, InteractiveElement, IntoElement, KeyBinding, ParentElement, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, actions, div, px, text,
+    AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyBinding, ParentElement,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, actions, div, px,
+    text,
 };
 
 use super::announced::modal;
 use super::button::{Button, ButtonKind};
 use super::focus::CONTROL;
+use super::icon::Icon;
 use super::tokens::{BODY, SUBTITLE, StyledText, Theme, radius, size, space};
 use crate::app::{FocusNext, FocusPrevious};
 use crate::i18n::t;
@@ -18,6 +20,8 @@ actions!(dialog, [Accept, Cancel]);
 /// The key context of a dialog.
 const DIALOG: &str = "Dialog";
 const WIDTH: f32 = 440.0;
+/// That of one with more than a text.
+const WIDE: f32 = 480.0;
 /// More controls than any dialog has.
 const CONTROLS: usize = 100;
 
@@ -38,13 +42,17 @@ pub struct Dialog {
     title: SharedString,
     text: SharedString,
     accept: SharedString,
+    accept_icon: Option<Icon>,
+    /// The button before the main one, with what it does if it is not to cancel.
+    other: Option<(SharedString, Option<Handler>)>,
+    content: Option<AnyElement>,
     on_accept: Handler,
     on_cancel: Handler,
 }
 
 impl Dialog {
     /// `focus` is that of the dialog, which whoever opens it gives to the window. `accept` is what the main button
-    /// says, and the other one cancels.
+    /// says. The other one says "Cancel", unless [`Self::cancel`] or [`Self::other`] change it.
     pub fn new(
         focus: FocusHandle,
         title: SharedString,
@@ -52,15 +60,52 @@ impl Dialog {
         accept: SharedString,
         on_accept: impl Fn(&mut Window, &mut App) + 'static,
         on_cancel: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &App,
     ) -> Self {
         Self {
             focus,
             title,
             text,
             accept,
+            accept_icon: None,
+            other: Some((t(cx, "dialog-cancel"), None)),
+            content: None,
             on_accept: std::rc::Rc::new(on_accept),
             on_cancel: std::rc::Rc::new(on_cancel),
         }
+    }
+
+    /// What the button that cancels says.
+    pub fn cancel(mut self, label: SharedString) -> Self {
+        self.other = Some((label, None));
+        self
+    }
+
+    /// Another button in the place of the one that cancels, which only Escape does then.
+    pub fn other(
+        mut self,
+        label: SharedString,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.other = Some((label, Some(std::rc::Rc::new(on_click))));
+        self
+    }
+
+    /// Only the main button, when there is nothing to choose.
+    pub fn only_accept(mut self) -> Self {
+        self.other = None;
+        self
+    }
+
+    pub fn accept_icon(mut self, icon: Icon) -> Self {
+        self.accept_icon = Some(icon);
+        self
+    }
+
+    /// What goes below the text, in a wider dialog.
+    pub fn content(mut self, content: impl IntoElement) -> Self {
+        self.content = Some(content.into_any_element());
+        self
     }
 }
 
@@ -88,6 +133,9 @@ impl RenderOnce for Dialog {
             title,
             text,
             accept,
+            accept_icon,
+            other,
+            content,
             on_accept,
             on_cancel,
         } = self;
@@ -96,16 +144,22 @@ impl RenderOnce for Dialog {
             let handler = handler.clone();
             move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| handler(window, cx)
         };
-        let buttons = [
-            Button::new("dialog-cancel", t(cx, "dialog-cancel"))
+        let other = other.map(|(label, handler)| match handler {
+            Some(handler) => Button::new("dialog-other", label).on_click(press(&handler)),
+            None => Button::new("dialog-cancel", label)
                 .shortcut(t(cx, "shortcut-cancel"))
                 .on_click(press(&on_cancel)),
-            Button::new("dialog-accept", accept)
-                .kind(ButtonKind::Primary)
-                .shortcut(t(cx, "shortcut-accept"))
-                .on_click(press(&on_accept)),
-        ];
-        let is_narrow = window.viewport_size().width < px(WIDTH + 2.0 * space::S16);
+        });
+        let accept = Button::new("dialog-accept", accept)
+            .kind(ButtonKind::Primary)
+            .shortcut(t(cx, "shortcut-accept"))
+            .on_click(press(&on_accept));
+        let accept = match accept_icon {
+            Some(icon) => accept.icon(icon),
+            None => accept,
+        };
+        let width = if content.is_some() { WIDE } else { WIDTH };
+        let is_narrow = window.viewport_size().width < px(width + 2.0 * space::S16);
         let dialog = div()
             .id("dialog")
             .debug_selector(|| "dialog".to_owned())
@@ -127,9 +181,10 @@ impl RenderOnce for Dialog {
                 if is_narrow {
                     dialog.w_full()
                 } else {
-                    dialog.w(px(WIDTH))
+                    dialog.w(px(width))
                 }
             })
+            .max_h_full()
             .bg(colours.raised)
             .border_1()
             .border_color(colours.line)
@@ -139,6 +194,10 @@ impl RenderOnce for Dialog {
             .text_color(colours.text)
             .child(
                 div()
+                    .id("dialog-body")
+                    // In the smallest window it may not fit.
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(px(space::S16))
@@ -151,21 +210,27 @@ impl RenderOnce for Dialog {
                             .role(Role::Heading)
                             .aria_level(1)
                             .aria_label(title.clone())
+                            .flex_none()
                             .text(SUBTITLE)
                             .child(title),
                     )
-                    .child(div().child(text!(text))),
+                    .when(!text.is_empty(), |body| {
+                        body.child(div().flex_none().child(text!(text)))
+                    })
+                    .children(content),
             )
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .flex_wrap()
                     .justify_end()
                     .gap(px(space::S8))
                     .pt(px(space::S8))
                     .px(px(space::S24))
                     .pb(px(space::S24))
-                    .children(buttons),
+                    .children(other)
+                    .child(accept),
             );
         div()
             .absolute()

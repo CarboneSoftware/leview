@@ -1,6 +1,7 @@
 //! The windows of Leview.
 
 mod bar;
+mod default_app;
 mod licences;
 pub mod media;
 pub mod more;

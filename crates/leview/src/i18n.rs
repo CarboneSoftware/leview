@@ -65,6 +65,11 @@ impl Texts {
         self.language
     }
 
+    /// The text of `key`, where there is no program yet.
+    pub fn text(&self, key: &str) -> SharedString {
+        self.get(key, None)
+    }
+
     fn get(&self, key: &str, args: Option<&FluentArgs>) -> SharedString {
         let pattern = self
             .bundle
@@ -86,7 +91,7 @@ impl Texts {
 
 /// The text of `key`.
 pub fn t(cx: &App, key: &str) -> SharedString {
-    cx.global::<Texts>().get(key, None)
+    cx.global::<Texts>().text(key)
 }
 
 /// The text of `key` with one value in it.

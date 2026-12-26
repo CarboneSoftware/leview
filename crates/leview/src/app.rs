@@ -1,6 +1,7 @@
 //! What happens in the whole program: its start and the requests to open files.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,9 @@ use leview_core::settings::Preset;
 use leview_core::trace;
 use leview_win::instance::Listener;
 
+use crate::activation::Activation;
 use crate::appearance::{Accents, System};
+use crate::default_app::{DefaultApp, Tools};
 use crate::i18n::{Language, Texts};
 use crate::opening::{FolderSource, MusicTools, Opening, Sources};
 use crate::player::{self, Pointer};
@@ -35,8 +38,8 @@ const LOOK: Duration = Duration::from_secs(1);
 pub enum Origin {
     /// The start of the program.
     Start,
-    /// Another process of Leview, which the user has just started.
-    CommandLine,
+    /// Another program where the user is, such as File Explorer. The windows have to come to the front.
+    Outside,
     /// The Open dialog of a window, or files dropped on it.
     Window(WindowHandle<MediaWindow>),
 }
@@ -53,6 +56,28 @@ pub struct Handed {
 struct Ending;
 
 impl Global for Ending {}
+
+/// How long a program without windows waits for the files that are on their way.
+const LAST_CALL: Duration = Duration::from_secs(10);
+/// Time between two looks at whether they have arrived.
+const LAST_CALL_STEP: Duration = Duration::from_millis(50);
+
+/// Copies of it are held by all that is about to open a window.
+#[derive(Clone, Default)]
+pub struct Underway(Rc<()>);
+
+impl Global for Underway {}
+
+impl Underway {
+    /// While it lives, the program does not end although it has no windows.
+    pub fn new(cx: &App) -> Self {
+        cx.global::<Self>().clone()
+    }
+
+    fn is_anything(cx: &App) -> bool {
+        Rc::strong_count(&cx.global::<Self>().0) > 1
+    }
+}
 
 /// Receives the files of later processes, from before there is anyone to open them.
 pub fn listen(listener: Listener) -> UnboundedReceiver<Handed> {
@@ -73,6 +98,8 @@ pub fn listen(listener: Listener) -> UnboundedReceiver<Handed> {
 /// What was made ready before GPUI.
 pub struct Start {
     pub files: Vec<Opening>,
+    pub origin: Origin,
+    pub activation: Option<Activation>,
     pub handed: Option<UnboundedReceiver<Handed>>,
     pub settings: Reading,
     pub accents: Accents,
@@ -83,6 +110,8 @@ pub struct Start {
 pub fn start(start: Start, cx: &mut App) {
     let Start {
         files,
+        origin,
+        activation,
         handed,
         settings,
         accents,
@@ -95,22 +124,63 @@ pub fn start(start: Start, cx: &mut App) {
     settings.apply(cx);
     accents.follow(cx);
     cx.set_global(pointer);
+    cx.set_global(DefaultApp::new(Tools::windows()));
     cx.on_app_quit(|cx| {
         cx.global::<Preferences>().flush();
         async {}
     })
     .detach();
-    open_files(files, Origin::Start, cx);
-
-    cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
-            cx.set_global(Ending);
-        }
-    })
-    .detach();
+    open_files(files, origin, cx);
+    end_after_the_last_window(cx);
     if let Some(handed) = handed {
         receive(handed, cx);
     }
+    if let Some(activation) = activation {
+        activation.follow(cx);
+    }
+}
+
+fn end_after_the_last_window(cx: &mut App) {
+    cx.on_window_closed(|cx, _| {
+        if end_when_idle(cx) {
+            return;
+        }
+        cx.spawn(async move |cx| {
+            let mut left = LAST_CALL;
+            while !left.is_zero() {
+                cx.background_executor().timer(LAST_CALL_STEP).await;
+                if cx.update(end_when_idle) {
+                    return;
+                }
+                left = left.saturating_sub(LAST_CALL_STEP);
+            }
+            cx.update(|cx| {
+                if cx.windows().is_empty() {
+                    end(cx);
+                }
+            });
+        })
+        .detach();
+    })
+    .detach();
+}
+
+/// Ends the program if it has no windows, unless files are on their way to one. Returns whether there is nothing
+/// to wait for.
+fn end_when_idle(cx: &mut App) -> bool {
+    if !cx.windows().is_empty() {
+        return true;
+    }
+    if Underway::is_anything(cx) || !Activation::release(cx) {
+        return false;
+    }
+    end(cx);
+    true
+}
+
+fn end(cx: &mut App) {
+    cx.set_global(Ending);
+    cx.quit();
 }
 
 /// Opens the files of later processes, unless it is too late for them.
@@ -125,7 +195,8 @@ fn receive(mut handed: UnboundedReceiver<Handed>, cx: &mut App) {
             let accepted = cx.update(|cx| {
                 let accepted = !cx.has_global::<Ending>() && Instant::now() < until;
                 if accepted {
-                    open(paths, Origin::CommandLine, cx);
+                    Activation::hold(cx);
+                    open(paths, Origin::Outside, cx);
                 }
                 accepted
             });
@@ -146,10 +217,12 @@ pub fn init(language: Language, cx: &mut App) {
     });
     cx.set_global(Texts::new(language));
     cx.set_global(Theme::new(mode, preset(Preset::default())));
+    cx.set_global(Underway::default());
     cx.set_global(Sources::default());
     cx.set_global(FolderSource::default());
     cx.set_global(MusicTools::default());
     cx.set_global(Preferences::default());
+    cx.set_global(DefaultApp::default());
     cx.set_global(Pointer::new(|| {}));
     cx.bind_keys([
         KeyBinding::new("ctrl-o", OpenFiles, None),
@@ -168,8 +241,12 @@ pub fn init(language: Language, cx: &mut App) {
 /// one (BR-06).
 pub fn open(paths: Vec<PathBuf>, origin: Origin, cx: &mut App) {
     let files = paths.into_iter().map(Opening::from).collect();
+    let underway = Underway::new(cx);
     // Deferred, because the window may be busy handling the event that brought us here.
-    cx.defer(move |cx| open_files(files, origin, cx));
+    cx.defer(move |cx| {
+        open_files(files, origin, cx);
+        drop(underway);
+    });
 }
 
 fn open_files(files: Vec<Opening>, origin: Origin, cx: &mut App) {
@@ -190,10 +267,12 @@ fn open_files(files: Vec<Opening>, origin: Origin, cx: &mut App) {
         };
         known.into_iter().zip(paths).map(look).collect()
     });
+    let underway = Underway::new(cx);
     cx.spawn(async move |cx| {
         let looking = looking.with_timeout(LOOK, cx.background_executor());
         let families = looking.await.unwrap_or(families);
         cx.update(|cx| follow_plan(OpenPlan::new(families.into_iter().zip(files)), origin, cx));
+        drop(underway);
     })
     .detach();
 }
@@ -205,13 +284,13 @@ fn follow_plan(plan: OpenPlan<Opening>, origin: Origin, cx: &mut App) {
     }
     let ask = move |media: &mut MediaWindow, window: &mut Window, cx: &mut Context<MediaWindow>| {
         media.ask_to_open(plan, window, cx);
-        if matches!(origin, Origin::CommandLine) {
+        if matches!(origin, Origin::Outside) {
             bring_to_front(window);
         }
     };
     let window = match origin {
         Origin::Window(window) => Some(window),
-        Origin::Start | Origin::CommandLine => start_screen(origin, cx),
+        Origin::Start | Origin::Outside => start_screen(origin, cx),
     };
     match window {
         Some(window) => {
@@ -226,7 +305,7 @@ fn follow_plan(plan: OpenPlan<Opening>, origin: Origin, cx: &mut App) {
 
 /// Opens the windows of a plan.
 pub fn open_plan(plan: OpenPlan<Opening>, origin: Origin, cx: &mut App) {
-    let from_outside = matches!(origin, Origin::CommandLine);
+    let from_outside = matches!(origin, Origin::Outside);
     let OpenPlan { mut media, songs } = plan;
     media.extend(as_queue(songs));
     if media.is_empty() {
@@ -273,7 +352,7 @@ fn start_screen(origin: Origin, cx: &App) -> Option<WindowHandle<MediaWindow>> {
         Origin::Start => None,
         Origin::Window(window) => Some(window).filter(is_start_screen),
         // The one in front, if there are several.
-        Origin::CommandLine => cx
+        Origin::Outside => cx
             .window_stack()
             .unwrap_or_else(|| cx.windows())
             .into_iter()
@@ -319,6 +398,55 @@ mod tests {
         // The last window has closed, so this process is going away.
         cx.update(|cx| cx.set_global(Ending));
         assert_eq!(hand(Instant::now() + minute, cx), (false, 1));
+    }
+
+    #[gpui::test]
+    fn the_program_ends_with_its_last_window_but_not_before_the_files_that_are_coming(
+        cx: &mut TestAppContext,
+    ) {
+        prepare(cx);
+        cx.update(end_after_the_last_window);
+        let close_all = |cx: &mut TestAppContext| {
+            for window in cx.windows() {
+                cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
+                    .unwrap();
+            }
+            cx.run_until_parked();
+        };
+        let is_ending = |cx: &mut TestAppContext| cx.update(|cx| cx.has_global::<Ending>());
+
+        start_with(&["10x10.png", "20x20.png"], cx);
+        let first = cx.windows()[0];
+        cx.update(|cx| first.update(cx, |_, window, _| window.remove_window()))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!is_ending(cx), "there is another window");
+
+        // A file that has been accepted has no window yet when the last one closes.
+        let underway = cx.update(|cx| Underway::new(cx));
+        close_all(cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(!is_ending(cx));
+        start_with(&["30x30.png"], cx);
+        drop(underway);
+        cx.executor().advance_clock(LAST_CALL * 2);
+        assert!(!is_ending(cx));
+
+        // If it never comes, nobody waits for it for ever.
+        let underway = cx.update(|cx| Underway::new(cx));
+        close_all(cx);
+        cx.executor().advance_clock(LAST_CALL / 2);
+        assert!(!is_ending(cx));
+        for _ in 0..LAST_CALL.as_millis() / LAST_CALL_STEP.as_millis() {
+            cx.executor().advance_clock(LAST_CALL_STEP);
+        }
+        assert!(is_ending(cx));
+        drop(underway);
+        cx.update(|cx| cx.remove_global::<Ending>());
+
+        start_with(&["40x40.png"], cx);
+        close_all(cx);
+        assert!(is_ending(cx));
     }
 
     fn prepare(cx: &mut TestAppContext) -> Fakes {
@@ -398,7 +526,7 @@ mod tests {
         cx.update(|cx| {
             open(
                 paths(&["10x10.png", "20x20.png", "30x30.png"]),
-                Origin::CommandLine,
+                Origin::Outside,
                 cx,
             )
         });
@@ -475,7 +603,7 @@ mod tests {
                 .any(|(role, _)| role == "Dialog")
         );
 
-        cx.update(|cx| open(paths(&names), Origin::CommandLine, cx));
+        cx.update(|cx| open(paths(&names), Origin::Outside, cx));
         cx.run_until_parked();
         press(&mut only_window(cx), "enter");
         assert_eq!(titles(cx).len(), 14, "the start screen has one of them");
@@ -501,7 +629,7 @@ mod tests {
         assert_eq!(titles(cx).len(), 12);
         // Ten are not too many.
         let files = paths(&names[..10]);
-        cx.update(|cx| open(files, Origin::CommandLine, cx));
+        cx.update(|cx| open(files, Origin::Outside, cx));
         assert_eq!(titles(cx).len(), 22);
     }
 
@@ -529,7 +657,7 @@ mod tests {
         let song = folder.join("a song");
         std::fs::write(&song, b"fLaC\0\0\0\x22").unwrap();
         let files = vec![PathBuf::from(r"C:\Files\1.mp3"), song];
-        cx.update(|cx| open(files, Origin::CommandLine, cx));
+        cx.update(|cx| open(files, Origin::Outside, cx));
         assert_eq!(titles(cx), ["1.mp3"], "both are songs");
         std::fs::remove_dir_all(folder).unwrap();
     }

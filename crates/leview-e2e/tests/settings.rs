@@ -11,7 +11,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::expected;
-use leview_e2e::{Leview, Picture};
+use leview_e2e::{Leview, Picture, SILENT};
 use uiautomation::UIElement;
 use uiautomation::patterns::{
     UIExpandCollapsePattern, UIInvokePattern, UISelectionItemPattern, UITogglePattern,
@@ -19,7 +19,6 @@ use uiautomation::patterns::{
 };
 
 const NO_ARGS: [&str; 0] = [];
-const SILENT: &str = r#"{"version":1,"volume":0}"#;
 /// The title bar in light and in dark.
 const SURFACES: [u32; 2] = [0xF7F7F7, 0x1B1B1B];
 

@@ -28,7 +28,7 @@ use uiautomation::types::UIProperty;
 const RESPONSE: Duration = Duration::from_millis(100);
 
 /// For the tests that look at the level of the sound: about 70 dB below the loudest, which nobody hears.
-const VERY_LOW: &str = r#"{"version":1,"volume":15}"#;
+const VERY_LOW: &str = r#"{"version":1,"volume":15,"default_app_offer_done":true}"#;
 /// The samples are a tone of 1/8, and mpv multiplies them by the cube of the volume.
 const TONE: f32 = 0.125 * 0.15 * 0.15 * 0.15;
 

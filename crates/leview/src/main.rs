@@ -1,9 +1,11 @@
 //! The executable: what a process of Leview does depends on its arguments.
 #![windows_subsystem = "windows"]
 
+mod activation;
 mod app;
 mod appearance;
 mod assets;
+mod default_app;
 mod i18n;
 mod licences;
 mod media_worker;
@@ -25,16 +27,24 @@ use gpui_platform_windows::WindowsPlatform;
 use leview_core::ipc::{OpenRequest, WidePath};
 use leview_core::{Error, trace};
 use leview_media::Plays;
+use leview_win::activation::EMBEDDING_ARGUMENT;
 use leview_win::instance::{self, Instance};
 use leview_win::process::{self, WORKER_ARGUMENT};
 use leview_win::window::main_screen;
+use leview_win::{locale, registration};
 
-use crate::app::Start;
+use crate::activation::Activation;
+use crate::app::{Origin, Start};
 use crate::appearance::Accents;
+use crate::i18n::{Language, Texts};
 use crate::opening::Opening;
 use crate::player::Pointer;
-use crate::preferences::{Reading, data_folder};
+use crate::preferences::{DATA_FOLDER, Reading, data_folder};
 use crate::windows::media::first_stage;
+
+/// What the installer asks for before and after it copies the program.
+const REGISTER_ARGUMENT: &str = "--register";
+const UNREGISTER_ARGUMENT: &str = "--unregister";
 
 fn main() -> anyhow::Result<()> {
     // Before anything that could load a library.
@@ -42,7 +52,10 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
         [first, kind] if first == WORKER_ARGUMENT => work(kind),
-        _ => show(args.into_iter().map(PathBuf::from).collect()),
+        [only] if only == REGISTER_ARGUMENT => register(),
+        [only] if only == UNREGISTER_ARGUMENT => Ok(registration::unregister()?),
+        [only] if only.eq_ignore_ascii_case(EMBEDDING_ARGUMENT) => embedded(),
+        _ => show(args.into_iter().map(PathBuf::from).collect(), None),
     };
     trace::flush();
     result
@@ -78,28 +91,66 @@ fn media_library() -> io::Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name(leview_media::LIBRARY))
 }
 
-/// The process with the windows, or one that hands its files to it.
-fn show(paths: Vec<PathBuf>) -> anyhow::Result<()> {
+/// Tells Windows what Leview opens.
+fn register() -> anyhow::Result<()> {
+    let texts = Texts::new(Language::for_windows(&locale::display_languages()));
+    let description = texts.text("application-description");
+    registration::register(&env::current_exe()?, &description)?;
+    Ok(())
+}
+
+/// COM starts the program because the user opens files in File Explorer, and gives them once it is ready.
+fn embedded() -> anyhow::Result<()> {
     trace::init("ui");
     trace::event("process_start");
+    let mut activation = Activation::start()?;
+    match activation.first() {
+        Some(paths) => show(paths, Some(activation)),
+        None => {
+            trace::event("nothing_to_open");
+            Ok(())
+        }
+    }
+}
+
+/// The process with the windows, or one that hands its files to it. `activation` brings the files that come from
+/// File Explorer, if it is what started this process.
+fn show(paths: Vec<PathBuf>, mut activation: Option<Activation>) -> anyhow::Result<()> {
+    let origin = if activation.is_some() {
+        Origin::Outside
+    } else {
+        trace::init("ui");
+        trace::event("process_start");
+        Origin::Start
+    };
 
     // The first process may be in another folder.
     let mut paths: Vec<_> = paths
         .into_iter()
         .map(|path| path::absolute(&path).unwrap_or(path))
         .collect();
-    let mut first = match claim(&paths) {
-        Ok(Instance::HandedOver) => {
-            trace::event("handed_over");
-            return Ok(());
+    let mut first = loop {
+        match claim(&paths) {
+            Ok(Instance::HandedOver) => trace::event("handed_over"),
+            Ok(Instance::First(first)) => break Some(first),
+            // Without this service, Leview works as if it were the only one.
+            Err(error) => {
+                trace::failure("instance_failed", &error);
+                break None;
+            }
         }
-        Ok(Instance::First(first)) => Some(first),
-        // Without this service, Leview works as if it were the only one.
-        Err(error) => {
-            trace::failure("instance_failed", &error);
-            None
+        // File Explorer may have brought more files here meanwhile.
+        match activation.as_mut().and_then(Activation::next) {
+            Some(more) => paths = more,
+            None => return Ok(()),
         }
     };
+    // One with a data folder of its own, such as those of the tests, leaves the files of the user alone.
+    if activation.is_none() && env::var_os(DATA_FOLDER).is_none() {
+        activation = Activation::start()
+            .inspect_err(|error| trace::failure("activation_failed", error))
+            .ok();
+    }
     let listener = first.as_mut().and_then(|first| first.listener.take());
     let handed = listener.map(app::listen);
 
@@ -120,6 +171,8 @@ fn show(paths: Vec<PathBuf>) -> anyhow::Result<()> {
     let pointer = platform.clone();
     let start = Start {
         files,
+        origin,
+        activation,
         handed,
         settings,
         accents,
@@ -127,13 +180,14 @@ fn show(paths: Vec<PathBuf>) -> anyhow::Result<()> {
     };
     Application::with_platform(platform)
         .with_assets(assets::Assets)
-        .with_quit_mode(QuitMode::LastWindowClosed)
+        // It ends when there are no windows and nothing on its way: `app::end_when_idle`.
+        .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| app::start(start, cx));
     Ok(())
 }
 
 fn claim(paths: &[PathBuf]) -> io::Result<Instance> {
-    let data_folder = env::var_os("LEVIEW_DATA_DIR").map(PathBuf::from);
+    let data_folder = env::var_os(DATA_FOLDER).map(PathBuf::from);
     let request = OpenRequest {
         open: paths
             .iter()

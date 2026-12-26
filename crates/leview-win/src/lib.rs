@@ -1,7 +1,9 @@
 //! Windows services for Leview. Every direct call to Windows lives in this crate.
 #![allow(unsafe_code)]
 
+pub mod activation;
 pub mod appearance;
+pub mod default_app;
 pub mod file;
 pub mod folder;
 pub mod graphics;
@@ -10,6 +12,7 @@ mod job;
 pub mod library;
 pub mod locale;
 pub mod process;
+pub mod registration;
 pub mod shm;
 pub mod surface;
 pub mod window;

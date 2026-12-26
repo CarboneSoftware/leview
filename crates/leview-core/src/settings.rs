@@ -144,6 +144,8 @@ pub struct Settings {
     /// The last volume used, from 0 to 100. The next player starts with it.
     pub volume: u8,
     pub time_display: TimeDisplay,
+    /// Whether Leview has already offered to be the default application. It does it only once.
+    pub default_app_offer_done: bool,
 }
 
 impl Default for Settings {
@@ -155,6 +157,7 @@ impl Default for Settings {
             language: LanguageChoice::default(),
             volume: 100,
             time_display: TimeDisplay::default(),
+            default_app_offer_done: false,
         }
     }
 }
@@ -200,6 +203,8 @@ impl Settings {
                 .filter(|volume| *volume <= 100)
                 .unwrap_or(default.volume),
             time_display: field(&fields, "time_display").unwrap_or(default.time_display),
+            default_app_offer_done: field(&fields, "default_app_offer_done")
+                .unwrap_or(default.default_app_offer_done),
         })
     }
 
@@ -212,7 +217,14 @@ impl Settings {
                 })*
             };
         }
-        follow!(theme, accent, language, volume, time_display);
+        follow!(
+            theme,
+            accent,
+            language,
+            volume,
+            time_display,
+            default_app_offer_done
+        );
     }
 
     /// Writes the file whole or not at all.
@@ -320,6 +332,7 @@ mod tests {
             let settings = Settings {
                 volume,
                 time_display: TimeDisplay::Total,
+                default_app_offer_done: true,
                 ..Settings::default()
             };
             settings.write(&path).unwrap();
