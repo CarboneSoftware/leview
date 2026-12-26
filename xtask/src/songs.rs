@@ -286,7 +286,7 @@ fn many(folder: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The song of `bench audio`, alone in its folder. It is made the first time.
+/// The song of `bench audio` and of the tests that need a long one, alone in its folder. It is made the first time.
 pub fn measured(folder: &Path) -> anyhow::Result<PathBuf> {
     let folder = folder.join("song");
     let path = folder.join("Marea baja.mp3");

@@ -24,7 +24,7 @@ use crate::download::{digest, download};
 use crate::{fetch_native, folders, songs, videos};
 
 /// Change it when this file makes other samples, so that the old ones are made again.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 /// More than any sample needs.
 const DOWNLOAD_BYTES: u64 = 32 << 20;
 
@@ -75,6 +75,8 @@ pub fn run() -> anyhow::Result<()> {
         fetch(sample, &folder).with_context(|| sample.url.clone())?;
     }
     songs::make(&folder)?;
+    // The tests also play the long song of `bench audio`.
+    songs::measured(&folder.join("bench"))?;
     println!("Making the folders…");
     folders::make(&folder)?;
     fs::write(stamp, made)?;
