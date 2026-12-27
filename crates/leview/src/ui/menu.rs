@@ -18,7 +18,7 @@ use crate::i18n::t;
 actions!(menu, [Close]);
 
 /// The key context of an open menu.
-const MENU: &str = "Menu";
+pub const MENU: &str = "Menu";
 const WIDTH: f32 = 240.0;
 const ITEM_HEIGHT: f32 = 36.0;
 const ITEM_ICON: f32 = 18.0;
@@ -54,6 +54,8 @@ pub struct MenuButton {
     label: &'static str,
     /// Each item, with its focus.
     entries: Vec<(Entry, FocusHandle)>,
+    /// The items that are of no use now.
+    left_out: Vec<&'static str>,
     /// That of the menu.
     focus: FocusHandle,
     /// That of the view, which has it again after an item is chosen with the pointer.
@@ -84,6 +86,7 @@ impl MenuButton {
                     .iter()
                     .map(|entry| (*entry, cx.focus_handle()))
                     .collect(),
+                left_out: Vec::new(),
                 _events: [
                     // Something else has it now, or the menu is not on screen any more.
                     cx.on_focus_out(&focus, window, |this, _, _, cx| {
@@ -101,6 +104,32 @@ impl MenuButton {
                 back: None,
             }
         })
+    }
+
+    /// Leaves these items out, by their identifiers, instead of those that were out before. Whoever draws the button
+    /// says it each time, so nobody is told.
+    pub fn leave_out(&mut self, items: Vec<&'static str>) {
+        self.left_out = items;
+    }
+
+    /// The entries that are of use now, without lines that separate nothing.
+    fn useful(&self) -> Vec<&(Entry, FocusHandle)> {
+        let mut useful: Vec<&(Entry, FocusHandle)> = Vec::new();
+        for entry in &self.entries {
+            let is_needed = match entry.0 {
+                Entry::Item(item) => !self.left_out.contains(&item.id),
+                Entry::Separator => {
+                    matches!(useful.last(), Some((Entry::Item(_), _)))
+                }
+            };
+            if is_needed {
+                useful.push(entry);
+            }
+        }
+        if matches!(useful.last(), Some((Entry::Separator, _))) {
+            useful.pop();
+        }
+        useful
     }
 
     pub fn is_open(&self) -> bool {
@@ -146,8 +175,8 @@ impl MenuButton {
         cx: &mut Context<Self>,
     ) {
         let items: Vec<_> = self
-            .entries
-            .iter()
+            .useful()
+            .into_iter()
             .filter(|(entry, _)| matches!(entry, Entry::Item(_)))
             .map(|(_, focus)| focus)
             .collect();
@@ -176,8 +205,8 @@ impl MenuButton {
     fn menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let line = Theme::of(cx).colours.line;
         let entries: Vec<_> = self
-            .entries
-            .iter()
+            .useful()
+            .into_iter()
             .map(|(entry, focus)| match entry {
                 Entry::Item(item) => self.item(*item, focus, window, cx).into_any_element(),
                 Entry::Separator => div()

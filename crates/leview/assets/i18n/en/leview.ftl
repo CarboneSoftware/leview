@@ -92,6 +92,33 @@ open-many-accept = Open { $count } windows
 
 dialog-cancel = Cancel
 
+# What is done with a file.
+file-copy = Copy
+file-delete = Delete
+file-show = Show in folder
+picture-copied = Picture copied
+file-copied = File copied
+delete-title = Delete { $name }?
+delete-text = It will go to the Recycle Bin.
+delete-accept = Delete
+delete-forever-title = Delete { $name } permanently?
+delete-forever-text = It can’t go to the Recycle Bin, so you won’t be able to recover it.
+delete-forever-accept = Delete permanently
+file-in-bin = { $name } is in the Recycle Bin
+file-deleted = { $name } was deleted permanently
+# Each one is followed by a reason.
+copy-failed = { $name } couldn’t be copied.
+delete-failed = { $name } couldn’t be deleted.
+show-failed = { $name } couldn’t be shown in its folder.
+reason-in-use = Another program is using it.
+reason-no-permission = You don’t have permission.
+reason-not-found = It’s no longer here.
+reason-too-large = There isn’t enough memory.
+reason-damaged = It’s damaged, or it has changed since it was opened.
+reason-disk-full = There isn’t enough space on the drive.
+reason-clipboard = Another program is using the clipboard. Try again in a moment.
+reason-unknown = Windows couldn’t do it. Try again in a moment.
+
 image-fit = Fit
 image-fit-name = Fit to window
 image-actual-size = Actual size
@@ -244,3 +271,4 @@ info-detail = { $name }: { $value }
 
 shortcut-info = I
 shortcut-copy = Ctrl+C
+shortcut-delete = Delete

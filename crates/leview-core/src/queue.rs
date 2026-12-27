@@ -35,6 +35,17 @@ struct Song {
     failed: bool,
 }
 
+/// What happens to a queue when one of its songs is taken out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removed {
+    /// The current song goes on.
+    Other,
+    /// Another song is the current one, and it has to play.
+    Current,
+    /// It was the only one, so it is still there.
+    Everything,
+}
+
 /// It always has a current song. It knows nothing about disks nor players: who uses it says when a song has
 /// ended or cannot be played, and plays [`Queue::current`] when a function says that there is something to play.
 #[derive(Clone, Debug)]
@@ -239,6 +250,46 @@ impl Queue {
             self.place += 1;
         }
         self.order.insert(self.place, song);
+    }
+
+    /// Takes out a song that has been deleted. If it was the current one, the next one takes its place, or the one
+    /// before it if there are no more.
+    pub fn remove(&mut self, path: &Path) -> Removed {
+        if self.songs.iter().all(|song| song.path == path) {
+            return Removed::Everything;
+        }
+        let mut removed = Removed::Other;
+        while let Some(song) = self.songs.iter().position(|song| song.path == path) {
+            self.songs.remove(song);
+            let place = self.order.iter().position(|other| *other == song);
+            self.order.retain(|other| *other != song);
+            for other in self.order.iter_mut().filter(|other| **other > song) {
+                *other -= 1;
+            }
+            match place {
+                Some(place) if place < self.place => self.place -= 1,
+                Some(place) if place == self.place => {
+                    removed = Removed::Current;
+                    self.backwards = false;
+                    self.place = self.instead_of(place);
+                }
+                _ => {}
+            }
+        }
+        removed
+    }
+
+    /// The song that plays after the one that was in a place, which is now that of the next one.
+    fn instead_of(&self, place: usize) -> usize {
+        let next = self.playable().find(|other| *other >= place);
+        let first = || self.playable().next();
+        let previous = || self.playable().rfind(|other| *other < place);
+        let other = match self.repeat {
+            Repeat::All => next.or_else(first),
+            Repeat::Off | Repeat::One => next.or_else(previous),
+        };
+        // If none of them can be played, it is the turn of the nearest one to fail.
+        other.unwrap_or(place.min(self.order.len().saturating_sub(1)))
     }
 
     /// Goes to the next song that can be played, or to the first one of another round.
@@ -580,5 +631,64 @@ mod tests {
         let mut alone = queue(1);
         alone.set_repeat(Repeat::All);
         assert!(!alone.skip() && alone.is_hopeless());
+    }
+
+    #[test]
+    fn a_deleted_song_leaves_its_turn_to_the_next_one() {
+        let mut queue = queue(5);
+        queue.pick(2);
+        // One that is not playing.
+        assert_eq!(queue.remove(Path::new("1")), Removed::Other);
+        assert_eq!((name(&queue).as_str(), queue.place()), ("3", 1));
+        assert_eq!(queue.remove(Path::new("nothing")), Removed::Other);
+        // The next one, or the one before the last one.
+        assert_eq!(queue.remove(Path::new("3")), Removed::Current);
+        assert_eq!(name(&queue), "4");
+        queue.pick(2);
+        assert_eq!(name(&queue), "5");
+        assert_eq!(queue.remove(Path::new("5")), Removed::Current);
+        assert_eq!(name(&queue), "4");
+        assert_eq!(queue.remove(Path::new("4")), Removed::Current);
+        assert_eq!(name(&queue), "2");
+        assert_eq!(queue.remove(Path::new("2")), Removed::Everything);
+        assert_eq!((name(&queue).as_str(), queue.len()), ("2", 1));
+    }
+
+    #[test]
+    fn a_deleted_song_passes_its_turn_over_those_that_fail_and_goes_round() {
+        let mut queue = queue(4);
+        queue.sounded();
+        assert!(queue.forward() && queue.skip());
+        assert!(queue.back(0));
+        assert_eq!(name(&queue), "1");
+        assert_eq!(queue.remove(Path::new("1")), Removed::Current);
+        assert_eq!(name(&queue), "3", "the second one fails");
+        queue.set_repeat(Repeat::All);
+        queue.pick(2);
+        assert_eq!(queue.remove(Path::new("4")), Removed::Current);
+        assert_eq!(name(&queue), "3", "the first one that can be played");
+    }
+
+    #[test]
+    fn a_shuffled_queue_loses_only_the_deleted_song() {
+        for deleted in 1..=8 {
+            let mut queue = queue(8);
+            queue.pick(3);
+            queue.set_shuffled(true);
+            listen(&mut queue, 3);
+            let (current, deleted) = (name(&queue), deleted.to_string());
+            let next = queue.song(queue.place() + 1).unwrap().to_owned();
+            let removed = queue.remove(Path::new(&deleted));
+            if deleted == current {
+                assert_eq!(removed, Removed::Current);
+                assert_eq!(queue.current(), next);
+            } else {
+                assert_eq!(removed, Removed::Other);
+                assert_eq!(name(&queue), current);
+            }
+            let all: BTreeSet<_> = (0..queue.len()).map(|place| queue.song(place)).collect();
+            assert_eq!(all.len(), 7);
+            assert!(!all.contains(&Some(Path::new(&deleted))));
+        }
     }
 }

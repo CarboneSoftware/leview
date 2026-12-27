@@ -294,7 +294,7 @@ fn new_pipe(name: &str, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<File> {
 }
 
 /// The user that runs a process, as a text such as `S-1-5-21-…`.
-fn user_of(process: HANDLE) -> io::Result<String> {
+pub(crate) fn user_of(process: HANDLE) -> io::Result<String> {
     let mut token = HANDLE::default();
     // SAFETY: Windows checks the process. The token is a new handle that nobody else owns.
     let token = unsafe {

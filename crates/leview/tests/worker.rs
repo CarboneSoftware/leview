@@ -51,6 +51,40 @@ fn an_image_is_opened_and_drawn_with_other_sizes() {
 }
 
 #[test]
+fn the_whole_picture_is_given_for_other_programs() {
+    let worker = worker();
+    let nothing = wait(worker.whole()).err().unwrap();
+    assert_eq!(nothing.kind, ErrorKind::Internal, "nothing is open");
+    let opened = open(&worker, "photo-12mp.jpg").unwrap();
+    let whole = wait(worker.whole()).unwrap();
+    // As large as it is, not as on screen.
+    assert_eq!(whole.size, [opened.info.width, opened.info.height]);
+    assert_eq!(whole.bytes.len(), 4000 * 3000 * 4);
+
+    // Without the edges that a picture on screen has around it.
+    let card = open(&worker, "sample.png").unwrap();
+    let whole = wait(worker.whole()).unwrap();
+    assert_eq!(whole.size, [640, 400]);
+    assert_eq!(whole.bytes.len(), 640 * 400 * 4);
+    assert_eq!(whole.bytes[..4], [40, 40, 220, 255]);
+    let bordered = &card.pixels.bytes[4 * 642..];
+    for (row, bordered) in whole.bytes.chunks(4 * 640).zip(bordered.chunks(4 * 642)) {
+        assert!(*row == bordered[4..4 * 641]);
+    }
+
+    // One that was ready before it was opened, and the first one of those that move.
+    worker.prefetch(vec![fixture("transparent.png")], STAGE);
+    thread::sleep(Duration::from_secs(1));
+    let ready = open(&worker, "transparent.png").unwrap();
+    let whole = wait(worker.whole()).unwrap();
+    assert_eq!(whole.size, [ready.info.width, ready.info.height]);
+    assert!(whole.bytes.chunks(4).any(|pixel| pixel[3] < 255));
+    let moving = open(&worker, "animated.gif").unwrap();
+    let whole = wait(worker.whole()).unwrap();
+    assert_eq!(whole.size, [moving.info.width, moving.info.height]);
+}
+
+#[test]
 fn each_problem_has_its_reason() {
     let worker = worker();
     for (name, kind) in [

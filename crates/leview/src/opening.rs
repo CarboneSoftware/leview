@@ -105,6 +105,8 @@ pub trait Folders {
     fn read(&self, file: PathBuf, belongs: Belongs) -> Slow<io::Result<FolderSequence>>;
     /// The folder after going that many files further on, without those that are not there any more.
     fn go(&self, folder: FolderSequence, steps: isize) -> Slow<FolderSequence>;
+    /// The folder without its current file, which has been deleted, at the one that takes its place.
+    fn leave(&self, folder: FolderSequence) -> Slow<Option<FolderSequence>>;
 }
 
 /// The folders of this computer. The tests use others.
@@ -127,6 +129,10 @@ impl Folders for Disk {
             folder.go(steps, |file| file.try_exists().unwrap_or(true));
             folder
         })
+    }
+
+    fn leave(&self, folder: FolderSequence) -> Slow<Option<FolderSequence>> {
+        Box::pin(async move { folder.without_current(|file| file.try_exists().unwrap_or(true)) })
     }
 }
 
@@ -223,13 +229,14 @@ pub fn received<T>(answer: Result<Result<T, Error>, Canceled>) -> Result<T, Erro
 /// Files without workers or disks, for the tests.
 #[cfg(test)]
 pub mod testing {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::sync::{Arc, Mutex};
 
     use futures_channel::mpsc::{Sender, channel};
     use gpui::App;
 
     use super::*;
+    use crate::file_actions::testing::{FakeFiles, use_fake_actions};
     use crate::info::source::testing::{FakeFacts, use_fake_facts};
     use crate::viewer::image::testing::{Asked, FakeSource, Shared, never, now, pixels};
 
@@ -302,6 +309,15 @@ pub mod testing {
                 sequence
             })
         }
+
+        fn leave(&self, sequence: FolderSequence) -> Slow<Option<FolderSequence>> {
+            let mut folder = self.0.lock().unwrap();
+            let (gone, turn) = (folder.gone.clone(), folder.turn());
+            Box::pin(async move {
+                let _ = turn.await;
+                sequence.without_current(|file| !gone.iter().any(|name| file.ends_with(name)))
+            })
+        }
     }
 
     type Answer = oneshot::Sender<Result<Song, Error>>;
@@ -361,6 +377,9 @@ pub mod testing {
         pub folder: Arc<Mutex<FakeFolder>>,
         pub players: Rc<RefCell<Vec<FakeWorker>>>,
         pub facts: Arc<Mutex<FakeFacts>>,
+        pub actions: Arc<Mutex<FakeFiles>>,
+        /// The videos that are opened from now on never get to be known.
+        pub hold_videos: Rc<Cell<bool>>,
     }
 
     /// Makes the windows use files that do not exist. The extension says which kind they are; `slow` is
@@ -384,6 +403,8 @@ pub mod testing {
             folder: Arc::default(),
             players: players.clone(),
             facts: use_fake_facts(cx),
+            actions: use_fake_actions(cx),
+            hold_videos: Rc::default(),
         };
         cx.set_global(FolderSource(Rc::new(SharedFolder(fakes.folder.clone()))));
         let (tags, another) = (fakes.tags.clone(), new_player.clone());
@@ -394,6 +415,7 @@ pub mod testing {
             }),
             tags: Rc::new(move || Rc::new(SharedTags(tags.clone()))),
         });
+        let hold_videos = fakes.hold_videos.clone();
         cx.set_global(Sources(Rc::new(move |path, stage, _| {
             match path.extension().and_then(|extension| extension.to_str()) {
                 Some("png" | "gif") => {
@@ -401,6 +423,7 @@ pub mod testing {
                     let opened = source.open(path, stage);
                     now(Ok(Source::Image(Arc::new(source), opened)))
                 }
+                Some("mp4") if hold_videos.get() => never(),
                 Some("mp4") => {
                     let (player, news) = new_player();
                     now(Ok(Source::Video(player, news)))

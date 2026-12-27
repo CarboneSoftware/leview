@@ -1,7 +1,7 @@
 //! A message over a view that does not stop what the user is doing.
 
 use gpui::{
-    App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, Rgba, Role,
+    App, ClickEvent, Div, InteractiveElement, IntoElement, ParentElement, RenderOnce, Rgba, Role,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px, text,
 };
 
@@ -15,8 +15,24 @@ const MIN_HEIGHT: f32 = 44.0;
 
 type DismissHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// The place of the notices of a view, at the bottom left and one above the other. The view says how far from its
+/// other edges, if it is not all of it.
+pub fn notices() -> Div {
+    div()
+        .absolute()
+        .left(px(space::S16))
+        .right(px(space::S16))
+        .bottom(px(space::S16))
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(space::S8))
+}
+
 #[derive(IntoElement)]
 pub struct Notice {
+    id: &'static str,
+    dismiss_id: &'static str,
     icon: Icon,
     tone: Rgba,
     text: SharedString,
@@ -30,12 +46,50 @@ impl Notice {
         on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> Self {
+        let tone = Theme::of(cx).colours.warning;
+        Self::with(Icon::Warning, tone, text, on_dismiss)
+    }
+
+    /// Something that the user has asked for and is done.
+    pub fn success(
+        text: SharedString,
+        on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Self {
+        let tone = Theme::of(cx).colours.success;
+        Self::with(Icon::Check, tone, text, on_dismiss)
+    }
+
+    /// The same, when it is not good news.
+    pub fn plain(
+        icon: Icon,
+        text: SharedString,
+        on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Self {
+        Self::with(icon, Theme::of(cx).colours.text, text, on_dismiss)
+    }
+
+    fn with(
+        icon: Icon,
+        tone: Rgba,
+        text: SharedString,
+        on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         Self {
-            icon: Icon::Warning,
-            tone: Theme::of(cx).colours.warning,
+            id: "notice",
+            dismiss_id: "notice-dismiss",
+            icon,
+            tone,
             text,
             on_dismiss: Box::new(on_dismiss),
         }
+    }
+
+    /// Other identifiers, for one that can be on screen together with that of the view.
+    pub fn named(mut self, id: &'static str, dismiss_id: &'static str) -> Self {
+        (self.id, self.dismiss_id) = (id, dismiss_id);
+        self
     }
 }
 
@@ -43,10 +97,10 @@ impl RenderOnce for Notice {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = Theme::of(cx).colours;
         div()
-            .id("notice")
-            .debug_selector(|| "notice".to_owned())
+            .id(self.id)
+            .debug_selector(|| self.id.to_owned())
             .role(Role::Status)
-            .accessibility_id("notice")
+            .accessibility_id(self.id)
             .aria_label(self.text.clone())
             // Clicks on it are not for the picture behind it.
             .occlude()
@@ -68,7 +122,7 @@ impl RenderOnce for Notice {
             .child(icon(self.icon, ICON, self.tone))
             .child(div().min_w_0().child(text!(self.text)))
             .child(
-                IconButton::new("notice-dismiss", Icon::Close, t(cx, "notice-dismiss"))
+                IconButton::new(self.dismiss_id, Icon::Close, t(cx, "notice-dismiss"))
                     .small()
                     .on_click(self.on_dismiss),
             )

@@ -1,21 +1,56 @@
-//! The More menu of every view, with what is not in its bars. Design: `*-more`.
+//! What every view has at the end of its title bar: what is done with its file, and the More menu with what is not in
+//! the bars. Design: `*-more` and `*-narrow`.
 
-use gpui::{App, Entity, FocusHandle, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    Action, App, ClickEvent, Entity, FocusHandle, IntoElement, ParentElement, Styled, Window, div,
+    px,
+};
 
+use super::media::{CopyFile, DeleteFile, ShowInFolder};
 use super::settings;
 use crate::app::OpenFiles;
+use crate::i18n::t;
+use crate::player::bar::is_narrow;
 use crate::ui::button::IconButton;
 use crate::ui::icon::Icon;
 use crate::ui::menu::{Entry, Item, MenuButton};
-use crate::ui::tokens::space;
+use crate::ui::tokens::{Theme, space};
 
-const ENTRIES: [Entry; 3] = [
+const COPY: &str = "more-copy";
+const DELETE: &str = "more-delete";
+const SHOW: &str = "more-show";
+const SEPARATOR_HEIGHT: f32 = 20.0;
+
+const ENTRIES: [Entry; 7] = [
+    Entry::Item(Item {
+        id: COPY,
+        icon: Icon::Copy,
+        label: "file-copy",
+        shortcut: Some("shortcut-copy"),
+        act: |window, cx| window.dispatch_action(Box::new(CopyFile), cx),
+    }),
+    Entry::Item(Item {
+        id: DELETE,
+        icon: Icon::Trash,
+        label: "file-delete",
+        shortcut: Some("shortcut-delete"),
+        act: |window, cx| window.dispatch_action(Box::new(DeleteFile), cx),
+    }),
+    Entry::Separator,
     Entry::Item(Item {
         id: "more-open",
         icon: Icon::Open,
         label: "menu-open",
         shortcut: Some("shortcut-open"),
         act: |window, cx| window.dispatch_action(Box::new(OpenFiles), cx),
+    }),
+    Entry::Item(Item {
+        id: SHOW,
+        icon: Icon::Folder,
+        label: "file-show",
+        shortcut: None,
+        act: |window, cx| window.dispatch_action(Box::new(ShowInFolder), cx),
     }),
     Entry::Separator,
     Entry::Item(Item {
@@ -32,13 +67,81 @@ pub fn more_menu(view: &FocusHandle, window: &mut Window, cx: &mut App) -> Entit
     MenuButton::new("more", Icon::More, "menu-more", &ENTRIES, view, window, cx)
 }
 
-/// What every view has at the end of its title bar.
-pub fn actions(info: IconButton, more: &Entity<MenuButton>) -> impl IntoElement + use<> {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(space::S4))
-        .child(info)
-        .child(more.clone())
+/// Whether the file can be copied and deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edits {
+    Allowed,
+    /// Not until it is open.
+    Waiting,
+    /// It could not be opened.
+    Never,
+}
+
+/// The end of a title bar.
+pub struct Acts<'a> {
+    /// The focus of the view.
+    pub view: &'a FocusHandle,
+    pub info: IconButton,
+    pub more: &'a Entity<MenuButton>,
+    pub edits: Edits,
+    /// The file is in its folder.
+    pub can_show: bool,
+    /// The view hides its controls for now.
+    pub unseen: bool,
+}
+
+impl Acts<'_> {
+    pub fn bar(self, window: &Window, cx: &mut App) -> impl IntoElement + use<> {
+        let is_narrow = is_narrow(window);
+        let mut left_out = Vec::new();
+        if !is_narrow || self.edits != Edits::Allowed {
+            left_out.extend([COPY, DELETE]);
+        }
+        if !self.can_show {
+            left_out.push(SHOW);
+        }
+        self.more.update(cx, |more, _| more.leave_out(left_out));
+        let buttons = (!is_narrow && self.edits != Edits::Never).then(|| {
+            let button = |id, icon, label, shortcut, action: fn() -> Box<dyn Action>| {
+                let view = self.view.clone();
+                IconButton::new(id, icon, t(cx, label))
+                    .shortcut(t(cx, shortcut))
+                    .disabled(self.edits == Edits::Waiting)
+                    .unseen(self.unseen)
+                    .on_click(move |event: &ClickEvent, window, cx| {
+                        // The pointer does not leave the focus on it, so that the keys go on being those of the view.
+                        if !event.is_keyboard() {
+                            window.focus(&view, cx);
+                        }
+                        window.dispatch_action(action(), cx);
+                    })
+            };
+            [
+                button("copy", Icon::Copy, "file-copy", "shortcut-copy", || {
+                    Box::new(CopyFile)
+                }),
+                button(
+                    "delete",
+                    Icon::Trash,
+                    "file-delete",
+                    "shortcut-delete",
+                    || Box::new(DeleteFile),
+                ),
+            ]
+        });
+        let line = div()
+            .flex_none()
+            .w(px(1.0))
+            .h(px(SEPARATOR_HEIGHT))
+            .mx(px(space::S4))
+            .bg(Theme::of(cx).colours.line);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(space::S4))
+            .when_some(buttons, |bar, buttons| bar.children(buttons).child(line))
+            .child(self.info)
+            .child(self.more.clone())
+    }
 }

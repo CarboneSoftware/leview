@@ -42,6 +42,7 @@ pub struct Dialog {
     title: SharedString,
     text: SharedString,
     accept: SharedString,
+    accept_kind: ButtonKind,
     accept_icon: Option<Icon>,
     /// The button before the main one, with what it does if it is not to cancel.
     other: Option<(SharedString, Option<Handler>)>,
@@ -67,6 +68,7 @@ impl Dialog {
             title,
             text,
             accept,
+            accept_kind: ButtonKind::Primary,
             accept_icon: None,
             other: Some((t(cx, "dialog-cancel"), None)),
             content: None,
@@ -94,6 +96,12 @@ impl Dialog {
     /// Only the main button, when there is nothing to choose.
     pub fn only_accept(mut self) -> Self {
         self.other = None;
+        self
+    }
+
+    /// The main button takes something away from the user.
+    pub fn danger(mut self) -> Self {
+        self.accept_kind = ButtonKind::Danger;
         self
     }
 
@@ -133,6 +141,7 @@ impl RenderOnce for Dialog {
             title,
             text,
             accept,
+            accept_kind,
             accept_icon,
             other,
             content,
@@ -151,7 +160,7 @@ impl RenderOnce for Dialog {
                 .on_click(press(&on_cancel)),
         });
         let accept = Button::new("dialog-accept", accept)
-            .kind(ButtonKind::Primary)
+            .kind(accept_kind)
             .shortcut(t(cx, "shortcut-accept"))
             .on_click(press(&on_accept));
         let accept = match accept_icon {

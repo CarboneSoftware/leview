@@ -23,7 +23,7 @@ use leview_core::{Error, trace};
 use crate::i18n::t;
 use crate::opening::received;
 use crate::ui::tokens::{Theme, radius, size as sizes, space};
-use crate::workers::{self, Frames, ImageWorker, Opened, Pending};
+use crate::workers::{self, Frames, ImageWorker, Opened, Pending, Whole};
 
 /// A file that takes less than this shows nothing in the meantime, so that the text does not blink.
 pub const LOADING_DELAY: Duration = Duration::from_millis(200);
@@ -51,6 +51,8 @@ pub trait ImageSource: Send + Sync {
     fn render(&self, region: [u32; 4], out: Size) -> Pending<workers::Pixels>;
     fn prefetch(&self, paths: Vec<PathBuf>, fit: Size);
     fn animate(&self, fit: Size) -> Frames;
+    /// The whole picture of the image that is open.
+    fn whole(&self) -> Pending<Whole>;
     /// Frees the image that is open.
     fn close(&self);
 }
@@ -70,6 +72,10 @@ impl ImageSource for ImageWorker {
 
     fn animate(&self, fit: Size) -> Frames {
         Self::animate(self, fit)
+    }
+
+    fn whole(&self) -> Pending<Whole> {
+        Self::whole(self)
     }
 
     fn close(&self) {
@@ -651,6 +657,9 @@ pub mod testing {
         pub waiting: Vec<oneshot::Sender<Result<workers::Pixels, Error>>>,
         pub hold: bool,
         pub closed: usize,
+        /// How many times the whole picture was asked for, and the next answer if it is not a single pixel.
+        pub wholes: usize,
+        pub whole: Option<Result<Whole, Error>>,
         /// The same with files.
         pub opening: Vec<(oneshot::Sender<Answer>, Answer)>,
         pub hold_opening: bool,
@@ -746,6 +755,17 @@ pub mod testing {
             let (sender, frames) = unbounded();
             self.0.lock().unwrap().animations.push(sender);
             frames
+        }
+
+        fn whole(&self) -> Pending<Whole> {
+            let mut asked = self.0.lock().unwrap();
+            asked.wholes += 1;
+            now(asked.whole.take().unwrap_or_else(|| {
+                Ok(Whole {
+                    size: [1, 1],
+                    bytes: vec![3, 2, 1, 255],
+                })
+            }))
         }
 
         fn close(&self) {

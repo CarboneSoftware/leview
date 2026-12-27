@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_channel::mpsc::Receiver;
+use futures_channel::oneshot;
 use gpui::{
     AnyElement, App, AppContext, Context, DispatchPhase, Div, DragMoveEvent, Empty, Entity,
     ExternalPaths, FileDropEvent, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
@@ -19,7 +20,8 @@ use leview_core::{Error, ErrorKind, picture, trace};
 use leview_win::window::Screen;
 
 use super::bar::bar;
-use super::more::{actions, more_menu};
+use super::file_notice::FileNotice;
+use super::more::{Acts, Edits, more_menu};
 use super::music::{MusicEvent, MusicView, Songs};
 use super::start::{drop_screen, settings_button, start_screen};
 use super::{APP_NAME, default_app, window_options};
@@ -31,23 +33,38 @@ use crate::info::rows::{Kind, Subject};
 use crate::info::{self, InfoPanel, ShowInformation};
 use crate::media_worker::News;
 use crate::opening::{FolderSource, MusicTools, Opening, Playing, Source, Sources, received};
-use crate::player::playback::{Playback, Sound};
-use crate::player::{FullScreen, LeaveFullScreen, PlayOrPause, PlayerEvent, PlayerView};
+use crate::player::playback::{Place, Playback, Sound};
+use crate::player::{Before, FullScreen, LeaveFullScreen, PlayOrPause, PlayerEvent, PlayerView};
 use crate::preferences::Preferences;
 use crate::ui::dialog::Dialog;
-use crate::ui::focus::CONTROL;
+use crate::ui::focus::{CONTROL, TEXT};
 use crate::ui::frame::{TitleBar, WindowFrame, bring_to_front, stage};
 use crate::ui::icon::Icon;
-use crate::ui::menu::MenuButton;
+use crate::ui::menu::{MENU, MenuButton};
+use crate::ui::notice::notices;
 use crate::ui::tokens::size as sizes;
 use crate::viewer::file_error::{file_error, file_name};
 use crate::viewer::image::{ImageSource, ImageView, LOADING_DELAY, loading, whole_stage};
 use crate::workers::{Opened, Pending};
 
+mod files;
+
+use files::Deletion;
+
 gpui::actions!(
     media,
     [
-        Previous, Next, ZoomIn, ZoomOut, PanLeft, PanRight, PanUp, PanDown
+        Previous,
+        Next,
+        ZoomIn,
+        ZoomOut,
+        PanLeft,
+        PanRight,
+        PanUp,
+        PanDown,
+        CopyFile,
+        DeleteFile,
+        ShowInFolder
     ]
 );
 
@@ -63,10 +80,15 @@ pub fn keys() -> Vec<KeyBinding> {
     let view = Some(VIEWER);
     let outside = format!("{VIEWER} && !{CONTROL}");
     let outside = Some(outside.as_str());
+    // What is marked in a text is what is copied from it.
+    let copy = format!("{FILE} && !{TEXT} && !{MENU}");
+    let delete = format!("{FILE} && !{MENU}");
     vec![
         KeyBinding::new("pageup", Previous, Some(FILE)),
         KeyBinding::new("pagedown", Next, Some(FILE)),
         KeyBinding::new("i", ShowInformation, Some(FILE)),
+        KeyBinding::new("ctrl-c", CopyFile, Some(&copy)),
+        KeyBinding::new("delete", DeleteFile, Some(&delete)),
         KeyBinding::new("left", Previous, outside),
         KeyBinding::new("right", Next, outside),
         KeyBinding::new("space", PlayOrPause, outside),
@@ -192,7 +214,14 @@ pub struct MediaWindow {
     /// The files that the user is holding over the window.
     held_files: Option<ExternalPaths>,
     question: Option<Question>,
+    deletion: Option<Deletion>,
     offer: Option<Offer>,
+    /// What happened with a file that the user did something with.
+    notice: Entity<FileNotice>,
+    /// The last copy, which the next one waits for.
+    copying: Option<oneshot::Receiver<()>>,
+    /// Where the video that is about to open has to go on, if it was already playing.
+    resuming: Option<Place>,
     /// It stays open when the file changes.
     info: Option<(Entity<InfoPanel>, Subscription)>,
 }
@@ -277,10 +306,8 @@ impl MediaWindow {
         .detach();
         // The control that had it may be gone or disabled.
         cx.on_focus_lost(window, |this, window, cx| {
-            if let Some(question) = &this.question {
-                window.focus(&question.focus, cx);
-            } else if let Some(offer) = &this.offer {
-                window.focus(&offer.focus, cx);
+            if let Some(focus) = this.dialog_focus().cloned() {
+                window.focus(&focus, cx);
             } else if this.player().is_none() && this.music().is_none() {
                 window.focus(&this.focus, cx);
             }
@@ -298,7 +325,11 @@ impl MediaWindow {
             prefetching: None,
             held_files: None,
             question: None,
+            deletion: None,
             offer: None,
+            notice: cx.new(|_| FileNotice::default()),
+            copying: None,
+            resuming: None,
             info: None,
         }
     }
@@ -351,7 +382,7 @@ impl MediaWindow {
         let Some(Question { plan, .. }) = self.question.take() else {
             return;
         };
-        let focus = self.view_focus(cx);
+        let focus = self.right_focus(cx);
         window.focus(&focus, cx);
         cx.notify();
         if let Some(handle) = window
@@ -484,7 +515,8 @@ impl MediaWindow {
 
     fn dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<Dialog> {
         if self.question.is_none() {
-            return self.offer(window, cx);
+            let deletion = self.deletion_dialog(cx);
+            return deletion.or_else(|| self.offer(window, cx));
         }
         let Question { plan, focus } = self.question.as_ref()?;
         let windows = plan.windows();
@@ -513,6 +545,7 @@ impl MediaWindow {
     /// Shows a file in this window, instead of the start screen.
     pub fn show(&mut self, file: Opening, window: &mut Window, cx: &mut Context<Self>) {
         let Opening { path, early, songs } = file;
+        self.say(None, cx);
         // The control that had the focus is gone.
         window.focus(&self.focus, cx);
         self.file = Some(OpenFile {
@@ -541,6 +574,7 @@ impl MediaWindow {
     }
 
     fn begin_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.resuming = None;
         let Some(file) = &mut self.file else {
             return;
         };
@@ -627,6 +661,7 @@ impl MediaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let place = self.resuming.take().unwrap_or_default();
         // The songs that go with it have to play, whatever this one turns out to be.
         if self
             .file
@@ -658,12 +693,18 @@ impl MediaWindow {
                 let (sound, Some(file)) = (self.sound, &mut self.file) else {
                     return;
                 };
-                let (path, late) = (
-                    file.path.clone(),
-                    file.change.as_ref().is_some_and(|change| change.late),
-                );
-                let player =
-                    cx.new(|cx| PlayerView::new(path, worker, news, sound, late, window, cx));
+                let path = file.path.clone();
+                let before = Before {
+                    sound,
+                    late: file.change.as_ref().is_some_and(|change| change.late),
+                    place,
+                };
+                let notice = self.notice.clone();
+                let player = cx.new(|cx| {
+                    let mut player = PlayerView::new(path, worker, news, before, window, cx);
+                    player.set_file_notice(notice, cx);
+                    player
+                });
                 let events =
                     cx.subscribe_in(&player, window, |this, _, event, window, cx| match event {
                         PlayerEvent::Failed(kind) => this.player_failed(*kind, window, cx),
@@ -734,7 +775,12 @@ impl MediaWindow {
             all: std::mem::take(&mut file.songs),
         };
         let late = file.change.as_ref().is_some_and(|change| change.late);
-        let view = cx.new(|cx| MusicView::new(songs, playback, refused, late, window, cx));
+        let notice = self.notice.clone();
+        let view = cx.new(|cx| {
+            let mut music = MusicView::new(songs, playback, refused, late, window, cx);
+            music.set_file_notice(notice, cx);
+            music
+        });
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             MusicEvent::Changed(path) => {
                 if let Some(file) = &mut this.file {
@@ -744,6 +790,7 @@ impl MediaWindow {
                 this.tell_info(cx);
             }
             MusicEvent::Failed(kind) => this.fail(*kind, window, cx),
+            MusicEvent::Empty => this.empty(window, cx),
             MusicEvent::QueueShown => {
                 this.info = None;
                 cx.notify();
@@ -814,6 +861,10 @@ impl MediaWindow {
             if file.steps != 0 {
                 self.go(window, cx);
             }
+        }
+        // The new view takes the focus, even from a dialog over it.
+        if let Some(focus) = self.dialog_focus().cloned() {
+            window.focus(&focus, cx);
         }
         self.prefetch(window, cx);
         self.tell_player(cx);
@@ -905,6 +956,12 @@ impl MediaWindow {
 
     /// Goes that many files further on in the folder, or back.
     pub fn browse(&mut self, steps: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.deletion.as_ref().is_some_and(Deletion::is_working) {
+            return;
+        }
+        // Nobody asks about a file that is not on screen any more.
+        self.deletion = None;
+        self.say(None, cx);
         if let Some(music) = self.music().cloned() {
             return music.update(cx, |music, cx| music.browse(steps, window, cx));
         }
@@ -1139,7 +1196,8 @@ impl Render for MediaWindow {
                 None => start_screen(cx).into_any_element(),
             };
             let bar = TitleBar::new(APP_NAME.into()).actions(settings_button(cx));
-            let frame = WindowFrame::new(bar, stage(cx).child(screen));
+            let body = stage(cx).relative().child(screen).child(self.notices());
+            let frame = WindowFrame::new(bar, body);
             return self.whole(frame, window, cx);
         };
         let is_late = file.change.as_ref().is_some_and(|change| change.late);
@@ -1156,7 +1214,16 @@ impl Render for MediaWindow {
             View::Opening => Empty.into_any_element(),
             View::Failed(reason) => file_error(file.name.clone(), *reason, cx).into_any_element(),
         };
-        let view = stage(cx).min_h_0().child(view);
+        let edits = match &file.view {
+            View::Failed(_) => Edits::Never,
+            View::Opening if is_late => Edits::Waiting,
+            _ => Edits::Allowed,
+        };
+        let view = stage(cx)
+            .relative()
+            .min_h_0()
+            .child(view)
+            .child(self.notices());
         if window.is_fullscreen() {
             return self.whole(view.size_full(), window, cx);
         }
@@ -1179,12 +1246,24 @@ impl Render for MediaWindow {
             .child(bar(image.as_ref(), can_go, window, cx));
         let is_open = self.info.is_some();
         let info = info::button(&self.focus, is_open, cx).disabled(!self.has_info() && !is_open);
-        let title = TitleBar::new(name).actions(actions(info, &self.more));
+        let acts = Acts {
+            view: &self.focus,
+            info,
+            more: &self.more,
+            edits,
+            can_show: self.can_show(),
+            unseen: false,
+        };
+        let title = TitleBar::new(name).actions(acts.bar(window, cx));
         self.whole(WindowFrame::new(title, body), window, cx)
     }
 }
 
 impl MediaWindow {
+    fn notices(&self) -> Div {
+        notices().child(self.notice.clone())
+    }
+
     /// What every window answers to, around what it shows.
     fn whole(&self, content: impl IntoElement, window: &Window, cx: &mut Context<Self>) -> Div {
         let context = match self.file.as_ref().map(|file| &file.view) {
@@ -1232,7 +1311,11 @@ impl MediaWindow {
             })
             .on_action(cx.listener(Self::full_screen))
             .when(self.file.is_some(), |window| {
-                window.on_action(cx.listener(Self::turn_info))
+                window
+                    .on_action(cx.listener(Self::turn_info))
+                    .on_action(cx.listener(Self::copy_file))
+                    .on_action(cx.listener(Self::delete_file))
+                    .on_action(cx.listener(Self::show_in_folder))
             })
             .on_action(cx.listener(Self::leave_full_screen))
             .on_drag_move(
@@ -1270,6 +1353,8 @@ fn held_files_end(cx: &mut Context<MediaWindow>) -> impl IntoElement {
     .absolute()
 }
 
+#[cfg(test)]
+mod file_tests;
 #[cfg(test)]
 mod folder_tests;
 #[cfg(test)]

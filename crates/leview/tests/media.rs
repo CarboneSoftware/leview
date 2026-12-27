@@ -19,6 +19,7 @@ use common::{Media, sample, workers};
 use leview_core::ErrorKind;
 use leview_core::formats::{FORMATS, Family, FormatId, Level};
 use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo, TrackKind};
+use leview_win::recycle;
 
 fn video(name: &str) -> PathBuf {
     sample("video", name)
@@ -811,4 +812,33 @@ fn subtitles_beside_a_video_are_read_but_not_the_files_that_they_name() {
     }
     let _ = fs::remove_dir_all(folder);
     assert!(read.is_empty(), "these read another file: {read:#?}");
+}
+
+/// P10/AC-1: the files are copies of this test, in a folder of its own.
+#[test]
+fn what_plays_can_be_deleted_once_its_worker_ends() {
+    let folder = env::temp_dir().join(format!("leview-release-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    for (kind, name) in [("video", "h264-aac.mp4"), ("audio", "mp3.mp3")] {
+        let path = folder.join(name);
+        fs::copy(sample(kind, name), &path).unwrap();
+        let mut media = if kind == "video" {
+            Media::open(&path)
+        } else {
+            Media::open_song(&path)
+        };
+        media.until_event(|event| matches!(event, MediaEvent::Loaded(_)).then_some(()));
+        // It is asked while it plays, so it cannot say that Leview itself is in the way.
+        recycle::check(&path).unwrap();
+        let file = recycle::fate(&path).unwrap().file;
+        drop(media);
+        // The process takes a moment to end, and it is waited for this long.
+        let start = Instant::now();
+        while let Err(error) = recycle::destroy(&path, file) {
+            assert!(start.elapsed() < Duration::from_secs(2), "{name}: {error}");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!path.exists());
+    }
+    fs::remove_dir_all(folder).unwrap();
 }

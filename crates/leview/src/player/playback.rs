@@ -24,6 +24,13 @@ pub struct Sound {
     pub muted: bool,
 }
 
+/// Where a file starts to play. It is not the beginning if it was playing before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Place {
+    pub ms: u64,
+    pub paused: bool,
+}
+
 /// What the view around it may have to do.
 #[derive(Debug)]
 pub enum PlaybackEvent {
@@ -134,6 +141,23 @@ impl Playback {
         self.ready = false;
     }
 
+    /// Lets go of the file, so that it can be deleted, and says where it was. Only a worker ends for sure with everything
+    /// that it has open.
+    pub fn let_go(&mut self) -> Place {
+        // The end of this worker is not a failure.
+        self.news = Task::ready(());
+        self.end();
+        let PlayState { paused, ended, .. } = self.state;
+        Place {
+            ms: if ended { 0 } else { self.position_ms },
+            paused: paused || ended,
+        }
+    }
+
+    pub fn has_worker(&self) -> bool {
+        self.worker.is_some()
+    }
+
     /// Closes a file that has not really played, as if it had been refused. What the worker still says of it is no use.
     pub fn close(&mut self) {
         self.state.paused = true;
@@ -145,29 +169,32 @@ impl Playback {
     }
 
     /// Plays a file with its picture, which goes there.
-    pub fn load_video(&mut self, path: &Path, surface: Option<VideoSurface>) {
+    pub fn load_video(&mut self, path: &Path, surface: Option<VideoSurface>, from: Place) {
         self.surface = surface;
         let window = self.surface.as_ref().map(VideoSurface::id);
-        self.load(path, true, window);
+        self.load(path, true, window, from);
     }
 
     /// Plays only the sound of a file.
-    pub fn load_song(&mut self, path: &Path) {
-        self.load(path, false, None);
+    pub fn load_song(&mut self, path: &Path, from: Place) {
+        self.load(path, false, None, from);
         self.surface = None;
     }
 
-    fn load(&mut self, path: &Path, video: bool, window: Option<i64>) {
+    fn load(&mut self, path: &Path, video: bool, window: Option<i64>, from: Place) {
         self.ready = false;
         self.info = MediaInfo::default();
-        self.state = PlayState::default();
-        self.position_ms = 0;
+        self.state = PlayState {
+            paused: from.paused,
+            ..PlayState::default()
+        };
+        self.position_ms = from.ms;
         self.jumping = false;
         self.asked += 1;
         self.send(MediaCommand::Load {
             path: WidePath::from(path),
-            paused: false,
-            start_ms: 0,
+            paused: from.paused,
+            start_ms: from.ms,
             video,
             window,
         });

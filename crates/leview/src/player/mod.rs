@@ -21,7 +21,7 @@ use gpui::{
 use leview_core::{Error, ErrorKind, trace};
 
 use self::bar::Bar;
-use self::playback::{Playback, PlaybackEvent, Sound};
+use self::playback::{Place, Playback, PlaybackEvent, Sound};
 use self::surface::VideoSurface;
 use crate::i18n::{t, t_with};
 use crate::info::{self, InfoPanel};
@@ -32,11 +32,12 @@ use crate::ui::focus::{CONTROL, TEXT};
 use crate::ui::frame::TitleBar;
 use crate::ui::icon::Icon;
 use crate::ui::menu::MenuButton;
-use crate::ui::notice::Notice;
+use crate::ui::notice::{Notice, notices};
 use crate::ui::tokens::{BODY, StyledText, Theme, size as sizes, space};
 use crate::viewer::file_error::file_name;
 use crate::viewer::image::LOADING_DELAY;
-use crate::windows::more::{actions, more_menu};
+use crate::windows::file_notice::FileNotice;
+use crate::windows::more::{Acts, Edits, more_menu};
 
 actions!(
     player,
@@ -127,11 +128,23 @@ enum Message {
     DamagedFrom(u64),
 }
 
+/// What there was in the window before a video.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Before {
+    /// That of the last video.
+    pub sound: Option<Sound>,
+    /// The user already sees that it is opening.
+    pub late: bool,
+    /// Where the same video was.
+    pub place: Place,
+}
+
 pub struct PlayerView {
     focus: FocusHandle,
     more: Entity<MenuButton>,
     _more: Subscription,
     info: Option<Entity<InfoPanel>>,
+    file_notice: Option<Entity<FileNotice>>,
     name: SharedString,
     playback: Entity<Playback>,
     /// It has taken long enough to say that it is opening.
@@ -152,17 +165,15 @@ pub struct PlayerView {
 }
 
 impl PlayerView {
-    /// `sound` is that of the video that was before in the window. `late` if the user already sees that it is
-    /// opening.
     pub fn new(
         path: PathBuf,
         worker: Box<dyn Playing>,
         news: Receiver<News>,
-        sound: Option<Sound>,
-        late: bool,
+        before: Before,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Before { sound, late, place } = before;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
@@ -174,6 +185,7 @@ impl PlayerView {
             _more: cx.observe_in(&more, window, |this, _, window, cx| this.stir(window, cx)),
             more,
             info: None,
+            file_notice: None,
             focus,
             name: file_name(&path),
             _events: cx.subscribe_in(&playback, window, Self::hear),
@@ -198,16 +210,23 @@ impl PlayerView {
             Ok(surface) => {
                 // Without this, GPUI would paint black where the view paints nothing.
                 window.set_background_appearance(WindowBackgroundAppearance::Transparent);
-                this.load(&path, surface, cx);
+                this.load(&path, surface, place, cx);
             }
             Err(error) => this.fail(&error.into(), cx),
         }
         this
     }
 
-    fn load(&self, path: &Path, surface: Option<VideoSurface>, cx: &mut Context<Self>) {
-        self.playback
-            .update(cx, |playback, _| playback.load_video(path, surface));
+    fn load(
+        &self,
+        path: &Path,
+        surface: Option<VideoSurface>,
+        from: Place,
+        cx: &mut Context<Self>,
+    ) {
+        self.playback.update(cx, |playback, _| {
+            playback.load_video(path, surface, from);
+        });
     }
 
     pub fn focus(&self) -> &FocusHandle {
@@ -234,6 +253,12 @@ impl PlayerView {
     /// The panel at the right of the picture. It does not hide with the controls.
     pub fn set_info(&mut self, info: Option<Entity<InfoPanel>>, cx: &mut Context<Self>) {
         self.info = info;
+        cx.notify();
+    }
+
+    /// What the window says of its file, which is seen here.
+    pub fn set_file_notice(&mut self, notice: Entity<FileNotice>, cx: &mut Context<Self>) {
+        self.file_notice = Some(notice);
         cx.notify();
     }
 
@@ -390,8 +415,15 @@ impl PlayerView {
         let theme = Theme::of(cx);
         let title = (!window.is_fullscreen()).then(|| {
             let info = info::button(&self.focus, self.info.is_some(), cx);
-            TitleBar::new(self.name.clone())
-                .actions(actions(info.unseen(self.controls_hidden), &self.more))
+            let acts = Acts {
+                view: &self.focus,
+                info: info.unseen(self.controls_hidden),
+                more: &self.more,
+                edits: Edits::Allowed,
+                can_show: true,
+                unseen: self.controls_hidden,
+            };
+            TitleBar::new(self.name.clone()).actions(acts.bar(window, cx))
         });
         // They stay where they are for the keyboard and for screen readers.
         let hides = |part: Div| {
@@ -512,7 +544,7 @@ impl PlayerView {
     }
 
     /// Messages stay when the controls hide, because nobody may have seen them yet.
-    fn notice(&self, beside: f32, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn notice(&self, cx: &mut Context<Self>) -> Option<Notice> {
         let text = match self.message? {
             Message::SoundUnsupported => t(cx, "player-sound-unsupported"),
             Message::DamagedFrom(ms) => {
@@ -526,15 +558,7 @@ impl PlayerView {
             window.focus(&this.focus, cx);
             cx.notify();
         });
-        Some(
-            div()
-                .absolute()
-                .left(px(space::S16))
-                .right(px(beside + space::S16))
-                .bottom(px(sizes::BAR_PLAYER + space::S16))
-                .flex()
-                .child(Notice::warning(text, dismiss, cx)),
-        )
+        Some(Notice::warning(text, dismiss, cx))
     }
 
     /// The part of the picture that the user can press, behind everything else.
@@ -618,7 +642,13 @@ impl Render for PlayerView {
             }))
             .child(self.picture(beside, cx))
             .child(self.chrome(window, cx))
-            .children(self.notice(beside, cx))
+            .child(
+                notices()
+                    .right(px(beside + space::S16))
+                    .bottom(px(sizes::BAR_PLAYER + space::S16))
+                    .children(self.notice(cx))
+                    .children(self.file_notice.clone()),
+            )
             .child(
                 canvas(
                     |_, _, _| {},

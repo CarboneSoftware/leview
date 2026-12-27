@@ -90,6 +90,33 @@ open-many-accept = Abrir { $count } ventanas
 
 dialog-cancel = Cancelar
 
+# Lo que se hace con un archivo.
+file-copy = Copiar
+file-delete = Eliminar
+file-show = Mostrar en la carpeta
+picture-copied = Imagen copiada
+file-copied = Archivo copiado
+delete-title = ¿Eliminar { $name }?
+delete-text = Irá a la Papelera de reciclaje.
+delete-accept = Eliminar
+delete-forever-title = ¿Eliminar { $name } de forma permanente?
+delete-forever-text = No puede ir a la Papelera de reciclaje, así que no podrás recuperarlo.
+delete-forever-accept = Eliminar de forma permanente
+file-in-bin = { $name } está en la Papelera de reciclaje
+file-deleted = { $name } se eliminó de forma permanente
+# A cada una le sigue un motivo.
+copy-failed = No se pudo copiar { $name }.
+delete-failed = No se pudo eliminar { $name }.
+show-failed = No se pudo mostrar { $name } en su carpeta.
+reason-in-use = Otro programa lo está usando.
+reason-no-permission = No tienes permiso.
+reason-not-found = Ya no está aquí.
+reason-too-large = Falta memoria en el equipo.
+reason-damaged = Está dañado o cambió después de abrirlo.
+reason-disk-full = Falta espacio en la unidad.
+reason-clipboard = Otro programa está usando el portapapeles. Inténtalo de nuevo en un momento.
+reason-unknown = Windows no pudo hacerlo. Inténtalo de nuevo en un momento.
+
 image-fit = Ajustar
 image-fit-name = Ajustar a la ventana
 image-actual-size = Tamaño real
@@ -242,3 +269,4 @@ info-detail = { $name }: { $value }
 
 shortcut-info = I
 shortcut-copy = Ctrl+C
+shortcut-delete = Supr

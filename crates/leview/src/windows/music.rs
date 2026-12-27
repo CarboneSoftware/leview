@@ -14,22 +14,23 @@ use gpui::{
     size, text,
 };
 use leview_core::ipc::SongInfo;
-use leview_core::queue::{Queue, Repeat};
+use leview_core::queue::{Queue, Removed, Repeat};
 use leview_core::{Error, ErrorKind, sequence, trace};
 
-use super::more::{actions, more_menu};
+use super::file_notice::FileNotice;
+use super::more::{Acts, Edits, more_menu};
 use super::queue_panel::{self, QueueEvent, QueuePanel};
 use crate::i18n::{t, t_with, t_with_all};
 use crate::info::{self, InfoPanel};
 use crate::opening::{FolderSource, MusicTools, SongSource};
 use crate::player::bar::{Bar, is_narrow};
-use crate::player::playback::{Playback, PlaybackEvent};
+use crate::player::playback::{Place, Playback, PlaybackEvent};
 use crate::player::{time, with_keys};
 use crate::ui::button::IconButton;
 use crate::ui::frame::{TitleBar, stage};
 use crate::ui::icon::{Icon, icon};
 use crate::ui::menu::MenuButton;
-use crate::ui::notice::Notice;
+use crate::ui::notice::{Notice, notices};
 use crate::ui::tokens::{BODY, DISPLAY, SUBTITLE, StyledText, Theme, radius, space};
 use crate::viewer::file_error::file_name;
 use crate::viewer::image::{LOADING_DELAY, real_pixels, to_image};
@@ -55,6 +56,8 @@ pub enum MusicEvent {
     Changed(PathBuf),
     /// The only song cannot be played.
     Failed(ErrorKind),
+    /// There are no songs left.
+    Empty,
     /// The queue is on screen, where the information was.
     QueueShown,
 }
@@ -88,6 +91,8 @@ pub struct MusicView {
     queue: Queue,
     /// The rest of the folder is on its way.
     reading: Option<Task<()>>,
+    /// The song was deleted before it was known which ones go with it.
+    deleted: Option<PathBuf>,
     /// The first song cannot be played, and it is not known yet whether there are others.
     waiting: Option<ErrorKind>,
     tags: Rc<dyn SongSource>,
@@ -107,6 +112,7 @@ pub struct MusicView {
     panel: Option<(Entity<QueuePanel>, Subscription)>,
     /// The other panel. There is only one at a time.
     info: Option<Entity<InfoPanel>>,
+    file_notice: Option<Entity<FileNotice>>,
     _events: Subscription,
 }
 
@@ -145,6 +151,7 @@ impl MusicView {
                 RandomState::new().build_hasher().finish(),
             ),
             reading: None,
+            deleted: None,
             waiting: None,
             tags,
             shown: None,
@@ -157,6 +164,7 @@ impl MusicView {
             filled: 0,
             panel: None,
             info: None,
+            file_notice: None,
             playback,
         };
         if late {
@@ -172,8 +180,9 @@ impl MusicView {
             // Later, because its window does not listen yet.
             cx.defer_in(window, move |this, window, cx| this.fail(kind, window, cx));
         } else if !this.playback.read(cx).is_open() {
-            this.playback
-                .update(cx, |playback, _| playback.load_song(&first));
+            this.playback.update(cx, |playback, _| {
+                playback.load_song(&first, Place::default())
+            });
         }
         this
     }
@@ -193,6 +202,19 @@ impl MusicView {
         }
         self.info = info;
         cx.notify();
+    }
+
+    /// What the window says of its file, which is seen here.
+    pub fn set_file_notice(&mut self, notice: Entity<FileNotice>, cx: &mut Context<Self>) {
+        self.file_notice = Some(notice);
+        cx.notify();
+    }
+
+    /// It was about something that the user did before.
+    fn forget_file_notice(&self, cx: &mut Context<Self>) {
+        if let Some(notice) = &self.file_notice {
+            notice.update(cx, |notice, cx| notice.say(None, cx));
+        }
     }
 
     pub fn queue(&self) -> &Queue {
@@ -225,6 +247,9 @@ impl MusicView {
                 this.show_place(cx);
                 if let Some(kind) = this.waiting.take() {
                     this.fail(kind, window, cx);
+                }
+                if let Some(song) = this.deleted.take() {
+                    this.remove(&song, window, cx);
                 }
                 cx.notify();
             });
@@ -260,9 +285,7 @@ impl MusicView {
             }
             PlaybackEvent::Failed(error) => {
                 trace::failure("worker_failed", error);
-                let (player, news) = (cx.global::<MusicTools>().player.clone())();
-                self.playback
-                    .update(cx, |playback, cx| playback.use_worker(player, news, cx));
+                self.need_worker(cx);
                 self.fail(error.kind, window, cx);
             }
             PlaybackEvent::Moved { new_second } => {
@@ -279,6 +302,42 @@ impl MusicView {
             | PlaybackEvent::FirstFrame
             | PlaybackEvent::Turned
             | PlaybackEvent::Used => {}
+        }
+        cx.notify();
+    }
+
+    /// Starts another worker if there is none.
+    fn need_worker(&self, cx: &mut Context<Self>) {
+        if !self.playback.read(cx).has_worker() {
+            let (player, news) = (cx.global::<MusicTools>().player.clone())();
+            self.playback
+                .update(cx, |playback, cx| playback.use_worker(player, news, cx));
+        }
+    }
+
+    /// Goes on with the song after it was let go of, because it is still there.
+    pub fn take_back(&mut self, place: Place, cx: &mut Context<Self>) {
+        self.need_worker(cx);
+        let song = self.queue.current().to_owned();
+        self.playback
+            .update(cx, |playback, _| playback.load_song(&song, place));
+        cx.notify();
+    }
+
+    /// A song has been deleted. If it was the one that played, another one does.
+    pub fn remove(&mut self, song: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading.is_some() {
+            self.deleted = Some(song.to_owned());
+            return;
+        }
+        match self.queue.remove(song) {
+            Removed::Other => self.show_place(cx),
+            Removed::Current => {
+                self.message = None;
+                self.skipped = 0;
+                self.play(window, cx);
+            }
+            Removed::Everything => cx.emit(MusicEvent::Empty),
         }
         cx.notify();
     }
@@ -352,8 +411,10 @@ impl MusicView {
         self.stopped = false;
         self.late = false;
         self.waiting = None;
-        self.playback
-            .update(cx, |playback, _| playback.load_song(&song));
+        self.need_worker(cx);
+        self.playback.update(cx, |playback, _| {
+            playback.load_song(&song, Place::default());
+        });
         self.describe(window, cx);
         self.show_place(cx);
         cx.emit(MusicEvent::Changed(song));
@@ -362,6 +423,7 @@ impl MusicView {
 
     /// Goes to another song because the user asks for it, forward or backward.
     pub fn browse(&mut self, steps: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_file_notice(cx);
         for _ in 0..steps.unsigned_abs() {
             let position = self.playback.read(cx).position_ms();
             let moved = if steps > 0 {
@@ -381,6 +443,7 @@ impl MusicView {
     }
 
     fn pick(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_file_notice(cx);
         self.queue.pick(place);
         self.message = None;
         self.skipped = 0;
@@ -596,7 +659,7 @@ impl MusicView {
         )
     }
 
-    fn notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn notice(&self, cx: &mut Context<Self>) -> Option<Notice> {
         let text = match self.message.as_ref()? {
             Message::Skipped(1, name) => t_with(cx, "music-skipped", "name", name.to_string()),
             Message::Skipped(count, _) => t_with(cx, "music-skipped-many", "count", *count),
@@ -623,15 +686,7 @@ impl MusicView {
             window.focus(&this.focus, cx);
             cx.notify();
         });
-        Some(
-            div()
-                .absolute()
-                .left(px(space::S16))
-                .right(px(space::S16))
-                .bottom(px(space::S16))
-                .flex()
-                .child(Notice::warning(text, dismiss, cx)),
-        )
+        Some(Notice::warning(text, dismiss, cx))
     }
 
     fn bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -728,7 +783,18 @@ impl Render for MusicView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colours = Theme::of(cx).colours;
         let bar = self.bar(window, cx);
-        let notice = self.notice(cx);
+        let notices = notices()
+            .children(self.notice(cx))
+            .children(self.file_notice.clone());
+        let acts = Acts {
+            view: &self.focus,
+            info: info::button(&self.focus, self.info.is_some(), cx),
+            more: &self.more,
+            edits: Edits::Allowed,
+            can_show: true,
+            unseen: false,
+        };
+        let title = TitleBar::new(file_name(self.queue.current())).actions(acts.bar(window, cx));
         div()
             .track_focus(&self.focus)
             .map(|view| with_keys(view, &self.playback))
@@ -738,12 +804,7 @@ impl Render for MusicView {
             .bg(colours.surface)
             .text(BODY)
             .text_color(colours.text)
-            .child(
-                TitleBar::new(file_name(self.queue.current())).actions(actions(
-                    info::button(&self.focus, self.info.is_some(), cx),
-                    &self.more,
-                )),
-            )
+            .child(title)
             .child(
                 div()
                     .relative()
@@ -754,7 +815,7 @@ impl Render for MusicView {
                         stage(cx)
                             .relative()
                             .children(self.identity(window, cx))
-                            .children(notice),
+                            .child(notices),
                     )
                     .children(self.panel.as_ref().map(|(panel, _)| panel.clone()))
                     .children(self.info.clone()),

@@ -3,6 +3,7 @@
 
 pub mod activation;
 pub mod appearance;
+pub mod clipboard;
 pub mod default_app;
 pub mod file;
 pub mod folder;
@@ -13,8 +14,10 @@ pub mod library;
 pub mod link;
 pub mod locale;
 pub mod process;
+pub mod recycle;
 pub mod registration;
 pub mod sandbox;
+pub mod shell;
 pub mod shm;
 pub mod surface;
 pub mod window;

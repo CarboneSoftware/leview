@@ -33,6 +33,8 @@ pub enum ButtonKind {
     #[default]
     Secondary,
     Primary,
+    /// It takes something away from the user.
+    Danger,
 }
 
 /// A button with a text.
@@ -138,6 +140,13 @@ impl Look {
                 pressed: accent.fill_pressed,
                 border: accent.ui,
                 text: accent.on_fill,
+            },
+            ButtonKind::Danger => Self {
+                fill: Some(colours.danger),
+                hover: colours.danger_hover,
+                pressed: colours.danger_hover,
+                border: colours.danger_text,
+                text: colours.on_danger,
             },
         }
     }

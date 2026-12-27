@@ -43,17 +43,37 @@ impl Section {
         Ok(Self { handle, length })
     }
 
-    /// Copies a picture of this size with its edges repeated around it, one pixel wide. The result has two
-    /// more pixels in each direction. A worker could go on writing in the section, so nothing reads it directly.
-    pub fn copy_bordered(&self, size: Size) -> io::Result<Vec<u8>> {
+    /// Copies a picture of this size as it is. It is an error if there is no memory for it.
+    pub fn copy(&self, size: Size) -> io::Result<Vec<u8>> {
         let length = picture::byte_length(size);
+        let view = self.view(length)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(length)
+            .map_err(|_| io::ErrorKind::OutOfMemory)?;
+        // SAFETY: the view has that many bytes, and the vector has room for them. They do not overlap. If the worker
+        // writes meanwhile, the bytes are other ones, and any byte is valid.
+        unsafe {
+            ptr::copy_nonoverlapping(view.start(), bytes.as_mut_ptr(), length);
+            bytes.set_len(length);
+        }
+        Ok(bytes)
+    }
+
+    fn view(&self, length: usize) -> io::Result<View> {
         if length > self.length {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "longer than the section",
             ));
         }
-        let view = View::new(self.handle.as_handle(), FILE_MAP_READ, length)?;
+        View::new(self.handle.as_handle(), FILE_MAP_READ, length)
+    }
+
+    /// Copies a picture of this size with its edges repeated around it, one pixel wide. The result has two
+    /// more pixels in each direction. A worker could go on writing in the section, so nothing reads it directly.
+    pub fn copy_bordered(&self, size: Size) -> io::Result<Vec<u8>> {
+        let view = self.view(picture::byte_length(size))?;
         let row = size[0] as usize * PIXEL_BYTES;
         let whole_row = row + 2 * PIXEL_BYTES;
         let mut bytes = Vec::with_capacity(picture::byte_length(size.map(|side| side + 2)));
@@ -161,6 +181,9 @@ mod tests {
         let copy = section.copy_bordered([50, 50]).unwrap();
         // The corners, which are repeated.
         assert_eq!((copy[0], copy[5_000], copy[copy.len() - 1]), (3, 0, 7));
+        let plain = section.copy([50, 50]).unwrap();
+        assert_eq!((plain.len(), plain[0], plain[9_999]), (10_000, 3, 7));
+        assert!(section.copy([50, 51]).is_err() && section.copy([0, 1]).is_err());
     }
 
     #[test]

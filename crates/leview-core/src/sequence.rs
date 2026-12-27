@@ -118,6 +118,26 @@ impl FolderSequence {
                 .collect();
         }
     }
+
+    /// Without the current file, which has been deleted: the one after it takes its place, or the one before it if it
+    /// was the last one. Nothing if there are no others.
+    pub fn without_current(mut self, exists: impl Fn(&Path) -> bool) -> Option<Self> {
+        let deleted = self.current().to_owned();
+        self.go(1, &exists);
+        if self.current() == deleted {
+            self.go(-1, &exists);
+        }
+        if self.current() == deleted {
+            return None;
+        }
+        let (mut files, current) = self.into_files();
+        let place = files.iter().position(|file| *file == deleted)?;
+        files.remove(place);
+        Some(Self {
+            files: files.into(),
+            current: current - usize::from(place < current),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -249,5 +269,30 @@ mod tests {
         });
         assert_eq!(looked.get(), 1);
         assert_eq!(name(sequence.current()), "5001");
+    }
+
+    #[test]
+    fn a_deleted_file_leaves_its_place_to_the_next_one_or_to_the_one_before() {
+        let after = |current: &str, gone: &[&str]| {
+            let files = sequence(&["1.jpg", "2.jpg", "3.jpg", "4.jpg"], current);
+            let exists = |file: &Path| !gone.contains(&name(file));
+            files.without_current(exists).map(|left| {
+                let current = name(left.current()).to_owned();
+                let names: Vec<_> = left.files.iter().map(|file| name(file)).collect();
+                (current, names.join(" ").replace(".jpg", ""))
+            })
+        };
+        let is = |current: &str, left: &str| Some((format!("{current}.jpg"), left.to_owned()));
+        assert_eq!(after("1.jpg", &[]), is("2", "2 3 4"));
+        assert_eq!(after("3.jpg", &[]), is("4", "1 2 4"));
+        assert_eq!(after("4.jpg", &[]), is("3", "1 2 3"));
+        // Another program has deleted others.
+        assert_eq!(after("2.jpg", &["3.jpg"]), is("4", "1 4"));
+        assert_eq!(after("3.jpg", &["4.jpg", "2.jpg"]), is("1", "1"));
+        assert_eq!(after("1.jpg", &["2.jpg", "3.jpg", "4.jpg"]), None);
+        assert_eq!(
+            sequence(&["1.jpg"], "1.jpg").without_current(|_| true),
+            None
+        );
     }
 }

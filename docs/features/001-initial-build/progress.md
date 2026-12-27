@@ -15,7 +15,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 07 Installer and Windows integration | done | pass | pass | review: general, security; 1 review round, 2 test rounds (1 fix). Really installed and uninstalled, in Spanish and English, from File Explorer. Installer 112.5 MB; a 12-megapixel JPEG from File Explorer with Leview closed in about 0.5 s. Whole end-to-end suite 69 of 69 in 1162 s, before the fix of the installer |
 | 08 Information panel | done | pass | pass | review: general, security; 1 review round, 2 test rounds (no criterion failed; 3 review findings fixed in between, without a new review). Panel visible in 19 to 33 ms. Whole end-to-end suite 75 of 75 in 1142 s; after the fixes only information, play_video and browse, 31 of 31 |
 | 09 Remaining formats and sandbox | done | pass | pass | review: general, security; 2 review rounds (1 fix), 1 test round. FR-05/AC-1 not checked on a clean Windows: the user has none. Bench medians: image 377 ms closed, 343 ms with a window open, 159 MB. Installer 115.6 MB. Whole end-to-end suite 78 of 78; two tests added later passed apart |
-| 10 File actions | pending | — | — | |
+| 10 File actions | done | pass | pass | review: general only; 2 review rounds (1 fix), and two small fixes after the second without a new review; 1 test round. Whole end-to-end suite 83 of 85: the 2 failures are of other phases, had the window of the Claude app in the way, and passed when run alone |
 | 11 Save, convert and resize | pending | — | — | |
 | 12 Image editor | pending | — | — | |
 | 13 Draw, text and shapes | pending | — | — | |
@@ -125,6 +125,14 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 09: new crates `dds`, `jpeg2k`, `jxl-oxide` (with `moxcms`), `jxl-grid`, `libheif-rs`, `memchr` and `resvg`, and in xtask `zune-core` and `zune-jpegxl`. `alloc-stdlib` and `openjp2-ctypes` publish no licence text, so that of a sibling crate is used.
 - 09: tests, benches and end-to-end tests run a copy of Leview in `target/<profile>/trial` with a test profile, unless `LEVIEW_E2E_EXE` is set.
 - 09: a JPEG XL animation shows only its first picture; an SVG cannot use fonts installed only for the current user; the information panel does not read extra metadata of the new formats.
+- 10: the worker in the sandbox returns the pixels of the whole picture, and the UI process encodes the PNG for the clipboard, so that a worker cannot put a crafted file there.
+- 10: the bitmap (DIB) on the clipboard has no transparency and is drawn over white; the PNG keeps it.
+- 10: Leview compares the size of the file with the limit of the Recycle Bin, because Windows says "Recycle Bin" also for files that do not fit and could then destroy them. The limit is in registry values that Microsoft does not document; if they or the volume are unknown, the deletion is announced as permanent, and is so if the user accepts.
+- 10: Leview asks again if the file was replaced or changed since the question.
+- 10: the text of the permanent deletion differs from the design ("This drive has no Recycle Bin..."), because it is also shown for a file that is too large or a bin that is turned off.
+- 10: texts that the design does not have were written in both languages: "File copied", "... was deleted permanently", and the failures with their reasons.
+- 10: a file that cannot be opened has only Show in folder. A video that could not be deleted after it was let go of is opened again at the same point.
+- 10: `recycle::TrialFolder` of leview-win is public only for the tests, which remove from the Recycle Bin the items of their own folders and no others.
 
 ## Non-blocking review notes
 
@@ -173,4 +181,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 09 (test): Windows lists Leview under "Open with" for `.psd`, which it does not open. Cause unknown.
 - 09 (test): the first image ever took 1818 ms in one bench and 428 ms in another; after a real installation, 301 ms.
 - 09 (test): not checked: a clean Windows without codecs, the "Open with" menu by hand for the new formats (the list was asked to Windows), the pages of the installer again, an update to a different version, and the network with the real worker (only with a test program).
+- 10 (test): not checked: Show in folder in File Explorer itself (Arke replaces it on this computer, and there the file was selected), a real network drive or a USB drive without a bin, the Windows warning for an oversized file, pasting a large photo or into an editor other than Paint, and the deletion of a read-only file on a FAT drive.
+- 10 (test): once, More did not show its menu when it was opened through UI Automation; not explained.
+- 10 (test): end-to-end tests fail if another window covers Leview. In the whole run, `a_long_animation_takes_no_more_memory_with_each_frame` and `a_file_opens_once_wherever_it_is_dropped` failed for that reason.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

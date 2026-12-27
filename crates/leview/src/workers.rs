@@ -62,6 +62,13 @@ impl Pixels {
     }
 }
 
+/// The whole picture of a file with its own size, for other programs: blue, green, red and alpha.
+pub struct Whole {
+    pub size: Size,
+    /// Without space between rows, and without anything around it.
+    pub bytes: Vec<u8>,
+}
+
 /// A picture that the worker has open, already drawn to fit the stage.
 pub struct Opened {
     pub info: ImageInfo,
@@ -131,6 +138,9 @@ enum Job {
         region: [u32; 4],
         out: Size,
         reply: oneshot::Sender<Result<Pixels, Error>>,
+    },
+    Whole {
+        reply: oneshot::Sender<Result<Whole, Error>>,
     },
     Animate {
         fit: Size,
@@ -206,6 +216,13 @@ impl ImageWorker {
     pub fn render(&self, region: [u32; 4], out: Size) -> Pending<Pixels> {
         let (reply, pending) = oneshot::channel();
         self.ask(Job::Render { region, out, reply });
+        pending
+    }
+
+    /// The whole picture of the open file, or the first one if it moves.
+    pub fn whole(&self) -> Pending<Whole> {
+        let (reply, pending) = oneshot::channel();
+        self.ask(Job::Whole { reply });
         pending
     }
 
@@ -335,6 +352,7 @@ impl Supervisor {
                 // Nobody waits for it any more.
                 Job::Open { reply, .. } if reply.is_canceled() => false,
                 Job::Render { reply, .. } if reply.is_canceled() => false,
+                Job::Whole { reply } if reply.is_canceled() => false,
                 Job::Animate { frames, .. } if frames.is_closed() => false,
                 Job::Song { reply, .. } if reply.is_canceled() => false,
                 Job::Metadata { reply, .. } if reply.is_canceled() => false,
@@ -346,6 +364,10 @@ impl Supervisor {
                 }
                 Job::Render { region, out, reply } => {
                     let result = self.render(region, out, &|_| reply.is_canceled());
+                    answer(reply, result)
+                }
+                Job::Whole { reply } => {
+                    let result = self.whole(&|_| reply.is_canceled());
                     answer(reply, result)
                 }
                 Job::Animate { fit, frames } => {
@@ -692,6 +714,31 @@ impl Supervisor {
         is_needless: &dyn Fn(&Path) -> bool,
     ) -> Result<Pixels, Failure> {
         self.open_again(is_needless)?;
+        let section = self.draw(region, out, is_needless)?;
+        Ok(Pixels {
+            size: out,
+            bytes: section.copy_bordered(out)?,
+        })
+    }
+
+    fn whole(&mut self, is_needless: &dyn Fn(&Path) -> bool) -> Result<Whole, Failure> {
+        self.open_again(is_needless)?;
+        let size = self.process.as_ref().and_then(|process| process.picture);
+        let size = size.ok_or_else(|| Error::new(ErrorKind::Internal, "no picture is open"))?;
+        let section = self.draw([0, 0, size[0], size[1]], size, is_needless)?;
+        let bytes = section
+            .copy(size)
+            .map_err(|error| Error::new(ErrorKind::TooLarge, error))?;
+        Ok(Whole { size, bytes })
+    }
+
+    /// Has the worker draw a part of its picture.
+    fn draw(
+        &mut self,
+        region: [u32; 4],
+        out: Size,
+        is_needless: &dyn Fn(&Path) -> bool,
+    ) -> Result<Section, Failure> {
         let section = Section::new(picture::byte_length(out))?;
         let Done {} = self.request(
             |worker| {
@@ -703,10 +750,7 @@ impl Supervisor {
             },
             is_needless,
         )?;
-        Ok(Pixels {
-            size: out,
-            bytes: section.copy_bordered(out)?,
-        })
+        Ok(section)
     }
 
     /// Prepares the first of the likely files.

@@ -6,6 +6,7 @@ mod app;
 mod appearance;
 mod assets;
 mod default_app;
+mod file_actions;
 mod i18n;
 mod info;
 mod licences;

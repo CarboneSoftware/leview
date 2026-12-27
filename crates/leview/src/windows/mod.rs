@@ -2,6 +2,7 @@
 
 mod bar;
 mod default_app;
+pub mod file_notice;
 mod licences;
 pub mod media;
 pub mod more;
