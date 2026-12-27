@@ -22,19 +22,23 @@ use crate::ui::testing::{
 use crate::viewer::image::testing::{Shared, give_pictures};
 use crate::windows::MIN_SIZE;
 
-struct Editor<'a> {
+pub(super) struct Editor<'a> {
     images: Shared,
     saver: Arc<Mutex<FakeSaver>>,
     media: Entity<MediaWindow>,
-    cx: &'a mut VisualTestContext,
+    pub(super) cx: &'a mut VisualTestContext,
 }
 
 /// That of the windows of the tests.
-const SCALE: f32 = 2.0;
+pub(super) const SCALE: f32 = 2.0;
 const WIDE: [f32; 2] = [1280.0, 800.0];
 
 /// Opens the second of three images, all of the size that their names say.
-fn open<'a>(names: [&'static str; 3], picture: Size, cx: &'a mut TestAppContext) -> Editor<'a> {
+pub(super) fn open<'a>(
+    names: [&'static str; 3],
+    picture: Size,
+    cx: &'a mut TestAppContext,
+) -> Editor<'a> {
     open_in(Language::English, names, picture, cx)
 }
 
@@ -71,7 +75,7 @@ fn open_in<'a>(
 const PHOTOS: [&str; 3] = ["400x299.png", "400x300.png", "400x301.png"];
 
 /// One that is already being edited.
-fn edit(cx: &mut TestAppContext) -> Editor<'_> {
+pub(super) fn edit(cx: &mut TestAppContext) -> Editor<'_> {
     let mut editor = open(PHOTOS, [400, 300], cx);
     editor.press("e");
     assert!(editor.is_editing());
@@ -79,36 +83,36 @@ fn edit(cx: &mut TestAppContext) -> Editor<'_> {
 }
 
 impl Editor<'_> {
-    fn resize(&mut self, [width, height]: [f32; 2]) {
+    pub(super) fn resize(&mut self, [width, height]: [f32; 2]) {
         self.cx.simulate_resize(size(px(width), px(height)));
         self.cx.run_until_parked();
     }
 
-    fn area(&mut self, id: &'static str) -> Bounds<Pixels> {
+    pub(super) fn area(&mut self, id: &'static str) -> Bounds<Pixels> {
         self.cx.run_until_parked();
         self.cx
             .debug_bounds(id)
             .unwrap_or_else(|| panic!("there is no {id}"))
     }
 
-    fn sees(&mut self, id: &'static str) -> bool {
+    pub(super) fn sees(&mut self, id: &'static str) -> bool {
         self.cx.run_until_parked();
         self.cx.debug_bounds(id).is_some()
     }
 
-    fn press(&mut self, keys: &'static str) {
+    pub(super) fn press(&mut self, keys: &'static str) {
         press(self.cx, keys);
         self.cx.run_until_parked();
     }
 
-    fn click(&mut self, id: &'static str) {
+    pub(super) fn click(&mut self, id: &'static str) {
         let centre = self.area(id).center();
         self.cx.simulate_click(centre, Modifiers::default());
         self.cx.run_until_parked();
     }
 
     /// Drags from the middle of something, in steps. The distance is in real pixels, which at 100 % are those of the picture.
-    fn drag(&mut self, id: &'static str, by: [f32; 2]) {
+    pub(super) fn drag(&mut self, id: &'static str, by: [f32; 2]) {
         let [x, y] = by.map(|side| side / SCALE);
         let from = self.area(id).center();
         let none = Modifiers::default();
@@ -123,22 +127,22 @@ impl Editor<'_> {
         self.cx.run_until_parked();
     }
 
-    fn title(&mut self) -> String {
+    pub(super) fn title(&mut self) -> String {
         self.cx.run_until_parked();
         self.cx.window_title().unwrap_or_default()
     }
 
-    fn is_editing(&mut self) -> bool {
+    pub(super) fn is_editing(&mut self) -> bool {
         self.sees("edit-stage")
     }
 
-    fn says(&mut self, text: &str) -> bool {
+    pub(super) fn says(&mut self, text: &str) -> bool {
         self.cx.run_until_parked();
         announced(self.cx).iter().any(|(_, said)| said == text)
     }
 
     /// The size of what would be saved, as it is on screen.
-    fn size(&mut self) -> String {
+    pub(super) fn size(&mut self) -> String {
         let tree = accessibility_tree(self.cx);
         let mut nodes = tree["nodes"].as_object().unwrap().values();
         let node = nodes
@@ -148,7 +152,7 @@ impl Editor<'_> {
     }
 
     /// What a slider says of its value.
-    fn value(&mut self, id: &str) -> String {
+    pub(super) fn value(&mut self, id: &str) -> String {
         let tree = accessibility_tree(self.cx);
         let id = format!("Name(\"{id}\")");
         let mut nodes = tree["nodes"].as_object().unwrap().values();
@@ -157,7 +161,7 @@ impl Editor<'_> {
     }
 
     /// Holds a key down until it has been said so many times.
-    fn hold(&mut self, key: &'static str, times: usize) {
+    pub(super) fn hold(&mut self, key: &'static str, times: usize) {
         let keystroke = Keystroke::parse(key).unwrap();
         for time in 0..times {
             self.cx.simulate_event(KeyDownEvent {
@@ -171,27 +175,121 @@ impl Editor<'_> {
     }
 
     /// Nothing changes for a while.
-    fn rest(&mut self) {
+    pub(super) fn rest(&mut self) {
         self.cx.run_until_parked();
         self.cx.executor().advance_clock(Duration::from_secs(1));
         self.cx.run_until_parked();
     }
 
-    fn with_editor<T>(&mut self, ask: impl FnOnce(&ImageEditor) -> T) -> T {
+    /// What an input method shows until the user has chosen.
+    pub(super) fn compose(&mut self, text: &str) {
+        let editor = self.media.read_with(self.cx, |media, _| {
+            media.editing.as_ref().unwrap().editor.clone()
+        });
+        self.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                    editor, None, text, None, window, cx,
+                );
+            });
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Chooses several fonts, without anything running in the background between them.
+    pub(super) fn choose_fonts(&mut self, fonts: &[&str]) {
+        let editor = self.media.read_with(self.cx, |media, _| {
+            media.editing.as_ref().unwrap().editor.clone()
+        });
+        editor.update(self.cx, |editor, cx| {
+            for font in fonts {
+                editor.choose_font_for_test(font, cx);
+            }
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Keys and letters, without anything running in the background between them.
+    pub(super) fn at_once(&mut self, keys: &[&'static str]) {
+        self.at_once_and(keys, |_, _, _| {});
+    }
+
+    /// The same, and then something else before anything runs in the background.
+    pub(super) fn at_once_and(
+        &mut self,
+        keys: &[&'static str],
+        then: impl FnOnce(&mut MediaWindow, &mut Window, &mut Context<MediaWindow>),
+    ) {
+        let media = self.media.clone();
+        self.cx.update(|window, cx| {
+            let editor = media.read(cx).editing.as_ref().unwrap().editor.clone();
+            editor.update(cx, |editor, cx| {
+                for key in keys {
+                    if *key == "new" {
+                        // A text in the middle, as with Enter.
+                        editor.act_for_test("new", window, cx);
+                    } else if key.len() == 1 {
+                        gpui::EntityInputHandler::replace_text_in_range(
+                            editor, None, key, window, cx,
+                        );
+                    } else {
+                        let event = KeyDownEvent {
+                            keystroke: Keystroke::parse(key).unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        };
+                        editor.press_key_for_test(&event, window, cx);
+                    }
+                }
+            });
+            assert!(
+                keys.first() != Some(&"new") || editor.read(cx).is_busy(),
+                "nothing waits"
+            );
+            // What has the focus is on screen, so that actions reach it.
+            window.draw(cx).clear(cx);
+            media.update(cx, |media, cx| then(media, window, cx));
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Does something with the editor, for what a test cannot do with a key.
+    pub(super) fn change_editor(
+        &mut self,
+        act: impl FnOnce(&mut ImageEditor, &mut Window, &mut Context<ImageEditor>),
+    ) {
+        let media = self.media.clone();
+        self.cx.update(|window, cx| {
+            let editor = media.read(cx).editing.as_ref().unwrap().editor.clone();
+            editor.update(cx, |editor, cx| act(editor, window, cx));
+        });
+    }
+
+    pub(super) fn is_open(&mut self) -> bool {
+        self.cx.run_until_parked();
+        !self.cx.windows().is_empty()
+    }
+
+    pub(super) fn with_editor<T>(&mut self, ask: impl FnOnce(&ImageEditor) -> T) -> T {
         self.media.read_with(self.cx, |media, cx| {
             ask(media.editing.as_ref().unwrap().editor.read(cx))
         })
     }
 
     /// Whether something would be lost.
-    fn has_edits(&mut self) -> bool {
+    pub(super) fn has_edits(&mut self) -> bool {
         self.cx.run_until_parked();
         self.media
             .read_with(self.cx, |media, cx| media.has_edits(cx))
     }
 
+    /// The edits of the only save.
+    pub(super) fn saved_edits(&mut self) -> EditDoc {
+        self.saver.lock().unwrap().edits.remove(0)
+    }
+
     /// Saves a copy and says with which edits.
-    fn save(&mut self) -> (String, EditDoc) {
+    pub(super) fn save(&mut self) -> (String, EditDoc) {
         self.press("ctrl-s enter");
         let mut saver = self.saver.lock().unwrap();
         (saver.saved.remove(0), saver.edits.remove(0))

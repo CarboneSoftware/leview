@@ -20,10 +20,13 @@ const OPTION_HEIGHT: f32 = 30.0;
 /// The options touch each other, so their ring is drawn inside.
 const OPTION_RING: f32 = -1.0;
 const SWATCH_ICON: f32 = 18.0;
+/// The same of those of an editor.
+const SMALL_SWATCH: f32 = 24.0;
+const SMALL_SWATCH_ICON: f32 = 16.0;
+const SMALL_MARK: f32 = 1.0 + 3.0;
 /// From the inner edge of the border of a swatch to the outer edge of the mark of the chosen one, which is like the
-/// focus ring of the other controls, and to that of the focus ring, which goes around the mark.
+/// focus ring of the other controls. The focus ring goes around the mark, 3 px further.
 const MARK: f32 = 1.0 + space::S4;
-const SWATCH_RING: f32 = MARK + 3.0;
 /// How much of the colours is seen while something else decides.
 const UNUSED: f32 = 0.45;
 
@@ -373,6 +376,8 @@ pub struct Swatches {
     label: SharedString,
     colours: Vec<Rgba>,
     group: Group,
+    /// Those of an editor are smaller, and the last one has the colour that was chosen with it.
+    small: Option<Rgba>,
 }
 
 impl Swatches {
@@ -400,7 +405,14 @@ impl Swatches {
                 disabled: false,
                 on_choose: Rc::new(on_choose),
             },
+            small: None,
         }
+    }
+
+    /// The size of those of an editor. `chosen` is the colour in use, which the last one shows if it is none of the others.
+    pub fn small(mut self, chosen: Rgba) -> Self {
+        self.small = Some(chosen);
+        self
     }
 }
 
@@ -414,18 +426,25 @@ impl RenderOnce for Swatches {
             label,
             colours: swatches,
             group: options,
+            small,
         } = self;
         let focus = focus_handle(id, TabOrder::Content, window, cx);
         let all = (0..options.options.len()).map(|place| {
             let is_chosen = options.chosen == Some(place);
             let colour = swatches.get(place).copied();
+            let (side, mark, image_side) = match small {
+                Some(_) => (SMALL_SWATCH, SMALL_MARK, SMALL_SWATCH_ICON),
+                None => (size::BUTTON, MARK, SWATCH_ICON),
+            };
             let (fill, over) = match colour {
                 // Every accent of Leview is legible under white.
                 Some(colour) => (Some(colour), super::tokens::colour(0xFFFFFF)),
-                None if is_chosen => (Some(accent.fill), accent.on_fill),
+                None if is_chosen => (Some(small.unwrap_or(accent.fill)), accent.on_fill),
                 None => (None, colours.text),
             };
             let image = match (is_chosen, colour) {
+                // The mark around it is enough, over a colour that can be any.
+                (true, _) if small.is_some() => None,
                 (true, _) => Some(Icon::Check),
                 (false, None) => Some(Icon::Plus),
                 (false, Some(_)) => None,
@@ -441,22 +460,22 @@ impl RenderOnce for Swatches {
                 .when(fill.is_none(), |face| face.border_dashed())
                 .when_some(fill, |face, fill| face.bg(fill))
                 .when(options.chosen.is_none(), |face| face.opacity(UNUSED))
-                .children(image.map(|image| icon(image, SWATCH_ICON, over)));
-            let ring = if is_chosen { SWATCH_RING } else { MARK };
+                .children(image.map(|image| icon(image, image_side, over)));
+            let ring = if is_chosen { mark + 3.0 } else { mark };
             options
                 .option(place, &focus)
                 .flex_none()
-                .size(px(size::BUTTON))
+                .size(px(side))
                 .tooltip(Tooltip::builder(options.options[place].1.clone(), None))
                 .child(face)
                 .when(is_chosen, |swatch| {
                     swatch.child(
                         div()
                             .absolute()
-                            .inset(px(-MARK + 1.0))
+                            .inset(px(-mark + 1.0))
                             .border_2()
                             .border_color(colours.text)
-                            .rounded(px(radius::CONTROL + space::S4)),
+                            .rounded(px(radius::CONTROL + mark - 1.0)),
                     )
                 })
                 .children(
@@ -467,7 +486,11 @@ impl RenderOnce for Swatches {
         });
         group(id, label)
             .flex_wrap()
-            .gap(px(space::S8))
+            .gap(px(if small.is_some() {
+                space::S4
+            } else {
+                space::S8
+            }))
             .children(all.collect::<Vec<_>>())
     }
 }

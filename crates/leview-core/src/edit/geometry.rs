@@ -11,7 +11,7 @@ pub const MOST_TILT: i16 = 450;
 const LOST: f64 = 1e-6;
 
 /// `x' = a x + b y + e`, `y' = c x + d y + f`, with `y` going down.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Affine {
     /// `[[a, b], [c, d]]`.
     pub turn: [[f64; 2]; 2],

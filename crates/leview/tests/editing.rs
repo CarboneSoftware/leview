@@ -15,12 +15,15 @@ use std::sync::Arc;
 use common::saving::{Order, Saved, Saver, Target, follow};
 use common::workers::{Picture, Whole};
 use common::{Confined, STAGE, fixture, mark, names, wait, worker};
-use leview_core::edit::{Adjust, Crop, EditDoc, Handle, Proportion};
+use leview_core::edit::{
+    Adjust, Affine, Crop, EditDoc, Figure, Handle, Kind, Object, Proportion, Shape, Stroke, Text,
+};
 use leview_core::formats::FormatId;
 use leview_core::picture::{PIXEL_BYTES, Size, byte_length};
 use leview_core::save::{BEST_QUALITY, ExportOptions, OUTPUTS, extension};
-use leview_image::compose::{Source, compose};
+use leview_image::compose::{Over, Source, compose};
 use leview_win::drawing::Painter;
+use leview_win::fonts::Fonts;
 use leview_win::recycle::TrialFolder;
 use leview_win::save_file::{Place, identify};
 
@@ -57,9 +60,12 @@ impl Session {
     fn preview(&self, edit: &EditDoc) -> (Vec<u8>, Size) {
         let size = edit.size(self.picture.size);
         let mut canvas = vec![0; byte_length(size)];
+        let fonts = Fonts::new().unwrap();
+        let letters = |_: &Object, text: &Text| Ok(Arc::new(fonts.letters(text)?));
         compose(
             &self.source,
             edit,
+            &Over::new(&edit.objects, letters).unwrap(),
             &mut Painter::new().unwrap(),
             &mut canvas,
             &|_| {},
@@ -152,6 +158,88 @@ fn the_file_is_what_the_user_saw() {
             assert!(furthest(seen, saved) <= 2, "{name}: {seen:?} {saved:?}");
         }
         assert_eq!(names(session.folder.path()), [name]);
+    }
+}
+
+/// Texts in some of the fonts of this computer, a long stroke and two shapes, upright in the edited picture.
+fn put_objects(edit: &mut EditDoc, picture: Size) {
+    let families = Fonts::new().unwrap().families();
+    let step = families.len().div_ceil(8);
+    let texts = families.into_iter().step_by(step).map(|family| {
+        Kind::Text(Text {
+            content: "Ñandú, ¿qué tal? 🙂\nprimera mañana, Ωж 漢字 العربية".to_owned(),
+            font: family.name,
+            size: picture[0] / 40,
+            is_bold: true,
+            is_italic: false,
+            colour: 0xFFFFFF,
+            width: None,
+            extent: [f64::from(picture[0]) / 2.0, f64::from(picture[0]) / 16.0],
+        })
+    });
+    // As a message, it would be too long.
+    let side = picture[0] as f32;
+    let points = (0..60_000_u16).map(|at| {
+        let turn = f32::from(at) / 700.0;
+        let far = side * f32::from(at) / 60_000.0 / 3.0;
+        [far * turn.cos(), far * turn.sin()]
+    });
+    let stroke = Kind::Stroke(Stroke {
+        points: points.collect::<Vec<_>>().into(),
+        colour: 0xFFD60A,
+        opacity: 90,
+        thickness: 9,
+    });
+    let shape = |figure, is_solid| {
+        Kind::Shape(Shape {
+            figure,
+            ends: [[0.0, 0.0], [f64::from(side) / 4.0, f64::from(side) / 6.0]],
+            is_solid,
+            colour: 0xE5383B,
+            opacity: 60,
+            thickness: 8,
+        })
+    };
+    let shapes = [
+        shape(Figure::Arrow, false),
+        shape(Figure::Ellipse, true),
+        stroke,
+    ];
+    let back = edit.geometry.result(picture).affine.inverse();
+    let kinds = texts.chain(shapes).zip(1..);
+    edit.objects = kinds
+        .map(|(kind, id)| {
+            let across = f64::from(side) * 0.3;
+            let down = f64::from(side) * (0.08 + 0.05 * f64::from(id));
+            Object {
+                id,
+                placement: Affine::shift([across, down]).then(&back),
+                kind,
+            }
+        })
+        .collect();
+}
+
+/// P13/AC-1: the letters are those of the preview although there are no fonts in the sandbox, and what is said of an edit can
+/// be longer than a message.
+#[test]
+fn the_file_has_what_was_put_over_the_picture() {
+    let session = Session::of("chart.png");
+    for is_turned in [false, true] {
+        let mut edit = if is_turned {
+            everything(session.picture.size)
+        } else {
+            EditDoc::default()
+        };
+        let (plain, _) = session.preview(&edit);
+        put_objects(&mut edit, session.picture.size);
+        let (seen, size) = session.preview(&edit);
+        let saved = session.copy(&edit, FormatId::Png, size);
+        let changed = plain.iter().zip(&seen).filter(|(a, b)| a != b).count();
+        assert!(changed > seen.len() / 50, "{changed}");
+        // With an angle, the picture under them may be one level away.
+        let most = if is_turned { 2 } else { 0 };
+        assert!(furthest(&seen, &saved.bytes) <= most);
     }
 }
 

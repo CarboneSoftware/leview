@@ -2,20 +2,27 @@
 //! reach what is outside. The profile is that of the tests, and they remove it.
 
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::{BufRead, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::windows::io::AsHandle;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use leview_core::ipc::OpenRequest;
+use leview_core::edit::{Affine, Kind, Stroke, Text};
+use leview_core::glyphs::Lettering;
+use leview_core::ipc::{HandleValue, OpenRequest};
 use windows::Win32::System::Memory::{
     MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc,
 };
 
 use super::*;
+use crate::drawing::{Form, Mark, Painter, Target};
+use crate::fonts::Fonts;
 use crate::instance::{self, Instance};
+use crate::letters::{OwnFonts, Packer};
 use crate::process::{Confinement, Worker};
+use crate::shm::{Lent, Section};
 
 /// Direct2D draws in the sandbox, without the graphics card and without making instructions, the same bytes as outside
 /// (decision 0006). It is slower there.
@@ -42,6 +49,167 @@ fn a_picture_is_drawn_in_the_sandbox_as_outside() {
     let copy = Copy::new("drawing");
     let text = inside(&copy, &["--exact", name, "--nocapture", "--", MARK]);
     assert!(text.contains(&drawn()), "{text}");
+}
+
+/// Some of the fonts that the user can choose, with letters that they may not have, and a stroke.
+#[test]
+fn letters_are_drawn_in_the_sandbox_as_outside() {
+    write_with("letters_are_drawn_in_the_sandbox_as_outside", 30);
+}
+
+/// The same with every font and in its four styles.
+#[test]
+#[ignore = "it takes four minutes"]
+fn every_font_is_drawn_in_the_sandbox_as_outside() {
+    write_with("every_font_is_drawn_in_the_sandbox_as_outside", 1);
+}
+
+/// One of each so many fonts gives in the sandbox the same bytes as outside. Windows has no fonts there, so the worker is lent
+/// the files of those that it needs (decision 0006). `name` is that of the test, which runs again inside.
+fn write_with(name: &str, step: usize) {
+    const MARK: &str = "leview letters";
+    if std::env::args().any(|text| text == MARK) {
+        return write_inside();
+    }
+    let fonts = Fonts::new().unwrap();
+    let mut painter = Painter::new().unwrap();
+    let mut packer = Packer::default();
+    let mut expected = Vec::new();
+    for (place, family) in fonts.families().into_iter().enumerate().step_by(step) {
+        let styles = if step == 1 { 0..4 } else { 1..2 };
+        for style in styles {
+            let text = Text {
+                content: "Ñandú, ¿qué tal? 🙂\n漢字かな עברית العربية हिन्दी 👩‍👩‍👧".to_owned(),
+                font: family.name.clone(),
+                size: 48,
+                is_bold: style & 1 > 0,
+                is_italic: style & 2 > 0,
+                colour: 0xFFFFFF,
+                width: None,
+                extent: [0.0; 2],
+            };
+            let letters = fonts.letters(&text).unwrap();
+            let number = (place * 4 + style) as u32;
+            packer.add(number, &letters).unwrap();
+            let sum = sum_of(&mut painter, Form::Letters(&letters));
+            expected.push((format!("text {number} {sum}"), family.name.clone()));
+        }
+    }
+    let stroke = stroke(&painter);
+    let sum = sum_of(&mut painter, stroke);
+    expected.push((format!("stroke {sum}"), "a stroke".to_owned()));
+    let (lettering, files) = packer.finish();
+
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let copy = Copy::new("letters");
+    let confinement = Confinement {
+        sandbox: Some(Sandbox::new(false)),
+        ..Confinement::of_memory(4 << 30)
+    };
+    let (input, mut order) = std::io::pipe().unwrap();
+    let (mut answer, output) = std::io::pipe().unwrap();
+    let name = format!("sandbox::tests::{name}");
+    let arguments = [
+        "--exact",
+        &name,
+        "--nocapture",
+        "--include-ignored",
+        "--",
+        MARK,
+    ];
+    let pipes = [input.as_handle(), output.as_handle()];
+    let worker = Worker::launch(&copy.program, &arguments, pipes, &confinement).unwrap();
+    drop((input, output));
+    assert!(is_confined(worker.id()).unwrap());
+    let lettering = serde_json::to_vec(&lettering).unwrap();
+    let section = Section::of(&lettering).unwrap();
+    let files: Vec<_> = files
+        .iter()
+        .map(|file| (worker.lend_section(file.section()).unwrap(), file.length()))
+        .collect();
+    let lent = (
+        files,
+        (worker.lend_section(&section).unwrap(), lettering.len()),
+    );
+    writeln!(order, "{}", serde_json::to_string(&lent).unwrap()).unwrap();
+    let mut text = String::new();
+    answer.read_to_string(&mut text).unwrap();
+    assert!(text.contains("own fonts 0"), "{text}");
+    let lines: Vec<_> = text.lines().collect();
+    let wrong: Vec<_> = expected
+        .iter()
+        .filter(|(line, _)| !lines.contains(&line.as_str()))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// What [`write_with`] does in the sandbox.
+fn write_inside() {
+    let own = Fonts::new().map_or(0, |fonts| fonts.families().len());
+    println!("own fonts {own}");
+    type Lending = (HandleValue, usize);
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).unwrap();
+    let (files, lettering): (Vec<Lending>, Lending) = serde_json::from_str(&line).unwrap();
+    let receive = |(section, length): Lending| Lent::receive(section, length).unwrap();
+    let files: Vec<_> = files.into_iter().map(receive).collect();
+    let lettering = receive(lettering);
+    let Lettering { faces, texts } = serde_json::from_slice(lettering.bytes()).unwrap();
+    let fonts = OwnFonts::lent(&files, &faces).unwrap();
+    let mut painter = Painter::new().unwrap();
+    for (number, runs) in texts {
+        let letters = fonts.letters(runs).unwrap();
+        let sum = sum_of(&mut painter, Form::Letters(&letters));
+        println!("text {number} {sum}");
+    }
+    let stroke = stroke(&painter);
+    println!("stroke {}", sum_of(&mut painter, stroke));
+}
+
+fn stroke(painter: &Painter) -> Form<'static> {
+    let points: Vec<_> = (0..400_u16)
+        .map(|at| {
+            [
+                f32::from(at) * 2.0,
+                (f32::from(at) / 9.0).sin() * 90.0 + 100.0,
+            ]
+        })
+        .collect();
+    let (paths, pen) = Kind::Stroke(Stroke {
+        points: points.into(),
+        colour: 0,
+        opacity: 100,
+        thickness: 9,
+    })
+    .paths();
+    Form::Lines(painter.lines(&paths, pen).unwrap())
+}
+
+/// A number for what is drawn, a little turned. It is not an empty picture.
+fn sum_of(painter: &mut Painter, form: Form) -> u64 {
+    const SIZE: [u32; 2] = [900, 220];
+    let row = SIZE[0] as usize * 4;
+    let mut out = vec![0; row * SIZE[1] as usize];
+    let (sin, cos) = 0.05_f64.sin_cos();
+    let mark = Mark {
+        place: Affine {
+            turn: [[cos, -sin], [sin, cos]],
+            shift: [10.3, 5.1],
+        },
+        colour: 0xE5383B,
+        opacity: 0.8,
+        form,
+    };
+    let target = Target {
+        size: SIZE,
+        part: [0, 0, SIZE[0], SIZE[1]],
+        out: &mut out,
+        row,
+    };
+    painter.draw_mark(&mark, [0.0; 2], target).unwrap();
+    assert!(out.iter().any(|byte| *byte > 0));
+    let add = |sum: u64, byte: &u8| sum.wrapping_mul(31).wrapping_add((*byte).into());
+    out.iter().fold(7, add)
 }
 
 /// There is one profile for all the tests.

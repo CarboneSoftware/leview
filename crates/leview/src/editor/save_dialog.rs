@@ -267,6 +267,7 @@ impl SaveDialog {
                     this.follow_sides(cx);
                 }
                 NumberEvent::Entered => this.save_copy(window, cx),
+                NumberEvent::Begun | NumberEvent::Done => {}
             }),
             cx.subscribe_in(&height, window, |this, _, event, window, cx| match event {
                 NumberEvent::Changed(number) => {
@@ -274,6 +275,7 @@ impl SaveDialog {
                     this.follow_sides(cx);
                 }
                 NumberEvent::Entered => this.save_copy(window, cx),
+                NumberEvent::Begun | NumberEvent::Done => {}
             }),
         ];
         cx.on_release(|this, cx| {

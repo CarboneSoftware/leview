@@ -34,11 +34,21 @@ pub struct Picked(pub u32);
 
 impl EventEmitter<Picked> for ColourPicker {}
 
+/// The user begins to choose another colour: a drag, a key that goes down or a code. The colours until the next one of these
+/// are on the way to it.
+pub struct Began;
+
+impl EventEmitter<Began> for ColourPicker {}
+
 pub struct ColourPicker {
     chosen: Hsv,
     code: Entity<TextField>,
     focus: FocusHandle,
     dragging: bool,
+    /// The user is writing a code.
+    is_writing: bool,
+    /// Whether one part is under the other. Without it, only if the window is narrow.
+    is_stacked: Option<bool>,
     _code: Subscription,
 }
 
@@ -49,17 +59,32 @@ impl ColourPicker {
             Self {
                 chosen: Hsv::from_rgb(chosen),
                 _code: cx.subscribe(&code, |this: &mut Self, _, event, cx| match event {
-                    FieldEvent::Changed => this.read_code(cx),
+                    FieldEvent::Changed => {
+                        if !std::mem::replace(&mut this.is_writing, true) {
+                            cx.emit(Began);
+                        }
+                        this.read_code(cx);
+                    }
                     // What is not a colour goes away.
                     FieldEvent::Done | FieldEvent::Entered | FieldEvent::Cancelled => {
+                        this.is_writing = false;
                         this.write_code(cx);
                     }
                 }),
                 code,
                 focus: cx.focus_handle().tab_stop(true),
                 dragging: false,
+                is_writing: false,
+                is_stacked: None,
             }
         })
+    }
+
+    pub fn stack(&mut self, is_stacked: bool, cx: &mut Context<Self>) {
+        if self.is_stacked != Some(is_stacked) {
+            self.is_stacked = Some(is_stacked);
+            cx.notify();
+        }
     }
 
     /// Shows another colour, which was not chosen here.
@@ -121,6 +146,9 @@ impl ColourPicker {
         chosen.saturation = chosen.saturation.clamp(0.0, 1.0);
         chosen.brightness = chosen.brightness.clamp(0.0, 1.0);
         cx.stop_propagation();
+        if !event.is_held {
+            cx.emit(Began);
+        }
         self.choose(chosen, cx);
     }
 
@@ -200,8 +228,11 @@ impl ColourPicker {
                         && event.button == MouseButton::Left
                         && hitbox.is_hovered(window)
                     {
+                        // Only the keyboard leaves the focus on it, as on a slider.
+                        window.prevent_default();
                         let _ = pressed.update(cx, |this, cx| {
                             this.dragging = true;
+                            cx.emit(Began);
                             this.choose_at(event.position, bounds, cx);
                         });
                     }
@@ -226,7 +257,7 @@ impl ColourPicker {
     }
 
     fn hue(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let this = cx.weak_entity();
+        let (this, begun) = (cx.weak_entity(), cx.weak_entity());
         let hue = self.chosen.hue;
         Slider::new(
             "colour-hue",
@@ -240,6 +271,9 @@ impl ColourPicker {
                 });
             },
         )
+        .on_begin(move |_, cx| {
+            let _ = begun.update(cx, |_, cx| cx.emit(Began));
+        })
         .rainbow(colour(
             Hsv {
                 hue,
@@ -273,7 +307,8 @@ pub fn handle(side: f32, inside: Rgba) -> Div {
 impl Render for ColourPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colours = Theme::of(cx).colours;
-        let is_narrow = window.viewport_size().width < px(WIDTH);
+        let is_window_narrow = window.viewport_size().width < px(WIDTH);
+        let is_narrow = self.is_stacked.unwrap_or(is_window_narrow);
         div()
             .id("colour-picker")
             .debug_selector(|| "colour-picker".to_owned())

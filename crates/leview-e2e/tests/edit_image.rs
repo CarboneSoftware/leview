@@ -8,84 +8,23 @@
 )]
 
 mod common;
+#[path = "common/editing.rs"]
+mod editing;
 
 use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::expected;
+use editing::{Folder, edited, maximise, name, set, wait_for_title};
 use leview_e2e::{Leview, Picture};
-use leview_win::recycle::TrialFolder;
 use uiautomation::patterns::{
-    UIRangeValuePattern, UISelectionItemPattern, UITogglePattern, UIValuePattern, UIWindowPattern,
+    UIRangeValuePattern, UISelectionItemPattern, UITogglePattern, UIValuePattern,
 };
-use uiautomation::types::{ControlType, ToggleState, WindowVisualState};
+use uiautomation::types::{ControlType, ToggleState};
 
 /// Others can read the file, and they can neither write nor delete it.
 const FILE_SHARE_READ: u32 = 1;
-
-/// Copies of samples in a folder of their own.
-struct Folder {
-    folder: TrialFolder,
-    /// The first one.
-    path: PathBuf,
-    bytes: Vec<u8>,
-}
-
-impl Folder {
-    /// Each one is a sample and the name of its copy.
-    fn of(files: &[(&str, &str)]) -> Self {
-        let folder = TrialFolder::new("e2e-edit").unwrap();
-        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/image");
-        for (sample, name) in files {
-            fs::copy(samples.join(sample), folder.path().join(name)).unwrap();
-        }
-        let path = folder.path().join(files[0].1);
-        Self {
-            bytes: fs::read(&path).unwrap(),
-            folder,
-            path,
-        }
-    }
-
-    /// The test card alone. It has 1200 x 900 pixels.
-    fn chart() -> Self {
-        Self::of(&[("chart.png", "a.png")])
-    }
-
-    fn names(&self) -> Vec<String> {
-        let mut names: Vec<_> = fs::read_dir(self.folder.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
-
-    fn is_intact(&self) -> bool {
-        fs::read(&self.path).unwrap() == self.bytes
-    }
-
-    /// Opens the first one and begins to edit it with E.
-    fn edit(&self) -> Leview {
-        let leview = Leview::start(&[&self.path]).unwrap();
-        leview.find("image").unwrap();
-        leview.press("e").unwrap();
-        leview.find("crop-frame").unwrap();
-        leview
-    }
-
-    /// The width and the height of a PNG, which are always in the same place.
-    fn size_of(&self, name: &str) -> [u32; 2] {
-        let bytes = fs::read(self.folder.path().join(name)).unwrap();
-        [16, 20].map(|start| u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap()))
-    }
-}
-
-fn name(leview: &Leview, id: &str) -> String {
-    leview.find(id).unwrap().get_name().unwrap()
-}
 
 #[track_caller]
 fn wait_for_name(leview: &Leview, id: &str, name: &str) {
@@ -94,14 +33,6 @@ fn wait_for_name(leview: &Leview, id: &str, name: &str) {
         (said == name).then_some(())
     });
     named.unwrap();
-}
-
-#[track_caller]
-fn wait_for_title(leview: &Leview, title: &str) {
-    let has_it = leview.wait_for(&format!("the title {title}"), || {
-        (leview.titles().ok()? == [title]).then_some(())
-    });
-    has_it.unwrap();
 }
 
 fn is_enabled(leview: &Leview, id: &str) -> bool {
@@ -116,11 +47,10 @@ fn wait_until_enabled(leview: &Leview, id: &str, enabled: bool) {
     is_so.unwrap();
 }
 
-/// Moves a slider as a screen reader does.
-fn set(leview: &Leview, id: &str, value: f64) {
-    let slider = leview.find(id).unwrap();
-    let slider = slider.get_pattern::<UIRangeValuePattern>().unwrap();
-    slider.set_value(value).unwrap();
+/// The width and the height of a PNG, which are always in the same place.
+fn size_of(folder: &Folder, name: &str) -> [u32; 2] {
+    let bytes = fs::read(folder.folder.path().join(name)).unwrap();
+    [16, 20].map(|start| u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap()))
 }
 
 /// Whether the viewer is there again, without the editor.
@@ -160,18 +90,6 @@ fn said_size(leview: &Leview) -> [f64; 2] {
     [sides.next().unwrap(), sides.next().unwrap()]
 }
 
-fn maximise(leview: &Leview) {
-    let window = leview.window().unwrap();
-    let window = window.get_pattern::<UIWindowPattern>().unwrap();
-    window
-        .set_window_visual_state(WindowVisualState::Maximized)
-        .unwrap();
-    let is_so = leview.wait_for("the maximised window", || {
-        leview.is_maximised().ok()?.then_some(())
-    });
-    is_so.unwrap();
-}
-
 /// The texts of the dialog, one after the other.
 fn dialog_text(leview: &Leview) -> String {
     let parts = leview.parts_of("dialog").unwrap();
@@ -181,10 +99,6 @@ fn dialog_text(leview: &Leview) -> String {
 
 fn question() -> &'static str {
     expected("¿Guardar los cambios?", "Save your changes?")
-}
-
-fn edited() -> &'static str {
-    expected("a (editada)", "a (edited)")
 }
 
 /// P12/AC-5, FR-12/AC-1 and FR-18/AC-1: E, a drag, Ctrl+S and Enter.
@@ -203,7 +117,7 @@ fn a_photo_is_cropped_and_saved_as_a_copy_in_four_steps() {
     wait_for_title(&leview, &format!("{}.png - Leview", edited()));
     wait_for_viewer(&leview);
     let copy = format!("{}.png", edited());
-    let [width, height] = folder.size_of(&copy);
+    let [width, height] = size_of(&folder, &copy);
     assert!(
         width.abs_diff(900) < 40 && height.abs_diff(540) < 40,
         "{width} x {height}"
@@ -308,7 +222,7 @@ fn nobody_leaves_edits_behind_without_being_asked() {
             let mut names = vec!["a.png".to_owned(), "b.png".to_owned()];
             if saves {
                 names.insert(0, format!("{}.png", edited()));
-                assert_eq!(folder.size_of(&names[0]), [900, 1200]);
+                assert_eq!(size_of(&folder, &names[0]), [900, 1200]);
             }
             assert_eq!(folder.names(), names);
         }
@@ -383,7 +297,7 @@ fn a_file_in_use_keeps_the_edits_and_then_it_is_replaced() {
     replace();
     let said = expected("Se reemplazó a.png", "a.png was replaced");
     wait_for_name(&leview, "file-notice", said);
-    assert_eq!(folder.size_of("a.png"), [900, 1200]);
+    assert_eq!(size_of(&folder, "a.png"), [900, 1200]);
     assert_eq!(folder.names(), ["a.png"]);
 }
 
@@ -733,7 +647,7 @@ fn a_folder_without_permission_keeps_the_edits() {
     leview.find("save-name").unwrap();
     leview.press("{enter}").unwrap();
     wait_for_title(&leview, &format!("{}.png - Leview", edited()));
-    assert_eq!(folder.size_of(&format!("{}.png", edited())), [900, 1200]);
+    assert_eq!(size_of(&folder, &format!("{}.png", edited())), [900, 1200]);
     assert!(folder.is_intact());
 }
 
@@ -923,7 +837,7 @@ fn every_tool_works_in_the_smallest_window() {
     leview.find("save-name").unwrap();
     leview.press("{enter}").unwrap();
     wait_for_title(&leview, &format!("{}.png - Leview", edited()));
-    let [width, height] = folder.size_of(&format!("{}.png", edited()));
+    let [width, height] = size_of(&folder, &format!("{}.png", edited()));
     assert!(width == height && width < 900, "{width} {height}");
     assert!(folder.is_intact());
 }

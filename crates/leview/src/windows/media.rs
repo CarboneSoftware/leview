@@ -1393,6 +1393,8 @@ fn held_files_end(cx: &mut Context<MediaWindow>) -> impl IntoElement {
 }
 
 #[cfg(test)]
+mod edit_object_tests;
+#[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
 mod file_tests;

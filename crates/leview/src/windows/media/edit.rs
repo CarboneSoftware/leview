@@ -31,8 +31,9 @@ pub(super) struct Editing {
 }
 
 impl Editing {
+    /// That of the text that is being written, of what is selected or of the editor, in this order.
     pub(super) fn focus(&self, cx: &App) -> FocusHandle {
-        self.editor.read(cx).focus().clone()
+        self.editor.read(cx).home()
     }
 
     pub(super) fn question_focus(&self) -> Option<&FocusHandle> {
@@ -120,7 +121,27 @@ impl MediaWindow {
         cx.notify();
     }
 
-    /// Whether there are edits that nobody has saved.
+    /// Does something when the editor has done all that the user did before, if it is still at it. It says whether it is.
+    pub(super) fn waits_for_editor(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let editing = self.editing.as_ref();
+        let Some(editing) = editing.filter(|editing| editing.editor.read(cx).is_busy()) else {
+            return false;
+        };
+        let (editor, this) = (editing.editor.clone(), cx.weak_entity());
+        editor.update(cx, |editor, cx| {
+            editor.when_done(window, cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| act(this, window, cx));
+            });
+        });
+        true
+    }
+
+    /// Whether there are edits that nobody has saved, or something that may still be one.
     pub(super) fn has_edits(&self, cx: &App) -> bool {
         let editing = self.editing.as_ref();
         editing.is_some_and(|editing| editing.editor.read(cx).is_edited())
@@ -141,6 +162,12 @@ impl MediaWindow {
     ) {
         // There is nothing to ask if there is nowhere to go.
         if matches!(intent, Intent::Browse(steps) if !self.can_browse(steps)) {
+            return;
+        }
+        let again = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.finish_editing(intent, window, cx);
+        };
+        if self.waits_for_editor(window, cx, again) {
             return;
         }
         if !self.has_edits(cx) {

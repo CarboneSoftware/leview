@@ -18,7 +18,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 10 File actions | done | pass | pass | review: general only; 2 review rounds (1 fix), and two small fixes after the second without a new review; 1 test round. Whole end-to-end suite 83 of 85: the 2 failures are of other phases, had the window of the Claude app in the way, and passed when run alone |
 | 11 Save, convert and resize | done | pass | pass | review: general only; 3 review rounds (2 fixes), then a review of the fix of the dialogs, whose blocking finding was fixed without another review; 2 test rounds (1 fix). A 12-megapixel photo is saved in 0.35 s (JPEG), 1.3 s (WebP) and about 2 s (PNG, TIFF). Bench: image 389 ms closed, 354 ms with a window open, 160 MB. Whole end-to-end suite 95 of 96 in 22 min 45 s; the failure was fixed, and afterwards only the tests that open dialogs ran, 39 of 39 |
 | 12 Image editor | done | pass | pass | review: general, performance; 2 review rounds (1 fix), then three small display fixes without a new review; 1 test round, no criterion failed. `bench edit`: slowest of 1,040 slider changes 70 ms, and 75 ms when the tester repeated it; limited to 4 cores, 81 ms, before the last three fixes. Bench: image 385 ms closed, 360 ms with a window open, 160 MB, also before them. Whole end-to-end suite 115 of 115 in about 25 min |
-| 13 Draw, text and shapes | pending | — | — | |
+| 13 Draw, text and shapes | done | pass | pass | review: general only; 4 review rounds (3 fixes; the user authorised the third); 1 test round, no criterion failed. `bench edit`: slowest stroke 70 ms, slowest slider change 94 ms, not repeated after the last fixes. From here on the user wants only the tests relevant to each phase: draw_image 10 of 10, edit_image 19 of 19, 2 of settings and 3 of save_image. The whole end-to-end suite did not run |
 | 14 Pixelate and print | pending | — | — | |
 | 15 Player extras | pending | — | — | |
 | 16 Timeline preview, resume and frames | pending | — | — | |
@@ -159,6 +159,18 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 12: with an angle, the crop tool also darkens the empty corners around the turned picture. Texts that the design does not have were written in both languages.
 - 12: `windows-numerics` 0.3.1 (MIT or Apache-2.0) is a direct dependency; it was already in `Cargo.lock`.
 - 12: `export` has the field `edit`; new trace events `edit_ready`, `edit_draw_failed`, `edit_input` and `edit_response`. `chart.png` is a new sample. Tab in the image viewer starts at Edit.
+- 13: the user asked to run only the tests relevant to each phase, not the whole suite. The whole suite is left for phase 20, whose rehearsal of the release needs it.
+- 13: text is laid out only in the UI process, on background threads, and each letter leaves with its font and place. The export worker chooses no font: it draws those letters with the same function as the preview, from read-only shared memory with a copy of the font files. The sandbox has the same permissions.
+- 13: decision 0002 and fonts: installed fonts, also those installed only for the user, are treated as part of Windows. In the UI process only DirectWrite and GPUI look into them. A font inside an image is never used. The user was told.
+- 13: the export message differs from section 5.3 of the architecture: `edit` is a block of shared memory, or null, and `fonts` is new. `compose` receives the objects ready to draw as one more argument, one by one, which phase 14 can use. A text keeps its measured size and an optional line width in `EditDoc`.
+- 13: everything done in the editor goes through one ordered queue (`editor/turns.rs`). When a key needs the places of letters that are not known yet, it waits, and so does all that follows, Save and Leave included.
+- 13: colour adjustments do not affect objects, as section 4 says.
+- 13: undo while writing goes by words; each run of deletions, paste and line break is a step, and so is each size, each picked colour and each drag.
+- 13: a click selects with any of the three tools; dragging the selected object moves it and dragging elsewhere draws. A new stroke is not left selected. A text changes its letters from a corner, the top or the bottom, and its line width from the sides. While writing, Page Up and Page Down go to its beginning and end.
+- 13: additions to the design: a handle to turn, Bring to front, Send to back, keyboard use of objects, and a frame 5 px away from them. Styles are not remembered after leaving the editor. Bold and italic are N and K in Spanish.
+- 13: thickness goes from 1 to 50 px, opacity from 10 to 100 %, and letters from 4 to 2000 px. Fonts with a face made of several files are not offered; this computer has none.
+- 13: after a cancelled save the text is selected, not in writing mode. Pressing the square of the colour picker with the pointer no longer leaves the focus on it, also in Settings.
+- 13: `serde_json` has the feature `float_roundtrip`. The comparison of every font in the sandbox takes 4 minutes, so it is an ignored test (`every_font_is_drawn_in_the_sandbox_as_outside`); it passed with 137 fonts.
 
 ## Non-blocking review notes
 
@@ -223,4 +235,12 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 12 (test): a debug build showed an empty stage 4 s after saving an edited DNG; the release build did not.
 - 12 (test): a 268-megapixel PNG can be edited with under 2 GB of private memory; the slowest response was 1.6 s, and a result of 130 megapixels took 49 s as JPEG.
 - 12 (test): not checked: a full disk, a saved result near 268 megapixels, the editor in dark theme, in English or at another scale than 175 %, a real screen reader, two-finger zoom and touch.
+- 13: `crates/leview/src/editor/mod.rs` (save, Undo and Redo) — Ctrl+S and then Ctrl+Z within milliseconds, while a layout is pending, saves without the last step.
+- 13: a Ctrl+X that waits in a text, followed within milliseconds by a click on the size or colour code field and Ctrl+V there, pastes the old clipboard. Input methods get the selected text as it was before what is waiting.
+- 13: when Windows ends the session, unsaved edits are lost without a question, because GPUI always agrees to end it. Not caused by this phase.
+- 13: with about 50 strokes across most of the picture, a colour slider redraws them all in about 100 ms. Each shaded emoji adds about 35 ms to a save for each 512-pixel part that it touches.
+- 13: `a_jump_ends_where_it_was_asked_in_every_container` (`crates/leview/tests/media.rs`) failed once while another build was running, and passed when repeated.
+- 13 (test): cosmetic: the caret covers part of the last letter at low zoom; a sliver of the chosen swatch shows beside the open font list; in a very small window the handles almost cover a short text.
+- 13 (test): the handles of objects are not in UI Automation, as those of the crop frame.
+- 13 (test): not checked: input methods and the emoji panel of Windows, other scales than 175 %, dark theme in a narrow window, the focus after "Stay" in a real window (it has interface tests), a font on a slow disk, and the first version of Windows 11, which draws flat emoji.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

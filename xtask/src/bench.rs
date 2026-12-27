@@ -9,6 +9,7 @@ use std::{fs, thread};
 use anyhow::{Context, bail};
 use leview_win::process::{children, memory};
 use leview_win::sandbox::Trial;
+use leview_win::window::{Press, tell_pointer};
 use serde::Deserialize;
 use uiautomation::patterns::{
     UIInvokePattern, UIRangeValuePattern, UITogglePattern, UIWindowPattern,
@@ -180,7 +181,7 @@ pub fn audio() -> anyhow::Result<()> {
     let _trial = build()?;
     let song = songs::measured(&fixtures::folder().join("bench"))?;
     println!(
-        "\nThis opens and closes windows of Leview {} times, for a minute and a half. Do not use the computer.",
+        "\nThis opens and closes windows of Leview {} times, for two minutes and a half. Do not use the computer.",
         RUNS + 1
     );
 
@@ -284,11 +285,13 @@ pub fn browse() -> anyhow::Result<()> {
 /// Time from each change of a slider of the editor until the image of 12 megapixels on screen has it, or a later one: with
 /// the first size of the window and with all the screen, with the whole image and with its own size, one change after
 /// another and as many as a hand makes. The sliders are moved as a screen reader does, without the pointer. Nothing is
-/// saved.
+/// saved. The same with a stroke that is being drawn, for which the window is told where a pointer goes.
 pub fn edit() -> anyhow::Result<()> {
     fixtures::run()?;
     let _trial = build()?;
-    println!("\nThis opens a window of Leview, for a minute and a half. Do not use the computer.");
+    println!(
+        "\nThis opens a window of Leview, for two minutes and a half. Do not use the computer."
+    );
 
     let leview = Leview::start(&fixtures::folder().join("image/photo-12mp.jpg"))?;
     leview.wait_for_images(1)?;
@@ -330,9 +333,26 @@ pub fn edit() -> anyhow::Result<()> {
                     ("one by one", RUNS, STILL),
                     ("together", MANY, Duration::from_millis(1)),
                 ] {
-                    let times = leview.follow(slider, most, count, pause)?;
+                    let times = leview.follow_slider(slider, most, count, pause)?;
                     is_met &= report_all(&format!("{name}, {way}"), times, FOLLOW_MS);
                 }
+            }
+            // P13/AC-4.
+            leview
+                .control("tool-draw")?
+                .get_pattern::<UITogglePattern>()?
+                .toggle()?;
+            thread::sleep(SETTLE);
+            for (way, count, pause) in [
+                ("one by one", RUNS, STILL),
+                ("together", MANY, Duration::from_millis(1)),
+            ] {
+                let times = leview.follow_stroke(count, pause)?;
+                is_met &= report_all(&format!("Stroke, {way}"), times, FOLLOW_MS);
+            }
+            // So that the colours of the next ones are measured without them.
+            for _ in 0..2 {
+                leview.press("undo")?;
             }
         }
         memory.push(leview.private_memory()? >> 20);
@@ -505,27 +525,80 @@ impl Leview {
         digits.parse().with_context(|| format!("the zoom {text}"))
     }
 
-    /// Moves a slider of the editor so many times, up to `most`, and says how long each change took to be on screen, in
-    /// milliseconds. If a later one was there first, that is what counts.
-    fn follow(
+    /// Moves a slider of the editor so many times, up to `most`.
+    fn follow_slider(
         &self,
         slider: &str,
         most: f64,
         count: usize,
         pause: Duration,
     ) -> anyhow::Result<Vec<f64>> {
-        let before = self.last("edit_input").unwrap_or_default();
         let slider: UIRangeValuePattern = self.control(slider)?.get_pattern()?;
-        for step in 1..=count {
+        self.follow(count, pause, |step| {
             // From a side to the other one, so that all of them change something.
             let side = if step % 2 == 0 { 1.0 } else { -1.0 };
-            slider.set_value((side * most * step as f64 / count as f64).round())?;
+            Ok(slider.set_value((side * most * step as f64 / count as f64).round())?)
+        })
+    }
+
+    /// Draws a stroke across the image, with so many moves of the pointer. The window hears them, and the pointer of the
+    /// user stays where it is.
+    fn follow_stroke(&self, count: usize, pause: Duration) -> anyhow::Result<Vec<f64>> {
+        /// When a window takes the mouse for a drag, Windows may tell it where the pointer of the user is, whose button is
+        /// up. That ends the stroke, and it is drawn again.
+        const TRIES: usize = 6;
+        let mut tries = 1;
+        loop {
+            match self.try_stroke(count, pause) {
+                Err(error) if tries < TRIES => {
+                    println!("  (a stroke ended before its time: {error})");
+                    tries += 1;
+                    thread::sleep(SETTLE);
+                }
+                times => return times,
+            }
+        }
+    }
+
+    fn try_stroke(&self, count: usize, pause: Duration) -> anyhow::Result<Vec<f64>> {
+        let automation = UIAutomation::new()?;
+        let window: isize = self.window(&automation)?.get_native_window_handle()?.into();
+        let stage = self.control("image")?.get_bounding_rectangle()?;
+        let (width, height) = (f64::from(stage.get_width()), f64::from(stage.get_height()));
+        let at = |step: usize| {
+            let part = step as f64 / count as f64;
+            let across = width * (0.2 + 0.6 * part);
+            let down = height * (0.5 + 0.3 * (part * 20.0).sin());
+            [
+                stage.get_left() + across as i32,
+                stage.get_top() + down as i32,
+            ]
+        };
+        tell_pointer(window, Press::Down, at(0))?;
+        let times = self.follow(count, pause, |step| {
+            Ok(tell_pointer(window, Press::Drag, at(step))?)
+        });
+        tell_pointer(window, Press::Up, at(count))?;
+        times
+    }
+
+    /// Changes something in the editor so many times, and says how long each change took to be on screen, in milliseconds.
+    /// If a later one was there first, that is what counts.
+    fn follow(
+        &self,
+        count: usize,
+        pause: Duration,
+        change: impl Fn(usize) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Vec<f64>> {
+        let before = self.last("edit_input").unwrap_or_default();
+        for step in 1..=count {
+            change(step)?;
             thread::sleep(pause);
         }
         let start = Instant::now();
         while self.last("edit_response") < self.last("edit_input") {
             if start.elapsed() > PATIENCE {
-                bail!("the image does not follow the slider");
+                bail!("the image does not follow the changes");
             }
             thread::sleep(STILL);
         }

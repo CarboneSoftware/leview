@@ -214,6 +214,8 @@ enum Face {
     Icon(Icon),
     Text(SharedString),
     Both(Icon, SharedString),
+    /// One letter that looks as what it does, and whether it is slanted.
+    Letter(SharedString, bool),
 }
 
 /// A button with only an icon, or a word. Its name is in the tooltip and in the accessibility tree.
@@ -251,6 +253,16 @@ impl IconButton {
     /// One whose name is also seen.
     pub fn named(id: &'static str, icon: Icon, label: SharedString) -> Self {
         Self::with(id, Face::Both(icon, label.clone()), label)
+    }
+
+    /// One with a bold or slanted letter, for a text that is so. It goes beside a field.
+    pub fn letter(
+        id: &'static str,
+        letter: SharedString,
+        is_slanted: bool,
+        label: SharedString,
+    ) -> Self {
+        Self::with(id, Face::Letter(letter, is_slanted), label).beside_field()
     }
 
     fn with(id: &'static str, face: Face, label: SharedString) -> Self {
@@ -374,7 +386,7 @@ impl RenderOnce for IconButton {
         };
         let leading = match &self.face {
             Face::Both(name, _) => Some(*name),
-            Face::Icon(_) | Face::Text(_) => None,
+            Face::Icon(_) | Face::Text(_) | Face::Letter(..) => None,
         };
         let (tip, keys) = match self.reason.clone() {
             Some(reason) => (reason, None),
@@ -396,6 +408,12 @@ impl RenderOnce for IconButton {
             .justify_center()
             .map(|button| match self.face {
                 Face::Icon(name) => button.size(px(side)).child(icon(name, image, look.text)),
+                Face::Letter(letter, is_slanted) => button
+                    .size(px(side))
+                    .text(if is_slanted { BODY } else { STRONG })
+                    .when(is_slanted, Styled::italic)
+                    .text_color(look.text)
+                    .child(letter),
                 Face::Text(text) | Face::Both(_, text) => button
                     .h(px(side))
                     .px(px(space::S8))

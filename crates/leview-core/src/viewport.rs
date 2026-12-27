@@ -116,6 +116,11 @@ impl Viewport {
         [0, 1].map(|axis| (self.origin[axis] + 0.001).floor() + point[axis] * self.zoom)
     }
 
+    /// The other way round: which point of the picture is there. It may be out of it.
+    pub fn from_stage(&self, point: [f64; 2]) -> [f64; 2] {
+        [0, 1].map(|axis| (point[axis] - (self.origin[axis] + 0.001).floor()) / self.zoom)
+    }
+
     /// 1 is 100 %.
     pub fn zoom(&self) -> f64 {
         self.zoom

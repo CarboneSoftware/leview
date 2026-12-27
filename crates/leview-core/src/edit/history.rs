@@ -55,6 +55,21 @@ impl<T: Clone + PartialEq, G: PartialEq> History<T, G> {
         self.going = None;
     }
 
+    /// The same, if this is what was changing.
+    pub fn settle_part(&mut self, part: &G) {
+        if self.going.as_ref() == Some(part) {
+            self.settle();
+        }
+    }
+
+    /// Writes down in every step something that follows from it and that was not known yet. It is not a change.
+    pub fn amend(&mut self, mut act: impl FnMut(&mut T)) {
+        let now = std::iter::once(&mut self.now);
+        for value in self.before.iter_mut().chain(now).chain(&mut self.after) {
+            act(value);
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.before.is_empty()
     }
@@ -140,6 +155,24 @@ mod tests {
         history.change(8, Some('a'));
         history.undo();
         assert_eq!(*history.now(), 9);
+    }
+
+    #[test]
+    fn only_what_was_changing_is_settled() {
+        let mut history = Numbers::new(0);
+        history.change(1, Some('a'));
+        history.settle_part(&'b');
+        history.change(2, Some('a'));
+        history.settle_part(&'a');
+        history.change(3, Some('a'));
+        history.undo();
+        assert_eq!(*history.now(), 2);
+        // It reaches every step, and there are as many as before.
+        history.amend(|value| *value += 10);
+        assert!(history.redo());
+        assert_eq!(*history.now(), 13);
+        assert!(history.undo() && history.undo() && !history.undo());
+        assert_eq!(*history.now(), 10);
     }
 
     #[test]

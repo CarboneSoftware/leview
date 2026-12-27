@@ -14,6 +14,7 @@ pub mod notice;
 pub mod number_field;
 pub mod progress;
 pub mod scroll;
+pub mod select;
 pub mod slider;
 pub mod switch;
 pub mod text_field;

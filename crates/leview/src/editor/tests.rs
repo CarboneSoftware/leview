@@ -119,3 +119,41 @@ fn nothing_soft_stays_over_the_whole_picture(cx: &mut TestAppContext) {
         assert!(!editor.base.as_ref().unwrap().is_rough);
     });
 }
+
+/// P13/AC-4: under a stroke in progress, the picture is already drawn, so only the stroke is, and with all care.
+#[gpui::test]
+fn a_stroke_in_progress_draws_nothing_else_again(cx: &mut TestAppContext) {
+    let (editor, cx) = zoomed(cx);
+    editor.update(cx, |editor, cx| editor.choose(Tool::Draw, cx));
+    rest(cx);
+    let mut stroke = 0;
+    for step in 0..4_u8 {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.act(
+                |session| {
+                    let at = [800.0 + f64::from(step) * 9.0, 500.0];
+                    if step == 0 {
+                        stroke = session.begin_stroke(at);
+                    }
+                    session.draw_to(stroke, at, 1.0, false);
+                },
+                cx,
+            );
+            editor.follow(window, cx);
+            let want = &editor.running.as_ref().unwrap().want;
+            assert_eq!((want.kind, want.is_rough), (Kind::Quick, false));
+        });
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            // What is on screen is how the image is now.
+            assert_eq!(editor.detail.as_ref().unwrap().look, editor.session.shown());
+        });
+    }
+    rest(cx);
+    editor.read_with(cx, |editor, _| {
+        // Afterwards only what is around it, and the picture under it, are left to do.
+        assert!(!editor.detail.as_ref().unwrap().is_rough);
+        assert_eq!(editor.base.as_ref().unwrap().look, editor.session.shown());
+        assert!(editor.running.is_none());
+    });
+}

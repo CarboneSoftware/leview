@@ -23,7 +23,7 @@ use crate::ui::tokens::{
 };
 
 /// The height of the name of a control with its value.
-const CONTROL_HEAD: f32 = 28.0;
+pub(super) const CONTROL_HEAD: f32 = 28.0;
 
 /// Each proportion: its identifier, the key of its name, and the size of its drawing.
 const TILES: [(&str, &str, [f32; 2]); 6] = [
@@ -68,19 +68,19 @@ const ADJUSTMENTS: [(&str, &str, [&str; 2], Part); 3] = [
     ),
 ];
 
-fn caption(text: SharedString, cx: &App) -> Div {
+pub(super) fn caption(text: SharedString, cx: &App) -> Div {
     div()
         .text(CAPTION)
         .text_color(Theme::of(cx).colours.text_2)
         .child(text)
 }
 
-fn column(gap: f32) -> Div {
+pub(super) fn column(gap: f32) -> Div {
     div().flex().flex_col().gap(px(gap))
 }
 
 /// Something that takes all the width that there is.
-fn wide(content: impl IntoElement) -> Div {
+pub(super) fn wide(content: impl IntoElement) -> Div {
     div().flex().flex_col().flex_1().min_w_0().child(content)
 }
 
@@ -94,6 +94,21 @@ impl ImageEditor {
             }
             Tool::Rotate => ("edit-rotate", self.rotate_options(is_narrow, cx), None),
             Tool::Adjust => ("edit-adjust", self.adjust_options(is_narrow, cx), None),
+            Tool::Draw => (
+                "edit-draw",
+                self.object_options(is_narrow, window, cx),
+                None,
+            ),
+            Tool::Text => (
+                "edit-text",
+                self.object_options(is_narrow, window, cx),
+                None,
+            ),
+            Tool::Shapes => (
+                "edit-shapes",
+                self.object_options(is_narrow, window, cx),
+                None,
+            ),
         };
         let colours = Theme::of(cx).colours;
         let title = t(cx, title);
@@ -209,10 +224,7 @@ impl ImageEditor {
             chosen.unwrap_or(0),
             move |place, window, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    // As the buttons: the pointer does not leave the focus on it.
-                    if !window.last_input_was_keyboard() {
-                        window.focus(&this.focus, cx);
-                    }
+                    this.leave_control(window, cx);
                     this.act(|session| session.keep(Proportion::ALL[place]), cx);
                 });
             },

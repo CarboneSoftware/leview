@@ -112,6 +112,12 @@ impl MenuButton {
         self.left_out = items;
     }
 
+    /// Another part of the view has the focus after an item is chosen with the pointer. Whoever draws the button says it each
+    /// time.
+    pub fn set_view(&mut self, view: FocusHandle) {
+        self.view = view;
+    }
+
     /// The entries that are of use now, without lines that separate nothing.
     fn useful(&self) -> Vec<&(Entry, FocusHandle)> {
         let mut useful: Vec<&(Entry, FocusHandle)> = Vec::new();

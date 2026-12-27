@@ -7,11 +7,17 @@ use gpui::{
 
 use super::text_field::{FieldEvent, TextField};
 
+#[derive(Clone, Copy, Debug)]
 pub enum NumberEvent {
+    /// What comes next is another change: an arrow that has just gone down, or writing after an arrow. The same arrow while it
+    /// is held down goes on with its own.
+    Begun,
     /// The user has changed it. Nothing if what is written is not a number.
     Changed(Option<u32>),
     /// Enter.
     Entered,
+    /// The focus is somewhere else.
+    Done,
 }
 
 impl EventEmitter<NumberEvent> for NumberField {}
@@ -19,6 +25,8 @@ impl EventEmitter<NumberEvent> for NumberField {}
 pub struct NumberField {
     field: Entity<TextField>,
     most: u32,
+    /// The last change was made with an arrow.
+    is_by_arrow: bool,
     _events: Subscription,
 }
 
@@ -41,12 +49,19 @@ impl NumberField {
         });
         cx.new(|cx: &mut Context<Self>| Self {
             _events: cx.subscribe(&field, |this, _, event, cx| match event {
-                FieldEvent::Changed => cx.emit(NumberEvent::Changed(this.number(cx))),
+                FieldEvent::Changed => {
+                    if std::mem::take(&mut this.is_by_arrow) {
+                        cx.emit(NumberEvent::Begun);
+                    }
+                    cx.emit(NumberEvent::Changed(this.number(cx)));
+                }
                 FieldEvent::Entered => cx.emit(NumberEvent::Entered),
-                FieldEvent::Done | FieldEvent::Cancelled => {}
+                FieldEvent::Done => cx.emit(NumberEvent::Done),
+                FieldEvent::Cancelled => {}
             }),
             field,
             most,
+            is_by_arrow: false,
         })
     }
 
@@ -63,6 +78,19 @@ impl NumberField {
             let text = number.map_or_else(String::new, |number| number.to_string());
             self.field.update(cx, |field, cx| field.set(&text, cx));
         }
+    }
+
+    #[cfg(test)]
+    pub fn write_for_test(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| {
+            window.focus(field.focus(), cx);
+            field.select_all(cx);
+            gpui::EntityInputHandler::replace_text_in_range(field, None, text, window, cx);
+        });
+    }
+
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.field.read(cx).focus().is_focused(window)
     }
 
     pub fn disable(&self, disabled: bool, cx: &mut Context<Self>) {
@@ -83,6 +111,10 @@ impl NumberField {
         cx.stop_propagation();
         let next = Some(next.clamp(1, self.most));
         self.set(next, cx);
+        self.is_by_arrow = true;
+        if !event.is_held {
+            cx.emit(NumberEvent::Begun);
+        }
         cx.emit(NumberEvent::Changed(next));
     }
 }

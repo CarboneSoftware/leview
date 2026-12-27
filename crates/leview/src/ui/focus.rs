@@ -13,6 +13,9 @@ use super::tokens::{Theme, space};
 /// of the view.
 pub const CONTROL: &str = "Control";
 
+/// The key context of a control where the user writes, besides that of any control. Every key is for it.
+pub const WRITING: &str = "Writing";
+
 /// The key context of a text that can be marked, among others. Only the keys that go to another one are not shortcuts
 /// of the view while it has the focus.
 pub const TEXT: &str = "Text";

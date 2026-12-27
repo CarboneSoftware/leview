@@ -2,6 +2,10 @@
 //! processor and never with the graphics card, for two reasons: the worker that saves is in a sandbox that has no access to
 //! the card, and two cards do not draw exactly the same, so the file would not be what the user has seen.
 
+mod marks;
+
+pub use marks::{Form, Lines, Mark};
+
 use std::ffi::c_void;
 use std::{io, ptr};
 
@@ -21,7 +25,6 @@ use windows::Win32::Graphics::Imaging::{
     GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory, WICBitmapCacheOnLoad, WICRect,
 };
 use windows::core::{HRESULT, Interface};
-use windows_numerics::Matrix3x2;
 
 /// `WINCODEC_SDK_VERSION2` of `wincodec.h`.
 const IMAGING_VERSION: u32 = 0x237;
@@ -68,12 +71,45 @@ pub struct Target<'a> {
     pub row: usize,
 }
 
+impl Target<'_> {
+    /// The part, if it is in what is drawn and has room.
+    fn checked(&self) -> io::Result<WICRect> {
+        let [left, top, columns, rows] = self.part;
+        let width = columns as usize * PIXEL_BYTES;
+        let is_inside = |start: u32, length: u32, side: u32| {
+            start.checked_add(length).is_some_and(|end| end <= side)
+        };
+        let needed = (rows as usize)
+            .checked_sub(1)
+            .map(|rows| rows * self.row + width);
+        if self.row < width
+            || width == 0
+            || !is_inside(left, columns, self.size[0])
+            || !is_inside(top, rows, self.size[1])
+            || needed.is_none_or(|needed| self.out.len() < needed)
+        {
+            return Err(missing());
+        }
+        Ok(WICRect {
+            X: left as i32,
+            Y: top as i32,
+            Width: columns as i32,
+            Height: rows as i32,
+        })
+    }
+}
+
+fn missing() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "pixels are missing")
+}
+
 /// Draws in memory. Making one takes some milliseconds.
 pub struct Painter {
     imaging: IWICImagingFactory,
     drawing: ID2D1Factory1,
     /// The last place where something was drawn, which is usually good for the next one.
     paper: Option<Paper>,
+    pens: Option<marks::Pens>,
 }
 
 struct Paper {
@@ -100,6 +136,7 @@ impl Painter {
             imaging,
             drawing,
             paper: None,
+            pens: None,
         })
     }
 
@@ -113,45 +150,14 @@ impl Painter {
         filter: Filter,
         target: Target,
     ) -> io::Result<()> {
-        let Target {
-            size,
-            part,
-            out,
-            row,
-        } = target;
-        let [left, top, columns, rows] = part;
-        let width = columns as usize * PIXEL_BYTES;
-        let is_inside = |start: u32, length: u32, side: u32| {
-            start.checked_add(length).is_some_and(|end| end <= side)
-        };
-        let needed = (rows as usize)
-            .checked_sub(1)
-            .map(|rows| rows * row + width);
-        if image.bytes.len() != picture::byte_length(image.size)
-            || image.bytes.is_empty()
-            || row < width
-            || width == 0
-            || !is_inside(left, columns, size[0])
-            || !is_inside(top, rows, size[1])
-            || needed.is_none_or(|needed| out.len() < needed)
-        {
-            let error = io::Error::new(io::ErrorKind::InvalidInput, "pixels are missing");
-            return Err(error);
+        if image.bytes.len() != picture::byte_length(image.size) || image.bytes.is_empty() {
+            return Err(missing());
         }
+        let part = target.checked()?;
         let Paper {
             bitmap, context, ..
-        } = self.paper(size)?;
-        let [[a, b], [c, d]] = place.turn.map(|row| row.map(|value| value as f32));
-        let [e, f] = place.shift.map(|value| value as f32);
-        // Direct2D multiplies the point by the left.
-        let matrix = Matrix3x2 {
-            M11: a,
-            M12: c,
-            M21: b,
-            M22: d,
-            M31: e,
-            M32: f,
-        };
+        } = self.paper(target.size)?;
+        let matrix = marks::matrix(place);
         let filter = match filter {
             Filter::Smaller => D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR,
             Filter::Sharp => D2D1_INTERPOLATION_MODE_CUBIC,
@@ -162,12 +168,6 @@ impl Painter {
             dpiX: DPI,
             dpiY: DPI,
             ..Default::default()
-        };
-        let part = WICRect {
-            X: left as i32,
-            Y: top as i32,
-            Width: columns as i32,
-            Height: rows as i32,
         };
         // SAFETY: the image has as many bytes as its size says, which was checked, and Direct2D copies them. The matrix
         // and the properties live until the calls return.
@@ -187,7 +187,7 @@ impl Painter {
             context.DrawBitmap(&picture, None, 1.0, filter, None, None);
             context.EndDraw(None, None)?;
             // It writes only in the slice, whose length it gets.
-            bitmap.CopyPixels(&part, row as u32, out)?;
+            bitmap.CopyPixels(&part, target.row as u32, target.out)?;
         }
         Ok(())
     }

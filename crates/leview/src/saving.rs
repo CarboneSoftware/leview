@@ -4,6 +4,7 @@
 //! It depends only on `workers`, so that `tests/saving.rs` can use it with real workers.
 
 use std::fs::File;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,18 +13,23 @@ use std::thread;
 use std::time::Duration;
 
 use futures_channel::{mpsc as stream, oneshot};
-use leview_core::edit::EditDoc;
+use leview_core::edit::{EditDoc, Kind};
+use leview_core::glyphs::Lettering;
 use leview_core::ipc::{
-    ExportCommand, ExportEvent, ExportMetadata, Exported, Reply, Request, write_message,
+    Block, Edits, ExportCommand, ExportEvent, ExportMetadata, Exported, Reply, Request,
+    write_message,
 };
 use leview_core::limits::EXPORT_WORKER_BYTES;
 use leview_core::save::ExportOptions;
 use leview_core::{Error, ErrorKind, trace};
 use leview_win::file::FileId;
+use leview_win::fonts::Fonts;
+use leview_win::letters::{FontFile, Packer};
 use leview_win::locale::Regional;
 use leview_win::process::{Confinement, Pipes, Worker};
 use leview_win::sandbox::Sandbox;
 use leview_win::save_file::{self, NewFile, Place};
+use leview_win::shm::Section;
 use serde::Deserialize;
 
 use super::workers::{Pending, Picture, listen};
@@ -256,6 +262,50 @@ enum Message {
     Reply(Reply<Exported>),
 }
 
+/// The letters of all the texts, and the files of their fonts.
+fn letter(edit: &EditDoc) -> io::Result<(Lettering, Vec<FontFile>)> {
+    let mut packer = Packer::default();
+    let mut fonts = None;
+    for object in &edit.objects {
+        if let Kind::Text(text) = &object.kind {
+            let fonts = match &fonts {
+                Some(fonts) => fonts,
+                None => fonts.insert(Fonts::new()?),
+            };
+            packer.add(object.id, &fonts.lay_out(text)?.letters()?)?;
+        }
+    }
+    Ok(packer.finish())
+}
+
+/// Gives a worker what the user has done to a picture, if there is something, and the files of the fonts of its texts. Each
+/// letter already has its font and its place, which are those that the editor shows (decision 0006).
+fn lend_edits(worker: &Worker, edit: &EditDoc) -> Result<(Option<Block>, Vec<Block>), Error> {
+    if *edit == EditDoc::default() {
+        return Ok((None, Vec::new()));
+    }
+    // What is wrong with a font is not wrong with a file of the user.
+    let (lettering, files) =
+        letter(edit).map_err(|error| Error::new(ErrorKind::Internal, error))?;
+    let edits = Edits {
+        doc: edit.clone(),
+        lettering,
+    };
+    let edits =
+        serde_json::to_vec(&edits).map_err(|error| Error::new(ErrorKind::Internal, error))?;
+    // The worker has them although this process lets go of them.
+    let lend = |section: &Section, length| -> io::Result<Block> {
+        Ok(Block {
+            section: worker.lend_section(section)?,
+            length,
+        })
+    };
+    let files = files.iter().map(|file| lend(file.section(), file.length()));
+    let files = files.collect::<io::Result<Vec<_>>>()?;
+    let edit = lend(&Section::of(&edits)?, edits.len())?;
+    Ok((Some(edit), files))
+}
+
 /// Has a new process write a picture in a file, or only say how large it would be. Nothing if it was cancelled. When it
 /// returns, the process has ended.
 fn export(
@@ -277,12 +327,14 @@ fn export(
     };
     let (worker, Pipes { requests, replies }) = Worker::start(program, "export", &confinement)?;
     let mut requests = requests;
+    let (edit, fonts) = lend_edits(&worker, &order.edit)?;
     let request = Request {
         id: 1,
         command: ExportCommand::Export {
             pixels: worker.lend_section(&order.picture.section)?,
             size: order.picture.size,
-            edit: order.edit.clone(),
+            edit,
+            fonts,
             options: order.options,
             metadata: order.metadata.clone(),
             file: file.map(|file| worker.give_output(file)).transpose()?,

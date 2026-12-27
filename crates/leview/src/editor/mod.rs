@@ -2,40 +2,51 @@
 //! the picture that they give. It covers the whole window. Design: `image-editor-*`.
 
 mod canvas;
+mod options;
 mod panel;
 pub mod save_dialog;
+mod selection;
 mod session;
 mod stage;
 #[cfg(test)]
 mod tests;
+mod text;
+mod turns;
 
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, RenderImage, Role,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, actions, div, px,
+    AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EventEmitter,
+    FocusHandle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, ModifiersChangedEvent,
+    ParentElement, Pixels, Render, RenderImage, Role, SharedString, StatefulInteractiveElement,
+    Styled, Task, Window, actions, div, px,
 };
-use leview_core::edit::EditDoc;
+use leview_core::edit::{EditDoc, Text};
 use leview_core::ipc::ImageInfo;
 use leview_core::picture::{Size, fitted};
 use leview_core::viewport::{Drawing, Viewport, ZOOM_STEP};
 use leview_core::{Error, ErrorKind, trace};
 use leview_image::compose::{Part, Shown};
+use leview_win::fonts::Layout;
 use leview_win::locale::Regional;
 
 use self::canvas::Canvas;
+use self::options::Controls;
 use self::save_dialog::{Edited, SaveTools};
 use self::session::{Session, Tool};
 use self::stage::Drag;
+use self::text::Typing;
+use self::turns::Turns;
 use crate::i18n::{t, t_with, t_with_all};
 use crate::opening::received;
 use crate::player::bar::is_narrow;
 use crate::ui::button::{Button, ButtonKind, IconButton};
-use crate::ui::focus::CONTROL;
+use crate::ui::focus::{CONTROL, WRITING};
 use crate::ui::frame::{TitleBar, WindowFrame};
 use crate::ui::icon::Icon;
 use crate::ui::menu::MenuButton;
@@ -48,7 +59,7 @@ use crate::windows::media::{
 use crate::windows::more::{edit_menu, separator};
 use crate::workers::{self, Pending, Picture};
 
-actions!(editor, [Undo, Redo, ApplyCrop]);
+actions!(editor, [Undo, Redo, Accept]);
 
 /// The key context of the editor.
 const EDITOR: &str = "Editor";
@@ -68,23 +79,26 @@ const ROUGH_PIXELS: f64 = 1.5e6;
 /// The keys of FR-45 while an image is edited. Those of the viewer that do something to the file are not here.
 pub fn keys() -> Vec<KeyBinding> {
     let view = Some(EDITOR);
-    let outside = format!("{EDITOR} && !{CONTROL}");
+    // Where the user writes, every key is for the text (FR-45/AC-2).
+    let free = format!("{EDITOR} && !{WRITING}");
+    let free = Some(free.as_str());
+    let outside = format!("{EDITOR} && !{CONTROL} && !{WRITING}");
     vec![
         KeyBinding::new("ctrl-z", Undo, view),
         KeyBinding::new("ctrl-y", Redo, view),
         KeyBinding::new("ctrl-shift-z", Redo, view),
         KeyBinding::new("ctrl-s", SaveAs, view),
-        KeyBinding::new("enter", ApplyCrop, Some(&outside)),
-        KeyBinding::new("pageup", Previous, view),
-        KeyBinding::new("pagedown", Next, view),
-        KeyBinding::new("+", ZoomIn, view),
+        KeyBinding::new("enter", Accept, Some(&outside)),
+        KeyBinding::new("pageup", Previous, free),
+        KeyBinding::new("pagedown", Next, free),
+        KeyBinding::new("+", ZoomIn, free),
         // The same key without Shift, where they share one.
-        KeyBinding::new("=", ZoomIn, view),
-        KeyBinding::new("-", ZoomOut, view),
-        KeyBinding::new("ctrl-left", PanLeft, view),
-        KeyBinding::new("ctrl-right", PanRight, view),
-        KeyBinding::new("ctrl-up", PanUp, view),
-        KeyBinding::new("ctrl-down", PanDown, view),
+        KeyBinding::new("=", ZoomIn, free),
+        KeyBinding::new("-", ZoomOut, free),
+        KeyBinding::new("ctrl-left", PanLeft, free),
+        KeyBinding::new("ctrl-right", PanRight, free),
+        KeyBinding::new("ctrl-up", PanUp, free),
+        KeyBinding::new("ctrl-down", PanDown, free),
     ]
 }
 
@@ -171,6 +185,9 @@ pub struct Start {
     pub notice: Entity<FileNotice>,
 }
 
+/// What a text takes, and where its letters are.
+type Laid = ([f64; 2], Layout);
+
 pub struct ImageEditor {
     name: SharedString,
     info: ImageInfo,
@@ -198,6 +215,28 @@ pub struct ImageEditor {
     /// Until it ends, the picture may be about to change again.
     moving: Option<Task<()>>,
     drag: Option<Drag>,
+    window: AnyWindowHandle,
+    turns: Turns,
+    /// Where the letters of each text are, what it takes, and of which text that is. Nothing if it cannot be worked out.
+    layouts: HashMap<u32, (Text, Option<Laid>)>,
+    /// Those that are being worked out.
+    laying: HashMap<u32, Task<()>>,
+    /// The places of the letters cannot be worked out, for the tests.
+    #[cfg(test)]
+    pub fails_to_lay_out: bool,
+    /// The text that the user is writing.
+    typing: Option<Typing>,
+    /// The last text ended because the user saves.
+    is_ended_by_save: bool,
+    /// How many steps there have been while writing, so that each one has a number.
+    pieces: u32,
+    /// The focus of each stroke, text and shape.
+    objects: HashMap<u32, FocusHandle>,
+    /// The pointer is over an object that it can take.
+    is_over_object: bool,
+    controls: Controls,
+    /// The user is choosing a colour that is none of those that are offered.
+    is_picking: bool,
     regional: Option<Regional>,
     /// How many times the picture has changed, and the last of them that is on screen, for the trace.
     changes: u64,
@@ -260,6 +299,19 @@ impl ImageEditor {
             has_said_failure: false,
             moving: None,
             drag: None,
+            window: window.window_handle(),
+            turns: Turns::default(),
+            layouts: HashMap::new(),
+            laying: HashMap::new(),
+            #[cfg(test)]
+            fails_to_lay_out: false,
+            typing: None,
+            is_ended_by_save: false,
+            pieces: 0,
+            objects: HashMap::new(),
+            is_over_object: false,
+            controls: Controls::new(window, cx),
+            is_picking: false,
             regional: None,
             changes: 0,
             answered: 0,
@@ -285,7 +337,9 @@ impl ImageEditor {
                 Ok(canvas) if canvas.picture().size == [this.info.width, this.info.height] => {
                     trace::event("edit_ready");
                     this.info.has_alpha = canvas.picture().has_alpha;
+                    this.give_fonts(&canvas, cx);
                     this.canvas = Some(canvas);
+                    this.follow_texts(cx);
                     cx.notify();
                 }
                 // It is another file with the same name.
@@ -320,17 +374,15 @@ impl ImageEditor {
         .detach();
     }
 
-    pub fn focus(&self) -> &FocusHandle {
-        &self.focus
-    }
-
-    /// Whether something would be lost by leaving.
+    /// Whether something would be lost by leaving. What is still to be done may be an edit: who needs to be sure waits for it
+    /// with [`Self::when_done`].
     pub fn is_edited(&self) -> bool {
-        self.session.is_edited()
+        self.session.is_edited() || self.is_busy()
     }
 
-    /// What there is to save, and its size. Nothing if there is nothing, or if it is not known yet.
+    /// What there is to save, and its size. It is only for when nothing is left to do. Nothing if there is nothing, or if it is not known yet.
     pub fn take_edits(&mut self, cx: &mut Context<Self>) -> Option<(Edited, Size)> {
+        self.stop_typing(cx);
         let canvas = self.canvas.as_ref().filter(|_| self.session.is_edited())?;
         let picture = canvas.picture().clone();
         // The frame is what the user sees that will be saved.
@@ -340,6 +392,43 @@ impl ImageEditor {
             doc: self.session.edited(),
         };
         Some((edited, self.session.size()))
+    }
+
+    #[cfg(test)]
+    pub fn objects_for_test(&self) -> &[leview_core::edit::Object] {
+        self.session.objects()
+    }
+
+    #[cfg(test)]
+    pub fn choose_font_for_test(&mut self, font: &str, cx: &mut Context<Self>) {
+        self.restyle(&session::Look::Font(font.to_owned()), None, cx);
+    }
+
+    #[cfg(test)]
+    pub fn press_key_for_test(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.press_typing_key(event, window, cx);
+    }
+
+    /// What a button does with the text or with everything, in its turn as when it is pressed.
+    #[cfg(test)]
+    pub fn act_for_test(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let what = what.to_owned();
+        self.in_turn(false, window, cx, move |this, window, cx| {
+            match what.as_str() {
+                "new" => this.accept(window, cx),
+                "bold" => this.restyle(&session::Look::Bold(true), None, cx),
+                "undo" => this.undo(cx),
+                "save" => this.save(cx),
+                "draw" => this.choose(Tool::Draw, cx),
+                "delete" => this.delete_object(window, cx),
+                what => panic!("{what}"),
+            }
+        });
     }
 
     #[cfg(test)]
@@ -360,7 +449,7 @@ impl ImageEditor {
     }
 
     pub fn can_save(&self) -> bool {
-        self.canvas.is_some() && self.session.is_edited()
+        self.canvas.is_some() && self.is_edited()
     }
 
     /// Something was done: the picture follows it.
@@ -379,6 +468,11 @@ impl ImageEditor {
         if self.session.is_framing() != was_framing {
             // It is another picture, and all of it is seen.
             self.viewport.show_whole();
+        }
+        if self.typing.is_some() {
+            self.sync_typing(cx);
+        } else {
+            self.follow_texts(cx);
         }
         if self.session.shown() != before {
             self.changes += 1;
@@ -502,9 +596,9 @@ impl ImageEditor {
         let stop = Arc::<AtomicBool>::default();
         let (of, is_stopped) = (want.clone(), stop.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
-            let (part, adjust, keeps) = (of.part(), of.look.0.adjust, of.kind != Kind::Spare);
+            let (part, doc, keeps) = (of.part(), of.look.0.clone(), of.kind != Kind::Spare);
             let drawn = cx.background_spawn(async move {
-                let pixels = canvas.draw(&part, adjust, keeps, &is_stopped);
+                let pixels = canvas.draw(&part, &doc, keeps, &is_stopped);
                 // Here, because it may be the last one who has it.
                 drop(canvas);
                 pixels
@@ -631,16 +725,67 @@ impl ImageEditor {
     }
 
     /// What a button does. The pointer does not leave the focus on it, so that the keys go on being those of the editor.
-    fn press(
+    fn press<F: Fn(&mut Self, &mut Context<Self>) + 'static>(
         cx: &mut Context<Self>,
-        act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-        cx.listener(move |this, event: &ClickEvent, window, cx| {
-            if !event.is_keyboard() {
-                window.focus(&this.focus, cx);
-            }
-            act(this, cx);
-        })
+        act: F,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<F> {
+        let this = cx.weak_entity();
+        let act = Rc::new(act);
+        move |event, window, cx| {
+            let (act, is_keyboard) = (act.clone(), event.is_keyboard());
+            let _ = this.update(cx, |this, cx| {
+                this.in_turn(false, window, cx, move |this, window, cx| {
+                    act(this, cx);
+                    // It may be another object now, or none.
+                    if !is_keyboard {
+                        window.focus(&this.home(), cx);
+                    }
+                });
+            });
+        }
+    }
+
+    /// The pointer does not leave the focus on a control of the options either.
+    fn leave_control(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.last_input_was_keyboard() {
+            window.focus(&self.home(), cx);
+        }
+    }
+
+    /// What the pointer has taken may not be there afterwards, so it lets go of it.
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        self.drag = None;
+        self.act(Session::undo, cx);
+        self.leave_text(cx);
+    }
+
+    fn redo(&mut self, cx: &mut Context<Self>) {
+        self.drag = None;
+        self.act(Session::redo, cx);
+        self.leave_text(cx);
+    }
+
+    /// A step may have another tool, which has no place for a text that is being written.
+    fn leave_text(&mut self, cx: &mut Context<Self>) {
+        if self.session.tool() != Tool::Text {
+            self.stop_typing(cx);
+        }
+    }
+
+    /// Asks for what there is now to be saved. The text ends here, so that the keys that were still waiting write no more.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.canvas.is_some() && self.session.is_edited() {
+            self.is_ended_by_save = self.typing.is_some();
+            self.stop_typing(cx);
+            cx.emit(EditorEvent::Save);
+        }
+    }
+
+    fn choose(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.drag = None;
+        self.stop_typing(cx);
+        self.is_picking = false;
+        self.act(|session| session.choose(tool), cx);
     }
 }
 
@@ -687,18 +832,21 @@ impl ImageEditor {
         let undo = IconButton::new("undo", Icon::Undo, t(cx, "edit-undo"))
             .shortcut(t(cx, "shortcut-undo"))
             .disabled(!self.session.can_undo())
-            .on_click(Self::press(cx, |this, cx| this.act(Session::undo, cx)));
+            .on_click(Self::press(cx, Self::undo));
         let redo = IconButton::new("redo", Icon::Redo, t(cx, "edit-redo"))
             .shortcut(t(cx, "shortcut-redo"))
             .disabled(!self.session.can_redo())
-            .on_click(Self::press(cx, |this, cx| this.act(Session::redo, cx)));
+            .on_click(Self::press(cx, Self::redo));
         let leave = Button::new("edit-leave", t(cx, "edit-leave"))
             .on_click(Self::press(cx, |_, cx| cx.emit(EditorEvent::Leave)));
         let save = Button::new("edit-save", t(cx, "edit-save"))
             .kind(ButtonKind::Primary)
             .shortcut(t(cx, "shortcut-save"))
             .disabled(!self.can_save())
-            .on_click(Self::press(cx, |_, cx| cx.emit(EditorEvent::Save)));
+            .on_click(Self::press(cx, Self::save));
+        // Who closes the menu with the pointer goes on with what was being done.
+        let home = self.home();
+        self.more.update(cx, |more, _| more.set_view(home));
         let is_narrow = is_narrow(window);
         let actions = div()
             .flex()
@@ -712,7 +860,7 @@ impl ImageEditor {
             .child(div().mx(px(space::S4)).child(leave))
             .child(save);
         let bar = TitleBar::new(self.name.clone()).actions(actions);
-        if self.is_edited() && !is_narrow {
+        if self.session.is_edited() && !is_narrow {
             bar.note(t(cx, "edit-unsaved"))
         } else {
             bar
@@ -725,6 +873,9 @@ impl ImageEditor {
         let tools = [
             (Tool::Crop, "tool-crop", Icon::Crop, "edit-crop"),
             (Tool::Rotate, "tool-rotate", Icon::Rotate, "edit-rotate"),
+            (Tool::Draw, "tool-draw", Icon::Draw, "edit-draw"),
+            (Tool::Text, "tool-text", Icon::Text, "edit-text"),
+            (Tool::Shapes, "tool-shapes", Icon::Shapes, "edit-shapes"),
             (Tool::Adjust, "tool-adjust", Icon::Adjust, "edit-adjust"),
         ];
         let tools = tools.map(|(tool, id, icon, label)| {
@@ -739,7 +890,7 @@ impl ImageEditor {
             button
                 .toggled(is_on)
                 .on_click(Self::press(cx, move |this, cx| {
-                    this.act(|session| session.choose(tool), cx);
+                    this.choose(tool, cx);
                 }))
         });
         div()
@@ -804,6 +955,8 @@ impl ImageEditor {
 impl Render for ImageEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.viewport.set_margin(margin(window));
+        self.follow_objects(cx);
+        self.follow_options(window, cx);
         self.follow(window, cx);
         let is_narrow = is_narrow(window);
         let stage = self.stage(window, cx);
@@ -829,20 +982,56 @@ impl Render for ImageEditor {
             .size_full()
             .track_focus(&self.focus)
             .key_context(EDITOR)
-            .on_action(cx.listener(|this, _: &Undo, _, cx| this.act(Session::undo, cx)))
-            .on_action(cx.listener(|this, _: &Redo, _, cx| this.act(Session::redo, cx)))
-            .on_action(cx.listener(|this, _: &ApplyCrop, _, cx| this.act(Session::apply, cx)))
-            .on_action(cx.listener(|this, _: &SaveAs, _, cx| {
-                if this.can_save() {
-                    cx.emit(EditorEvent::Save);
-                }
+            .on_action(cx.listener(|this, _: &Undo, window, cx| {
+                this.in_turn(false, window, cx, |this, _, cx| this.undo(cx));
             }))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by_steps(1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by_steps(-1, cx)))
-            .on_action(cx.listener(move |this, _: &PanLeft, _, cx| left(this, cx)))
-            .on_action(cx.listener(move |this, _: &PanRight, _, cx| right(this, cx)))
-            .on_action(cx.listener(move |this, _: &PanUp, _, cx| up(this, cx)))
-            .on_action(cx.listener(move |this, _: &PanDown, _, cx| down(this, cx)))
+            .on_action(cx.listener(|this, _: &Redo, window, cx| {
+                this.in_turn(false, window, cx, |this, _, cx| this.redo(cx));
+            }))
+            .on_action(cx.listener(|this, _: &Accept, window, cx| {
+                this.in_turn(false, window, cx, |this, window, cx| {
+                    if this.session.tool().has_objects() {
+                        this.accept(window, cx);
+                    } else {
+                        this.act(Session::apply, cx);
+                    }
+                });
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let event = event.clone();
+                this.in_turn(false, window, cx, move |this, window, cx| {
+                    this.press_object_key(&event, window, cx);
+                });
+            }))
+            .on_modifiers_changed(
+                cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
+                    let event = event.clone();
+                    this.in_turn(false, window, cx, move |this, window, cx| {
+                        this.change_keys(&event, window, cx);
+                    });
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SaveAs, window, cx| {
+                this.in_turn(false, window, cx, |this, _, cx| this.save(cx));
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.in_turn(false, window, cx, |this, _, cx| this.zoom_by_steps(1, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.in_turn(false, window, cx, |this, _, cx| this.zoom_by_steps(-1, cx));
+            }))
+            .on_action(cx.listener(move |this, _: &PanLeft, window, cx| {
+                this.in_turn(false, window, cx, move |this, _, cx| left(this, cx));
+            }))
+            .on_action(cx.listener(move |this, _: &PanRight, window, cx| {
+                this.in_turn(false, window, cx, move |this, _, cx| right(this, cx));
+            }))
+            .on_action(cx.listener(move |this, _: &PanUp, window, cx| {
+                this.in_turn(false, window, cx, move |this, _, cx| up(this, cx));
+            }))
+            .on_action(cx.listener(move |this, _: &PanDown, window, cx| {
+                this.in_turn(false, window, cx, move |this, _, cx| down(this, cx));
+            }))
             .child(WindowFrame::new(self.title_bar(window, cx), body))
     }
 }

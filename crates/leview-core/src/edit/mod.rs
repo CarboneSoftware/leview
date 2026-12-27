@@ -7,11 +7,16 @@ mod adjust;
 mod crop;
 mod geometry;
 mod history;
+mod objects;
 
 pub use adjust::{Adjust, MOST};
 pub use crop::{Handle, Proportion};
 pub use geometry::{Affine, Crop, Geometry, MOST_TILT, Projection};
 pub use history::History;
+pub use objects::{
+    Area, Figure, Kind, LEAST_OPACITY, MOST_THICKNESS, Object, Path, Pen, Points, Shape, Step,
+    Stroke, TEXT_ROOM, TEXT_SIZES, Text, regular,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +26,11 @@ use crate::picture::Size;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct EditDoc {
     pub geometry: Geometry,
+    /// They change the picture, and not what is over it.
     pub adjust: Adjust,
+    /// What is over the picture, from the lowest to the highest one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<Object>,
 }
 
 impl EditDoc {

@@ -3,25 +3,26 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Bounds, Context, CursorStyle, DispatchPhase, FocusHandle, HitboxBehavior,
+    App, Bounds, ContentMask, Context, CursorStyle, DispatchPhase, FocusHandle, HitboxBehavior,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Rgba, Role, ScrollEvent,
     StatefulInteractiveElement, Styled, Window, canvas, div, fill, px,
 };
-use leview_core::edit::{Crop, Handle};
+use leview_core::edit::{Crop, Handle, Object};
 use leview_core::viewport::ZOOM_STEP;
 
+use super::selection::{Grip, paint_inks, ring};
 use super::session::{Session, Tool};
 use super::{ImageEditor, Layer, tell_stage};
 use crate::i18n::t;
-use crate::ui::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
+use crate::ui::focus::{CONTROL, TabOrder, focus_handle};
 use crate::ui::notice::notices;
 use crate::ui::tokens::{CAPTION, StyledText, Theme, colour, radius, space};
 use crate::viewer::image::{PAN, notches, real_pixels};
 use crate::viewer::paint::{Drawn, Painted, around, on_screen};
 
-const WHITE: u32 = 0xFFFFFF;
-const DARK: u32 = 0x1A1A1A;
+pub(super) const WHITE: u32 = 0xFFFFFF;
+pub(super) const DARK: u32 = 0x1A1A1A;
 /// How much of black there is over what the crop leaves out.
 const DIM: f32 = 0.6;
 /// How much of white the lines inside the frame and those of the grid have.
@@ -30,17 +31,17 @@ const GRID: f32 = 0.65;
 /// Cells of the grid along the longest side.
 const CELLS: f64 = 12.0;
 
-const HANDLE: f32 = 12.0;
+pub(super) const HANDLE: f32 = 12.0;
 /// The side of what answers to the pointer around a handle, and the least that it can be in a small frame.
 const GRIP: f32 = 24.0;
 const LEAST_GRIP: f32 = 8.0;
 /// How far an arrow moves the frame, in design pixels of the screen. To be more exact, the user zooms in.
-const NUDGE: f64 = 8.0;
+pub(super) const NUDGE: f64 = 8.0;
 /// A lower frame has no room for its size.
 const LABEL_ROOM: f32 = 64.0;
 
 /// What the pointer is moving.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Drag {
     /// The picture, from the last place where the pointer was.
     Picture(Point<Pixels>),
@@ -50,6 +51,24 @@ pub(super) enum Drag {
         start: Crop,
         from: Point<Pixels>,
     },
+    /// Nothing yet: it has gone down, maybe over an object.
+    Press {
+        from: Point<Pixels>,
+        there: Option<u32>,
+    },
+    /// The object that is being drawn, and the last place of the pointer.
+    New { id: u32, last: Point<Pixels> },
+    /// An object, as it was when it was taken.
+    Object {
+        grip: Grip,
+        start: Object,
+        /// Where the pointer took it, in what is on screen at 100 %, so that the zoom can change meanwhile.
+        from: [f64; 2],
+        /// The same in the window, until the pointer has gone far enough to be more than a click.
+        still: Option<Point<Pixels>>,
+    },
+    /// The end of what is selected in a text.
+    Letters,
 }
 
 /// The handles with their identifiers, clockwise from the top left corner.
@@ -94,7 +113,7 @@ const HANDLES: [(&str, Handle); 8] = [
     ),
 ];
 
-fn cursor(handle: Handle) -> CursorStyle {
+pub(super) fn cursor(handle: Handle) -> CursorStyle {
     match (handle.across, handle.down) {
         (0, 0) => CursorStyle::OpenHand,
         (0, _) => CursorStyle::ResizeUpDown,
@@ -104,7 +123,12 @@ fn cursor(handle: Handle) -> CursorStyle {
     }
 }
 
-fn over_picture(value: u32, alpha: f32) -> Rgba {
+/// The side of what answers to the pointer around a handle of a frame of this size.
+pub(super) fn grip_of([width, height]: [f32; 2]) -> f32 {
+    (width.min(height) / 3.0).clamp(LEAST_GRIP, GRIP)
+}
+
+pub(super) fn over_picture(value: u32, alpha: f32) -> Rgba {
     Rgba {
         a: alpha,
         ..colour(value)
@@ -153,12 +177,17 @@ impl ImageEditor {
         cx.notify();
     }
 
-    fn move_pointer(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
-        let Some(drag) = self.drag else {
+    fn move_pointer(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.drag.clone() else {
             return;
         };
         if event.pressed_button.is_none() {
-            return self.let_go(cx);
+            return self.let_go(window, cx);
         }
         let scale = window.scale_factor();
         let far = |from: Point<Pixels>| {
@@ -180,12 +209,14 @@ impl ImageEditor {
                 let by = far(from).map(|side| side / self.viewport.zoom());
                 self.act(|session| session.pull(start, handle, by), cx);
             }
+            drag => self.drag_object(drag, event.position, event.modifiers, window, cx),
         }
     }
 
-    fn let_go(&mut self, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
+    fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = self.drag.take() {
             self.session.settle();
+            self.drop_object(&drag, window, cx);
             cx.notify();
         }
     }
@@ -331,6 +362,7 @@ impl ImageEditor {
         let scale = window.scale_factor();
         let lines = self.lines(f64::from(scale.round().max(1.0)));
         let frame = self.session.is_framing().then(|| self.frame_place());
+        let inks = self.inks(scale, cx);
         let colours = Theme::of(cx).colours;
         let this = cx.weak_entity();
         let measured = this.clone();
@@ -355,27 +387,40 @@ impl ImageEditor {
                 for (line, colour) in &lines {
                     window.paint_quad(fill(place(*line).intersect(&stage), *colour));
                 }
+                let corner = place([0.0; 4]).origin;
+                let mask = Some(ContentMask { bounds: stage });
+                window.with_content_mask(mask, |window| {
+                    paint_inks(&inks, corner, scale, window);
+                });
 
                 let pinched = this.clone();
                 window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble && over.should_handle_scroll(window) {
                         let times = f64::from(1.0 + event.delta);
+                        let at = event.position;
                         let _ = pinched.update(cx, |this, cx| {
-                            this.zoom_over(times, event.position, scale, cx);
+                            this.in_turn(false, window, cx, move |this, _, cx| {
+                                this.zoom_over(times, at, scale, cx);
+                            });
                         });
                     }
                 });
                 let dragging = this.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture {
+                        let event = event.clone();
                         let _ = dragging.update(cx, |this, cx| {
-                            this.move_pointer(event, window, cx);
+                            this.in_turn(false, window, cx, move |this, window, cx| {
+                                this.move_pointer(&event, window, cx);
+                            });
                         });
                     }
                 });
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture {
-                        let _ = this.update(cx, |this, cx| this.let_go(cx));
+                        let _ = this.update(cx, |this, cx| {
+                            this.in_turn(false, window, cx, Self::let_go);
+                        });
                     }
                 });
             },
@@ -388,12 +433,7 @@ impl ImageEditor {
         let scale = f64::from(window.scale_factor());
         let [left, top, width, height] = self.frame_place().map(|side| (side / scale) as f32);
         let focus = focus_handle("crop-frame", TabOrder::Content, window, cx);
-        let ring = focus_ring(&focus, 1.0 + space::S2, 0.0, window, cx).map(|ring| {
-            // It has to be seen over any picture.
-            let edge = div().absolute().inset(px(-1.0 - space::S2)).border_1();
-            ring.border_color(colour(WHITE))
-                .child(edge.border_color(colour(DARK)))
-        });
+        let ring = ring(&focus, 1.0 + space::S2, window, cx);
         let label = (self.session.has_moved_frame() && height >= LABEL_ROOM).then(|| {
             div()
                 .absolute()
@@ -476,7 +516,7 @@ impl ImageEditor {
         focus: &FocusHandle,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let grip = (width.min(height) / 3.0).clamp(LEAST_GRIP, GRIP);
+        let grip = grip_of([width, height]);
         // The start and the length of what answers to the pointer along a side.
         let along = |edge: i8, side: f32| match edge {
             -1 => (-grip / 2.0, grip),
@@ -558,18 +598,30 @@ impl ImageEditor {
             .overflow_hidden()
             .bg(theme.colours.stage)
             .when_some(cursor, |stage, cursor| stage.cursor(cursor))
-            .on_scroll(cx.listener(|this, event, window, cx| this.turn_wheel(event, window, cx)))
+            // Also in its turn, because a press that is waiting is where the picture was then.
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                let event = event.clone();
+                this.in_turn(false, window, cx, move |this, window, cx| {
+                    this.turn_wheel(&event, window, cx);
+                });
+            }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.take_picture(event.position, cx);
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let at = event.position;
+                    this.in_turn(false, window, cx, move |this, _, cx| {
+                        this.take_picture(at, cx)
+                    });
                 }),
             )
             // Over the frame, the first button moves the frame.
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.take_picture(event.position, cx);
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let at = event.position;
+                    this.in_turn(false, window, cx, move |this, _, cx| {
+                        this.take_picture(at, cx)
+                    });
                 }),
             )
             .child(
@@ -584,6 +636,7 @@ impl ImageEditor {
                     .child(self.paint(window, cx)),
             )
             .children(frame)
+            .children(self.objects_layer(window, cx))
             .children(preparing)
             .child(notices().child(self.notice.clone()))
     }

@@ -45,6 +45,16 @@ impl Section {
         Ok(Self { handle, length })
     }
 
+    /// Memory with these bytes.
+    pub fn of(bytes: &[u8]) -> io::Result<Self> {
+        let section = Self::new(bytes.len())?;
+        let view = View::new(section.handle.as_handle(), FILE_MAP_WRITE, bytes.len())?;
+        // SAFETY: the view has that many bytes, and nobody else has it yet.
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), view.start(), bytes.len()) };
+        drop(view);
+        Ok(section)
+    }
+
     /// Copies a picture of this size as it is. It is an error if there is no memory for it.
     pub fn copy(&self, size: Size) -> io::Result<Vec<u8>> {
         let length = picture::byte_length(size);

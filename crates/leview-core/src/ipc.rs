@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edit::EditDoc;
 use crate::formats::FormatId;
+use crate::glyphs::Lettering;
 use crate::limits::MESSAGE_BYTES;
 use crate::picture::Size;
 use crate::save::ExportOptions;
@@ -287,6 +288,21 @@ mod hexadecimal {
     }
 }
 
+/// Memory that a worker only reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Block {
+    pub section: HandleValue,
+    /// Bytes.
+    pub length: usize,
+}
+
+/// What the user has done to a picture, with what is needed to draw it where there are no fonts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Edits {
+    pub doc: EditDoc,
+    pub lettering: Lettering,
+}
+
 /// What an export worker can do. It does it once and ends.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -296,8 +312,11 @@ pub enum ExportCommand {
         /// The section with the picture, which has `size`. The worker only reads it.
         pixels: HandleValue,
         size: Size,
-        /// What the user has done to it. `options` has the size of what comes out of here, or another one.
-        edit: EditDoc,
+        /// What the user has done to it: an [`Edits`], which can be too long for a message. `options` has the size of what
+        /// comes out of here, or another one.
+        edit: Option<Block>,
+        /// The files of the fonts of [`Edits::lettering`]. In the sandbox there are none.
+        fonts: Vec<Block>,
         options: ExportOptions,
         metadata: ExportMetadata,
         file: Option<HandleValue>,
@@ -667,7 +686,14 @@ mod tests {
             command: ExportCommand::Export {
                 pixels: 12,
                 size: [4032, 3024],
-                edit: EditDoc::default(),
+                edit: Some(Block {
+                    section: 16,
+                    length: 900,
+                }),
+                fonts: vec![Block {
+                    section: 20,
+                    length: 5000,
+                }],
                 options: ExportOptions {
                     format: FormatId::Jpeg,
                     quality: 90,
@@ -685,10 +711,18 @@ mod tests {
         let text = serde_json::to_string(&request).unwrap();
         assert_eq!(
             text,
-            r#"{"id":1,"cmd":"export","pixels":12,"size":[4032,3024],"edit":{"geometry":{"mirrored":false,"turns":0,"tilt":0,"crop":null},"adjust":{"brightness":0,"contrast":0,"saturation":0}},"options":{"format":"jpeg","quality":90,"width":1600,"height":1200},"metadata":{"exif":"4d0aff","xmp":"","iptc":"","texts":[["Author","Ana"]],"is_partial":false},"file":null}"#
+            r#"{"id":1,"cmd":"export","pixels":12,"size":[4032,3024],"edit":{"section":16,"length":900},"fonts":[{"section":20,"length":5000}],"options":{"format":"jpeg","quality":90,"width":1600,"height":1200},"metadata":{"exif":"4d0aff","xmp":"","iptc":"","texts":[["Author","Ana"]],"is_partial":false},"file":null}"#
         );
         let read: Request<ExportCommand> = serde_json::from_str(&text).unwrap();
         assert_eq!(read, request);
+        let edits = Edits {
+            doc: EditDoc::default(),
+            lettering: Lettering::default(),
+        };
+        assert_eq!(
+            serde_json::to_string(&edits).unwrap(),
+            r#"{"doc":{"geometry":{"mirrored":false,"turns":0,"tilt":0,"crop":null},"adjust":{"brightness":0,"contrast":0,"saturation":0}},"lettering":{"faces":[],"texts":[]}}"#
+        );
         for broken in ["4d0", "4g", "ñ"] {
             let text = text.replace("4d0aff", broken);
             assert!(serde_json::from_str::<Request<ExportCommand>>(&text).is_err());

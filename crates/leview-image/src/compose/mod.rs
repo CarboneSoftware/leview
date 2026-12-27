@@ -1,10 +1,12 @@
 //! Draws an image with what the user has done to it (decision 0006). It is the only code that does so: the editor calls it
 //! for the part that is seen, and the export worker for all of it, so the file is what the user saw.
 
+mod objects;
 mod source;
 #[cfg(test)]
 mod tests;
 
+pub use objects::Over;
 pub use source::Source;
 
 use std::num::NonZero;
@@ -82,6 +84,85 @@ impl Canvas<'_> {
     }
 }
 
+/// A part of what is drawn that is worked out at once.
+struct Piece {
+    /// Where it starts, from the start of the first one, which may be before the canvas.
+    from: [u32; 2],
+    /// What the canvas has of it: left, top, width and height.
+    seen: [u32; 4],
+    /// Where that is in the canvas.
+    at: [u32; 2],
+}
+
+impl Piece {
+    /// All those of a canvas. `first` is how much of the first one is before it.
+    fn all(first: [u32; 2], size: Size) -> Vec<Self> {
+        let end = [0, 1].map(|axis| first[axis] + size[axis]);
+        let count = end.map(|end| end.div_ceil(PART));
+        let piece = |number: u32| {
+            let from = [number % count[0], number / count[0]].map(|place| place * PART);
+            let start = [0, 1].map(|axis| from[axis].max(first[axis]));
+            let last = [0, 1].map(|axis| (from[axis] + PART).min(end[axis]));
+            Self {
+                from,
+                seen: [
+                    start[0] - from[0],
+                    start[1] - from[1],
+                    last[0] - start[0],
+                    last[1] - start[1],
+                ],
+                at: [0, 1].map(|axis| start[axis] - first[axis]),
+            }
+        };
+        (0..count[0] * count[1]).map(piece).collect()
+    }
+
+    /// The smallest part of it with all that is in some rectangles of the canvas. Nothing if there is none.
+    fn near_any(&self, rectangles: &[[f64; 4]]) -> Option<Self> {
+        let parts = rectangles.iter().filter_map(|area| self.near(*area));
+        parts.reduce(|one, other| {
+            let at = [0, 1].map(|axis| one.at[axis].min(other.at[axis]));
+            let end = |piece: &Self, axis: usize| piece.at[axis] + piece.seen[axis + 2];
+            let [width, height] =
+                [0, 1].map(|axis| end(&one, axis).max(end(&other, axis)) - at[axis]);
+            let [left, top] = [0, 1].map(|axis| one.seen[axis].min(other.seen[axis]));
+            Self {
+                from: one.from,
+                seen: [left, top, width, height],
+                at,
+            }
+        })
+    }
+
+    /// The part of it that is in a rectangle of the canvas: left, top, right and bottom. Nothing if there is none.
+    fn near(&self, [left, top, right, bottom]: [f64; 4]) -> Option<Self> {
+        let cut = |axis: usize, from: f64, to: f64| {
+            let [start, side] = [self.at[axis], self.seen[axis + 2]];
+            // What is far out of it ends at its edges.
+            let from = (from.floor() - f64::from(start)).clamp(0.0, side.into()) as u32;
+            let to = (to.ceil() - f64::from(start)).clamp(0.0, side.into()) as u32;
+            (from < to).then_some([from, to - from])
+        };
+        let [across, width] = cut(0, left, right)?;
+        let [down, height] = cut(1, top, bottom)?;
+        Some(Self {
+            from: self.from,
+            seen: [self.seen[0] + across, self.seen[1] + down, width, height],
+            at: [self.at[0] + across, self.at[1] + down],
+        })
+    }
+
+    /// From the canvas to it.
+    fn shift(&self, first: [u32; 2]) -> [f64; 2] {
+        [0, 1].map(|axis| f64::from(first[axis]) - f64::from(self.from[axis]))
+    }
+
+    /// Its first byte in a canvas with rows of so many bytes.
+    fn start(&self, row: usize) -> usize {
+        self.at[1] as usize * row + self.at[0] as usize * PIXEL_BYTES
+    }
+}
+
 /// What is drawn: a part of what `geometry` makes of an image, before its colours change.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Part {
@@ -93,11 +174,15 @@ pub struct Part {
     pub is_rough: bool,
 }
 
-/// Draws all that would be saved, with its own size. `canvas` has room for exactly that, and `tell` hears how much is done,
-/// from 0 to 1.
+/// How much of the work the picture is, if there is something over it.
+const BELOW: f32 = 0.6;
+
+/// Draws all that would be saved, with its own size. `over` is what [`EditDoc::objects`] says. `canvas` has room for exactly
+/// that, and `tell` hears how much is done, from 0 to 1.
 pub fn compose(
     source: &Source,
     doc: &EditDoc,
+    over: &Over,
     painter: &mut Painter,
     canvas: &mut [u8],
     tell: &dyn Fn(f32),
@@ -114,8 +199,9 @@ pub fn compose(
         size,
         row: size[0] as usize * PIXEL_BYTES,
     };
+    let below = if over.is_empty() { 1.0 } else { BELOW };
     let goes_on = |done| {
-        tell(done);
+        tell(done * below);
         true
     };
     draw(source, &part, painter, &mut canvas, &goes_on)?;
@@ -123,15 +209,48 @@ pub fn compose(
         let tones = doc.adjust.tones();
         canvas.rows(|_, row| tones.apply(row));
     }
+    let goes_on = |done| {
+        tell(below + done * (1.0 - below));
+        true
+    };
+    let (place, first) = part.place(source.size());
+    over.draw(&place, first, painter, &mut canvas, &goes_on)?;
     Ok(())
 }
 
-/// A part that is drawn, without the changes of its colours. Its edges are repeated around it, one pixel wide, as the
-/// graphics card needs them.
+impl Part {
+    /// How many times its own size it is drawn, across and down.
+    fn times(&self) -> [f64; 2] {
+        let Drawing { region, out } = self.drawing;
+        [0, 1].map(|axis| f64::from(out[axis]) / f64::from(region[axis + 2]))
+    }
+
+    /// From the original of this size to the canvas, and how much of the first piece is before the canvas.
+    fn place(&self, picture: Size) -> (Affine, [u32; 2]) {
+        let [left, top, ..] = self.drawing.region;
+        let times = self.times();
+        let affine = self.shown.of(&self.geometry, picture).affine;
+        let affine = affine
+            .then(&Affine::shift([-f64::from(left), -f64::from(top)]))
+            .then(&Affine::scale(times));
+        let first = if times == [1.0; 2] && !self.is_rough {
+            [left, top].map(|start| start % PART)
+        } else {
+            [0; 2]
+        };
+        (affine, first)
+    }
+}
+
+/// A part of an edited image that is on its way to be seen: its pixels, then with other colours, and then with something over
+/// them. Its edges are repeated around it, one pixel wide, as the graphics card needs them.
 pub struct Mixed {
     bytes: Vec<u8>,
     /// With what is around it.
     size: Size,
+    /// Those of [`Part::place`].
+    place: Affine,
+    first: [u32; 2],
 }
 
 impl Mixed {
@@ -144,50 +263,105 @@ impl Mixed {
     ) -> Result<Option<Self>, Error> {
         let out = part.drawing.out;
         let size = out.map(|side| side.saturating_add(2));
-        let row = size[0] as usize * PIXEL_BYTES;
         let mut bytes = room(size)?;
-        let start = row + PIXEL_BYTES;
-        let end = bytes.len() - row - PIXEL_BYTES;
-        let mut canvas = Canvas {
-            bytes: &mut bytes[start..end],
-            size: out,
-            row,
-        };
-        if !draw(source, part, painter, &mut canvas, &|_| is_needed())? {
+        if !draw(
+            source,
+            part,
+            painter,
+            &mut inside(&mut bytes, size),
+            &|_| is_needed(),
+        )? {
             return Ok(None);
         }
-        let last = bytes.len() - row;
-        for line in bytes[row..last].chunks_exact_mut(row) {
-            line.copy_within(PIXEL_BYTES..2 * PIXEL_BYTES, 0);
-            line.copy_within(row - 2 * PIXEL_BYTES..row - PIXEL_BYTES, row - PIXEL_BYTES);
-        }
-        bytes.copy_within(row..2 * row, 0);
-        bytes.copy_within(last - row..last, last);
-        Ok(Some(Self { bytes, size }))
+        repeat_edges(&mut bytes, size);
+        let (place, first) = part.place(source.size());
+        Ok(Some(Self {
+            bytes,
+            size,
+            place,
+            first,
+        }))
     }
 
-    /// Its pixels with other colours. This one stays as it is, for the next ones.
-    pub fn with(&self, adjust: Adjust) -> Result<Vec<u8>, Error> {
+    fn copy(&self) -> Result<Self, Error> {
         let mut bytes = room(self.size)?;
-        let tones = (!adjust.is_nothing()).then(|| adjust.tones());
         let length = self.size[0] as usize * PIXEL_BYTES;
         whole(&mut bytes, self.size).rows(|number, row| {
             row.copy_from_slice(&self.bytes[number * length..][..length]);
-            if let Some(tones) = &tones {
-                tones.apply(row);
-            }
         });
-        Ok(bytes)
+        Ok(Self { bytes, ..*self })
     }
 
-    /// The same, if nobody needs this one any more.
-    pub fn into_with(mut self, adjust: Adjust) -> Vec<u8> {
+    /// The same with other colours. This one stays as it is, for the next ones.
+    pub fn with_colours(&self, adjust: Adjust) -> Result<Self, Error> {
+        let mut copy = self.copy()?;
+        copy.change_colours(adjust);
+        Ok(copy)
+    }
+
+    pub fn change_colours(&mut self, adjust: Adjust) {
         if !adjust.is_nothing() {
             let tones = adjust.tones();
             whole(&mut self.bytes, self.size).rows(|_, row| tones.apply(row));
         }
+    }
+
+    /// The same with something over it. This one stays as it is, for the next ones. Nothing if `is_needed` says that nobody
+    /// waits for it any more.
+    pub fn with(
+        &self,
+        over: &Over,
+        painter: &mut Painter,
+        is_needed: &dyn Fn() -> bool,
+    ) -> Result<Option<Self>, Error> {
+        self.copy()?.cover(over, painter, is_needed)
+    }
+
+    /// The same, if nobody needs this one any more.
+    pub fn cover(
+        mut self,
+        over: &Over,
+        painter: &mut Painter,
+        is_needed: &dyn Fn() -> bool,
+    ) -> Result<Option<Self>, Error> {
+        if over.is_empty() {
+            return Ok(Some(self));
+        }
+        let mut canvas = inside(&mut self.bytes, self.size);
+        let goes_on = |_| is_needed();
+        if !over.draw(&self.place, self.first, painter, &mut canvas, &goes_on)? {
+            return Ok(None);
+        }
+        repeat_edges(&mut self.bytes, self.size);
+        Ok(Some(self))
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
     }
+}
+
+/// A picture of this size without its edge of one pixel.
+fn inside(bytes: &mut [u8], size: Size) -> Canvas<'_> {
+    let row = size[0] as usize * PIXEL_BYTES;
+    let end = bytes.len() - row - PIXEL_BYTES;
+    Canvas {
+        bytes: &mut bytes[row + PIXEL_BYTES..end],
+        size: size.map(|side| side - 2),
+        row,
+    }
+}
+
+/// Copies to the edge of one pixel what is beside it.
+fn repeat_edges(bytes: &mut [u8], size: Size) {
+    let row = size[0] as usize * PIXEL_BYTES;
+    let last = bytes.len() - row;
+    for line in bytes[row..last].chunks_exact_mut(row) {
+        line.copy_within(PIXEL_BYTES..2 * PIXEL_BYTES, 0);
+        line.copy_within(row - 2 * PIXEL_BYTES..row - PIXEL_BYTES, row - PIXEL_BYTES);
+    }
+    bytes.copy_within(row..2 * row, 0);
+    bytes.copy_within(last - row..last, last);
 }
 
 /// A picture without anything between its rows.
@@ -222,7 +396,7 @@ fn draw(
         drawing: Drawing { region, out },
         is_rough,
     } = *part;
-    let Projection { affine, size } = shown.of(&geometry, source.size());
+    let size = shown.of(&geometry, source.size()).size;
     let [left, top, width, height] = region;
     let is_inside = |start: u32, length: u32, side: u32| {
         length > 0 && start.checked_add(length).is_some_and(|end| end <= side)
@@ -235,14 +409,8 @@ fn draw(
     {
         return Err(failure(ErrorKind::Internal, "that part does not exist"));
     }
-    let times = [
-        f64::from(out[0]) / f64::from(width),
-        f64::from(out[1]) / f64::from(height),
-    ];
-    let affine = affine
-        .then(&Affine::shift([-f64::from(left), -f64::from(top)]))
-        .then(&Affine::scale(times));
-
+    let times = part.times();
+    let (affine, first) = part.place(source.size());
     let is_own_size = times == [1.0; 2];
     if is_own_size && copy(source.original(), &affine, canvas) {
         return Ok(tell(1.0));
@@ -259,11 +427,7 @@ fn draw(
         } else {
             Filter::Sharp
         },
-        first: if is_own_size && !is_rough {
-            [left, top].map(|start| start % PART)
-        } else {
-            [0; 2]
-        },
+        first,
         is_transparent: source.is_transparent(),
         has_corners,
     };
@@ -335,25 +499,13 @@ impl Mix<'_> {
         canvas: &mut Canvas,
         tell: &dyn Fn(f32) -> bool,
     ) -> Result<bool, Error> {
-        let end = [0, 1].map(|axis| self.first[axis] + canvas.size[axis]);
-        let parts = end.map(|end| end.div_ceil(PART));
+        let pieces = Piece::all(self.first, canvas.size);
+        let count = pieces.len() as f32;
         let mut cut = Vec::new();
-        for number in 0..parts[0] * parts[1] {
-            // From the start of the first part.
-            let part = [number % parts[0], number / parts[0]].map(|place| place * PART);
-            let from = [0, 1].map(|axis| part[axis].max(self.first[axis]));
-            let to = [0, 1].map(|axis| (part[axis] + PART).min(end[axis]));
-            let [left, top] = [0, 1].map(|axis| from[axis] - self.first[axis]);
-            let out = &mut canvas.bytes[top as usize * canvas.row + left as usize * PIXEL_BYTES..];
-            let affine = self.affine.then(&Affine::shift(
-                [0, 1].map(|axis| f64::from(self.first[axis]) - f64::from(part[axis])),
-            ));
-            let seen = [
-                from[0] - part[0],
-                from[1] - part[1],
-                to[0] - from[0],
-                to[1] - from[1],
-            ];
+        for (number, piece) in pieces.into_iter().enumerate() {
+            let out = &mut canvas.bytes[piece.start(canvas.row)..];
+            let affine = self.affine.then(&Affine::shift(piece.shift(self.first)));
+            let seen = piece.seen;
             match self.around(&affine) {
                 Some(edges) => {
                     let [first, last] = edges;
@@ -378,7 +530,7 @@ impl Mix<'_> {
                     }
                 }
             }
-            if !tell((number + 1) as f32 / (parts[0] * parts[1]) as f32) {
+            if !tell((number + 1) as f32 / count) {
                 return Ok(false);
             }
         }

@@ -15,7 +15,7 @@ pub enum Motion {
     End,
 }
 
-/// One line of text with a cursor. Positions are bytes, always between two characters as a person sees them.
+/// A text with a cursor, of one line unless it is said otherwise. Positions are bytes, always between two characters as a person sees them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TextEdit {
     text: String,
@@ -24,6 +24,7 @@ pub struct TextEdit {
     cursor: usize,
     /// What an input method is still composing.
     marked: Option<Range<usize>>,
+    has_lines: bool,
 }
 
 impl TextEdit {
@@ -36,6 +37,28 @@ impl TextEdit {
             anchor: end,
             cursor: end,
             marked: None,
+            has_lines: false,
+        }
+    }
+
+    /// One in which the user can write several lines. The cursor is at the end.
+    pub fn with_lines(text: &str) -> Self {
+        let text = lines(text);
+        let end = text.len();
+        Self {
+            text,
+            anchor: end,
+            cursor: end,
+            marked: None,
+            has_lines: true,
+        }
+    }
+
+    fn clean(&self, text: &str) -> String {
+        if self.has_lines {
+            lines(text)
+        } else {
+            one_line(text)
         }
     }
 
@@ -110,7 +133,7 @@ impl TextEdit {
 
     /// Puts a text in a range. Without one, in the place of what is being composed or selected.
     pub fn replace(&mut self, range: Option<Range<usize>>, text: &str) {
-        let text = one_line(text);
+        let text = self.clean(text);
         let range = self.target(range);
         self.text.replace_range(range.clone(), &text);
         self.marked = None;
@@ -125,7 +148,7 @@ impl TextEdit {
         text: &str,
         selection: Option<Range<usize>>,
     ) {
-        let text = one_line(text);
+        let text = self.clean(text);
         let start = self.target(range.clone()).start;
         self.replace(range, &text);
         if text.is_empty() {
@@ -214,6 +237,13 @@ impl TextEdit {
     }
 }
 
+/// The text with only one kind of break between its lines, and nothing else that is not seen.
+fn lines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace(|letter: char| letter.is_control() && letter != '\n', " ")
+}
+
 /// The text without what does not fit in one line.
 fn one_line(text: &str) -> String {
     text.trim_end_matches(['\r', '\n'])
@@ -237,6 +267,19 @@ mod tests {
         edit.select_all();
         edit.replace(None, "two\r\nlines\n");
         assert_eq!(edit.text(), "two lines");
+    }
+
+    #[test]
+    fn a_text_with_lines_keeps_them() {
+        let mut edit = TextEdit::with_lines("one\r\ntwo\n");
+        assert_eq!((edit.text(), edit.cursor()), ("one\ntwo\n", 8));
+        edit.replace(None, "three\rfour\tfive\u{7}");
+        assert_eq!(edit.text(), "one\ntwo\nthree\nfour five ");
+        edit.move_to(4, false);
+        edit.delete(Motion::Left);
+        assert_eq!(edit.text(), "onetwo\nthree\nfour five ");
+        edit.compose(None, "a\nb", None);
+        assert_eq!(edit.marked(), Some(3..6));
     }
 
     #[test]

@@ -129,7 +129,7 @@ impl Worker {
         Ok((tool, answer))
     }
 
-    fn launch(
+    pub(crate) fn launch(
         program: &Path,
         arguments: &[&str],
         pipes: [BorrowedHandle; 2],

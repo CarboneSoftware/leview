@@ -62,6 +62,12 @@ impl MediaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let again = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.save_edits(after, window, cx);
+        };
+        if self.waits_for_editor(window, cx, again) {
+            return;
+        }
         let (Some(path), Some(image), Some(images), Some(editing)) = (
             self.file_at_hand(cx),
             self.image().cloned(),

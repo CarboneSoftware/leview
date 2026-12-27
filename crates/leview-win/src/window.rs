@@ -1,6 +1,7 @@
 //! Changes to a window that GPUI does not offer, and the screen where windows open.
 
 use std::ffi::OsString;
+use std::io;
 use std::num::NonZeroIsize;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, ScreenToClient,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -18,7 +19,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, IsIconic, PostMessageW, SMTO_NORMAL, SW_RESTORE,
     SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, USER_DEFAULT_SCREEN_DPI, WM_CLOSE,
-    WM_NULL,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
 };
 use windows::core::PWSTR;
 
@@ -127,6 +128,35 @@ pub fn main_screen() -> Option<Screen> {
         height: info.rcWork.bottom - info.rcWork.top,
         scale: dpi as f32 / USER_DEFAULT_SCREEN_DPI as f32,
     })
+}
+
+/// What the first button of a mouse does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Down,
+    /// It moves with the button down.
+    Drag,
+    Up,
+}
+
+/// Tells a window that the pointer is at a point of the screen, for `xtask bench`. The one of the user stays where it is.
+pub fn tell_pointer(window: isize, press: Press, at: [i32; 2]) -> io::Result<()> {
+    /// `MK_LBUTTON` of `winuser.h`.
+    const LEFT: usize = 1;
+    let window = HWND(window as *mut _);
+    let mut at = POINT { x: at[0], y: at[1] };
+    let (message, keys) = match press {
+        Press::Down => (WM_LBUTTONDOWN, LEFT),
+        Press::Drag => (WM_MOUSEMOVE, LEFT),
+        Press::Up => (WM_LBUTTONUP, 0),
+    };
+    // SAFETY: the place is ours. If the window is not there any more, both calls say so.
+    unsafe {
+        ScreenToClient(window, &mut at).ok()?;
+        let place = (at.x as u16 as isize) | ((at.y as u16 as isize) << 16);
+        PostMessageW(Some(window), message, WPARAM(keys), LPARAM(place))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

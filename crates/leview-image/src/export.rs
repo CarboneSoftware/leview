@@ -2,26 +2,28 @@
 //! gets the pixels, the metadata and the file from the UI process, and knows nothing else (architecture, section 5.3).
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{PixelType, ResizeOptions, Resizer};
-use leview_core::edit::EditDoc;
 use leview_core::ipc::{
-    ExportCommand, ExportEvent, ExportMetadata, Exported, HandleValue, Outcome, Reply, Request,
-    read_message, write_message,
+    Block, Edits, ExportCommand, ExportEvent, ExportMetadata, Exported, HandleValue, Outcome,
+    Reply, Request, read_message, write_message,
 };
 use leview_core::limits::check_image_size;
 use leview_core::picture::{self, Size};
 use leview_core::save::ExportOptions;
 use leview_core::{Error, ErrorKind, trace};
 use leview_win::drawing::Painter;
+use leview_win::letters::OwnFonts;
 use leview_win::process;
 use leview_win::shm::Lent;
 
-use crate::compose::{Source, compose, divide, multiply, room};
+use crate::compose::{Over, Source, compose, divide, multiply, room};
 use crate::encode::{Pixels, encode};
 use crate::failure;
 
@@ -40,6 +42,7 @@ pub fn run() -> io::Result<()> {
         pixels,
         size,
         edit,
+        fonts,
         options,
         metadata,
         file,
@@ -56,7 +59,15 @@ pub fn run() -> io::Result<()> {
         }
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
-        export(pixels, size, &edit, &options, &metadata, file, &tell)
+        export(
+            pixels,
+            size,
+            (edit, fonts),
+            &options,
+            &metadata,
+            file,
+            &tell,
+        )
     }))
     .unwrap_or_else(|_| Err(failure(ErrorKind::Internal, "panic")));
     let outcome = Outcome::from(result.map(|bytes| Exported { bytes }));
@@ -66,7 +77,7 @@ pub fn run() -> io::Result<()> {
 fn export(
     pixels: HandleValue,
     size: Size,
-    edit: &EditDoc,
+    (edit, fonts): (Option<Block>, Vec<Block>),
     options: &ExportOptions,
     metadata: &ExportMetadata,
     file: Option<HandleValue>,
@@ -78,13 +89,19 @@ fn export(
     check_image_size(options.width, options.height)?;
     let lent = Lent::receive(pixels, picture::byte_length(size))?;
     let mut start = 0.0;
-    let edited = if *edit == EditDoc::default() {
-        None
-    } else {
-        start = EDITING;
-        Some(draw(&lent, size, edit, &|done| tell(EDITING * done))?)
+    let edited = match edit {
+        None => None,
+        Some(edit) => {
+            start = EDITING;
+            Some(draw(&lent, size, edit, fonts, &|done| {
+                tell(EDITING * done)
+            })?)
+        }
     };
-    let size = edited.as_ref().map_or(size, |_| edit.size(size));
+    let (edited, size) = match edited {
+        Some((edited, size)) => (Some(edited), size),
+        None => (None, size),
+    };
     let resized;
     let saved = if options.size() == size {
         Pixels::new(size, edited.as_deref().unwrap_or(lent.bytes()))?
@@ -130,12 +147,46 @@ fn export(
 }
 
 /// All of an edited picture, with its own size.
-fn draw(lent: &Lent, size: Size, edit: &EditDoc, tell: &dyn Fn(f32)) -> Result<Vec<u8>, Error> {
+fn draw(
+    lent: &Lent,
+    size: Size,
+    edit: Block,
+    fonts: Vec<Block>,
+    tell: &dyn Fn(f32),
+) -> Result<(Vec<u8>, Size), Error> {
+    let receive = |Block { section, length }| Lent::receive(section, length);
+    // First, so that all of them close whatever happens.
+    let fonts: Vec<_> = fonts.into_iter().map(receive).collect();
+    let edit = receive(edit)?;
+    let Edits { doc, lettering } = serde_json::from_slice(edit.bytes())
+        .map_err(|error| failure(ErrorKind::Internal, error))?;
+    let over = {
+        let fonts = fonts.into_iter().collect::<io::Result<Vec<_>>>()?;
+        let mut texts: HashMap<_, _> = lettering.texts.into_iter().collect();
+        // Without texts, DirectWrite is not needed.
+        let fonts = (!texts.is_empty())
+            .then(|| OwnFonts::lent(&fonts, &lettering.faces))
+            .transpose()?;
+        Over::new(&doc.objects, |object, _| {
+            let letters = fonts.as_ref().zip(texts.remove(&object.id));
+            let (fonts, runs) =
+                letters.ok_or_else(|| failure(ErrorKind::Internal, "letters are missing"))?;
+            Ok(Arc::new(fonts.letters(runs)?))
+        })?
+    };
     let is_transparent = Pixels::new(size, lent.bytes())?.is_transparent();
     let source = Source::new(lent.bytes(), size, is_transparent)?;
-    let mut canvas = room(edit.size(size))?;
-    compose(&source, edit, &mut Painter::new()?, &mut canvas, tell)?;
-    Ok(canvas)
+    let new = doc.size(size);
+    let mut canvas = room(new)?;
+    compose(
+        &source,
+        &doc,
+        &over,
+        &mut Painter::new()?,
+        &mut canvas,
+        tell,
+    )?;
+    Ok((canvas, new))
 }
 
 /// The same as [`resize`] with a picture that nobody else needs. The resizer has a picture of its own between the first one

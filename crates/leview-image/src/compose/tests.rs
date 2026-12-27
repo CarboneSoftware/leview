@@ -1,8 +1,10 @@
 use std::cell::Cell;
+use std::sync::Arc;
 
 use fast_image_resize::images::{Image as Reduced, ImageRef};
 use fast_image_resize::{PixelType, Resizer};
-use leview_core::edit::{Adjust, Crop, Geometry};
+use leview_core::edit::{Adjust, Crop, Figure, Geometry, Kind, Object, Shape, Stroke, Text};
+use leview_win::fonts::Fonts;
 
 use super::*;
 
@@ -35,15 +37,46 @@ fn geometry(turns: i8, is_flipped: bool, tilt: i16, crop: Option<Crop>) -> EditD
     geometry.set_crop(crop);
     EditDoc {
         geometry,
-        adjust: Adjust::default(),
+        ..EditDoc::default()
     }
+}
+
+/// What the tests need of what is over the picture.
+fn over(doc: &EditDoc) -> Over {
+    let fonts = Fonts::new().unwrap();
+    let letters = |_: &Object, text: &Text| Ok(Arc::new(fonts.letters(text)?));
+    Over::new(&doc.objects, letters).unwrap()
+}
+
+/// As the editor does it: what is under the last object is kept apart.
+fn finished(mixed: &Mixed, doc: &EditDoc) -> Vec<u8> {
+    let mut painter = Painter::new().unwrap();
+    let coloured = mixed.with_colours(doc.adjust).unwrap();
+    let below = EditDoc {
+        objects: doc.objects[..doc.objects.len().saturating_sub(1)].to_vec(),
+        ..doc.clone()
+    };
+    let last = EditDoc {
+        objects: doc
+            .objects
+            .iter()
+            .next_back()
+            .cloned()
+            .into_iter()
+            .collect(),
+        ..doc.clone()
+    };
+    let below = coloured.with(&over(&below), &mut painter, &|| true);
+    let all = below.unwrap().unwrap();
+    let all = all.with(&over(&last), &mut painter, &|| true);
+    all.unwrap().unwrap().into_bytes()
 }
 
 /// What the editor shows, without the pixels around it.
 fn drawn(source: &Source, doc: &EditDoc, shown: Shown, drawing: Drawing) -> Vec<u8> {
     let part = exact(doc, shown, drawing);
     let mixed = Mixed::draw(source, &part, &mut Painter::new().unwrap(), &|| true);
-    let bytes = mixed.unwrap().unwrap().with(doc.adjust).unwrap();
+    let bytes = finished(&mixed.unwrap().unwrap(), doc);
     let [width, height] = drawing.out;
     self::part(&bytes, width + 2, [1, 1, width, height])
 }
@@ -62,7 +95,7 @@ fn saved(source: &Source, doc: &EditDoc) -> (Vec<u8>, Size) {
     let size = doc.size(source.size());
     let mut canvas = room(size).unwrap();
     let mut painter = Painter::new().unwrap();
-    compose(source, doc, &mut painter, &mut canvas, &|_| {}).unwrap();
+    compose(source, doc, &over(doc), &mut painter, &mut canvas, &|_| {}).unwrap();
     (canvas, size)
 }
 
@@ -277,7 +310,7 @@ fn a_rough_drawing_is_the_same_picture() {
     let mut painter = Painter::new().unwrap();
     let mut draw = |part: &Part| {
         let mixed = Mixed::draw(&source, part, &mut painter, &|| true).unwrap();
-        mixed.unwrap().into_with(Adjust::default())
+        finished(&mixed.unwrap(), &EditDoc::default())
     };
     let is_rough = true;
     let (one, other) = (draw(&part), draw(&Part { is_rough, ..part }));
@@ -324,7 +357,7 @@ fn other_colours_need_no_other_drawing() {
     let mixed = mixed.unwrap();
     for contrast in [-60, 0, 80] {
         doc.adjust.contrast = contrast;
-        let bytes = mixed.with(doc.adjust).unwrap();
+        let bytes = finished(&mixed, &doc);
         let inside = self::part(&bytes, whole[0] + 2, [1, 1, whole[0], whole[1]]);
         assert!(inside == saved(&source, &doc).0, "{contrast}");
     }
@@ -433,7 +466,7 @@ fn the_edges_are_repeated_around_it() {
     let mut painter = Painter::new().unwrap();
     let part_of_it = exact(&doc, Shown::Result, drawing);
     let mixed = Mixed::draw(&source, &part_of_it, &mut painter, &|| true).unwrap();
-    let bordered = mixed.unwrap().into_with(doc.adjust);
+    let bordered = finished(&mixed.unwrap(), &doc);
     let [width, height] = drawing.out;
     let row = width + 2;
     assert_eq!(bordered.len(), picture::byte_length([row, height + 2]));
@@ -463,9 +496,242 @@ fn a_part_that_does_not_exist_is_refused() {
     assert!(!try_with([0, 0, 0, 30], [4, 3]));
     assert!(!try_with([0, 0, 40, 30], [0, 3]));
     let mut small = vec![0; 40 * 30 * 4 - 1];
-    assert!(compose(&source, &doc, &mut painter, &mut small, &|_| {}).is_err());
+    assert!(
+        compose(
+            &source,
+            &doc,
+            &over(&doc),
+            &mut painter,
+            &mut small,
+            &|_| {}
+        )
+        .is_err()
+    );
     assert!(Source::new(&bytes[1..], [40, 30], false).is_err());
     assert!(Source::new(Vec::new(), [0, 30], false).is_err());
+}
+
+/// One object of each kind, upright for who sees the picture as `doc` leaves it, and with its middle near `at` in the
+/// original.
+fn put_objects(doc: &mut EditDoc, picture: Size, at: [f64; 2]) {
+    let shape = |figure, ends, is_solid, colour| {
+        Kind::Shape(Shape {
+            figure,
+            ends,
+            is_solid,
+            colour,
+            opacity: 70,
+            thickness: 14,
+        })
+    };
+    let points = (0..300_u16).map(|at| {
+        let at = f32::from(at) / 20.0;
+        [at * 40.0 - 300.0, at.sin() * 150.0]
+    });
+    let kinds = [
+        shape(
+            Figure::Rectangle,
+            [[-250.0, -200.0], [120.0, 90.0]],
+            false,
+            0xE5383B,
+        ),
+        shape(
+            Figure::Ellipse,
+            [[-100.0, -100.0], [300.0, 200.0]],
+            true,
+            0x2A9D4A,
+        ),
+        shape(
+            Figure::Triangle,
+            [[-300.0, 0.0], [-50.0, 260.0]],
+            false,
+            0x8E44C9,
+        ),
+        Kind::Stroke(Stroke {
+            points: points.collect::<Vec<_>>().into(),
+            colour: 0xFFD60A,
+            opacity: 90,
+            thickness: 9,
+        }),
+        Kind::Text(Text {
+            content: "Ñandú, ¿qué tal? 🙂\nprimera mañana".to_owned(),
+            font: "Georgia".to_owned(),
+            size: 60,
+            is_bold: true,
+            is_italic: true,
+            colour: 0xFFFFFF,
+            width: None,
+            extent: [600.0, 160.0],
+        }),
+        shape(
+            Figure::Arrow,
+            [[300.0, -220.0], [-60.0, 110.0]],
+            false,
+            0x1E6FD9,
+        ),
+    ];
+    let turn = doc.geometry.result(picture).affine.inverse().turn;
+    doc.objects = kinds
+        .into_iter()
+        .zip(1..)
+        .map(|(kind, id)| Object {
+            id,
+            placement: Affine { turn, shift: at },
+            kind,
+        })
+        .collect();
+}
+
+/// P13/AC-1: the preview at 100 % is the file, to the last bit, also with something over the picture.
+#[test]
+fn what_is_over_a_part_is_as_in_the_same_part_of_the_file() {
+    let size = [1700, 1300];
+    let crop = Crop {
+        centre: [800.0, 700.0],
+        size: [1300, 1100],
+    };
+    let source = Source::new(smooth(size), size, false).unwrap();
+    for (turns, is_flipped, tilt) in [(0, false, 0), (3, true, 0), (1, false, -35)] {
+        let mut doc = geometry(turns, is_flipped, tilt, Some(crop));
+        doc.adjust.contrast = 25;
+        let (plain, _) = saved(&source, &doc);
+        put_objects(&mut doc, size, [800.0, 700.0]);
+        let (file, [width, height]) = saved(&source, &doc);
+        let changed = plain.iter().zip(&file).filter(|(one, other)| one != other);
+        assert!(changed.count() > file.len() / 20);
+        for region in [
+            [0, 0, width, height],
+            [3, 5, 200, 300],
+            [width - 401, height - 333, 401, 333],
+            [width / 2 - 70, height / 3, 77, 401],
+        ] {
+            let drawing = Drawing {
+                region,
+                out: [region[2], region[3]],
+            };
+            let shown = drawn(&source, &doc, Shown::Result, drawing);
+            assert!(
+                shown == part(&file, width, region),
+                "{turns} {tilt} {region:?}"
+            );
+        }
+    }
+}
+
+/// The colour of the middle of a small part.
+fn colour_at(pixels: &[u8], [width, _]: Size, [x, y]: [f64; 2]) -> [u8; 4] {
+    let at = (y as usize * width as usize + x as usize) * PIXEL_BYTES;
+    pixels[at..at + 4].try_into().unwrap()
+}
+
+/// P13/AC-2.
+#[test]
+fn an_object_stays_on_the_same_point_of_the_picture() {
+    let size = [400, 300];
+    let source = Source::new(vec![255; 400 * 300 * 4], size, false).unwrap();
+    let place = [250.0, 120.0];
+    let objects = vec![Object {
+        id: 1,
+        placement: Affine::shift(place),
+        kind: Kind::Shape(Shape {
+            figure: Figure::Rectangle,
+            ends: [[-6.0, -6.0], [6.0, 6.0]],
+            is_solid: true,
+            colour: 0x102030,
+            opacity: 100,
+            thickness: 8,
+        }),
+    }];
+    let mut doc = EditDoc {
+        objects,
+        ..EditDoc::default()
+    };
+    let crop = Crop {
+        centre: [240.0, 140.0],
+        size: [150, 120],
+    };
+    for (turns, is_flipped) in [(0, false), (1, false), (2, true), (3, true)] {
+        for tilt in [0, 200, -313] {
+            for crop in [None, Some(crop)] {
+                doc.geometry = geometry(turns, is_flipped, tilt, crop).geometry;
+                let (pixels, out) = saved(&source, &doc);
+                let at = doc.geometry.result(size).affine.apply(place);
+                assert_eq!(colour_at(&pixels, out, at), [0x30, 0x20, 0x10, 255]);
+                // Only it is there.
+                let dark = pixels.as_chunks::<4>().0.iter().filter(|at| at[0] < 140);
+                assert!((110..180).contains(&dark.count()), "{turns} {tilt}");
+                // Also when all of the picture is seen, to crop it again.
+                let whole = doc.geometry.whole(size);
+                let drawing = Drawing::whole(whole.size, whole.size);
+                let pixels = drawn(&source, &doc, Shown::Whole, drawing);
+                let at = whole.affine.apply(place);
+                assert_eq!(colour_at(&pixels, whole.size, at), [0x30, 0x20, 0x10, 255]);
+            }
+        }
+    }
+}
+
+/// The adjustments are for the picture (architecture, section 4).
+#[test]
+fn the_adjustments_leave_what_is_over_the_picture_as_it_is() {
+    let size = [300, 200];
+    let source = Source::new(smooth(size), size, false).unwrap();
+    let mut doc = EditDoc::default();
+    put_objects(&mut doc, size, [150.0, 100.0]);
+    doc.objects.truncate(2);
+    let Kind::Shape(shape) = &mut doc.objects[1].kind else {
+        unreachable!()
+    };
+    shape.opacity = 100;
+    doc.adjust = Adjust {
+        brightness: -60,
+        contrast: 40,
+        saturation: -100,
+    };
+    let (pixels, out) = saved(&source, &doc);
+    let at = colour_at(&pixels, out, [250.0, 150.0]);
+    assert_eq!(at, [0x4A, 0x9D, 0x2A, 255]);
+    // Out of it, there is no colour left.
+    let [blue, green, red, _] = colour_at(&pixels, out, [2.0, 150.0]);
+    assert!(blue.abs_diff(green) <= 1 && green.abs_diff(red) <= 1);
+}
+
+#[test]
+fn a_stroke_is_as_dark_where_it_crosses_itself_and_emoji_have_colours() {
+    let size = [300, 200];
+    let source = Source::new(vec![255; 300 * 200 * 4], size, false).unwrap();
+    let objects = vec![Object {
+        id: 1,
+        placement: Affine::shift([0.0; 2]),
+        kind: Kind::Stroke(Stroke {
+            points: vec![[50.0, 50.0], [150.0, 50.0], [100.0, 90.0], [100.0, 20.0]].into(),
+            colour: 0,
+            opacity: 50,
+            thickness: 20,
+        }),
+    }];
+    let mut doc = EditDoc {
+        objects,
+        ..EditDoc::default()
+    };
+    let (pixels, _) = saved(&source, &doc);
+    let least = pixels.as_chunks::<4>().0.iter().map(|pixel| pixel[0]).min();
+    assert!(least.unwrap().abs_diff(127) <= 1, "{least:?}");
+
+    doc.objects[0].kind = Kind::Text(Text {
+        content: "🙂".to_owned(),
+        font: "Arial".to_owned(),
+        size: 120,
+        is_bold: false,
+        is_italic: false,
+        colour: 0,
+        width: None,
+        extent: [200.0, 160.0],
+    });
+    let (pixels, _) = saved(&source, &doc);
+    let yellow = |pixel: &&[u8; 4]| pixel[2] > 200 && pixel[0] < 120;
+    let yellow = pixels.as_chunks::<4>().0.iter().filter(yellow).count();
+    assert!(yellow > 1000, "{yellow}");
 }
 
 /// How long it takes, for whoever changes it: `cargo test -p leview-image --release speed -- --ignored --nocapture`.
@@ -510,7 +776,7 @@ fn speed() {
                     let mixed = Mixed::draw(&source, &part, &mut painter, &|| true).unwrap();
                     times.push(start.elapsed().as_millis());
                     let start = std::time::Instant::now();
-                    mixed.unwrap().with(doc.adjust).unwrap();
+                    finished(&mixed.unwrap(), &doc);
                     colours.push(start.elapsed().as_millis());
                 }
                 println!(

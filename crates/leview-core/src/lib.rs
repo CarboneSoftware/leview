@@ -5,6 +5,7 @@ pub mod edit;
 mod error;
 pub mod facts;
 pub mod formats;
+pub mod glyphs;
 pub mod ipc;
 pub mod limits;
 pub mod open_plan;

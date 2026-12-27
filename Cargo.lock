@@ -2279,6 +2279,7 @@ name = "leview-win"
 version = "0.1.0"
 dependencies = [
  "leview-core",
+ "serde_json",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-numerics 0.3.1",

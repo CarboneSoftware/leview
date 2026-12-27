@@ -14,7 +14,7 @@ use gpui::{
 use leview_core::text_edit::{Motion, TextEdit};
 
 use super::announced::disabled;
-use super::focus::{CONTROL, focus_ring};
+use super::focus::{CONTROL, WRITING, focus_ring};
 use super::tokens::{BODY, CAPTION, StyledText, Theme, radius, size as sizes, space};
 use crate::i18n::t;
 
@@ -440,7 +440,7 @@ impl Render for TextField {
                     });
                 })
                 .track_focus(&self.focus)
-                .key_context(CONTROL)
+                .key_context(format!("{CONTROL} {WRITING}").as_str())
                 .on_key_down(cx.listener(Self::press_key))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
                 .cursor(CursorStyle::IBeam)
