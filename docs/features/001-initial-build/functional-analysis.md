@@ -830,6 +830,8 @@ product.
   deletes the file.
 - BR-02 — "Replace original" is unavailable when the format cannot be written, or when saving would
   lose content the user is not seeing: other pages, layers or vector data.
+  Exception accepted by the user on 2026-12-27: a photo with an attached video, HDR data or a depth map
+  can be replaced, after Leview says before saving, and again in the confirmation, what will be lost.
 - BR-03 — A save that fails or is cancelled leaves the original intact and no partial file.
 - BR-04 — Saved images keep the original's metadata when the output format allows it, with orientation,
   dimensions and embedded preview updated to match the result. An embedded preview never shows content

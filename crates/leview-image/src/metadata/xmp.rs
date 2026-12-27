@@ -5,9 +5,9 @@ use roxmltree::{Document, Node, ParsingOptions};
 
 use super::in_words;
 
-const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+pub const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
-const NODES: u32 = 50_000;
+pub const NODES: u32 = 50_000;
 /// Values inside of others.
 const DEPTH: usize = 8;
 

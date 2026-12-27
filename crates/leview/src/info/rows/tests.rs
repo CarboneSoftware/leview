@@ -48,6 +48,8 @@ fn picture() -> ImageInfo {
         has_alpha: false,
         pages: 3,
         animated: false,
+        unseen: Vec::new(),
+        attached: Vec::new(),
         rendered: [1, 1],
     }
 }

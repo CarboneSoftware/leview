@@ -68,7 +68,7 @@ impl From<io::Error> for Error {
             }
             (io::ErrorKind::NotFound, _) => ErrorKind::NotFound,
             (io::ErrorKind::PermissionDenied, _) => ErrorKind::NoPermission,
-            (io::ErrorKind::StorageFull, _) => ErrorKind::DiskFull,
+            (io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded, _) => ErrorKind::DiskFull,
             // The content ends before it should, or does not make sense.
             (io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData, _) => ErrorKind::Damaged,
             _ => ErrorKind::Internal,
@@ -90,6 +90,7 @@ mod tests {
             (32, ErrorKind::InUse),
             (53, ErrorKind::NotFound),
             (112, ErrorKind::DiskFull),
+            (1295, ErrorKind::DiskFull),
             (123, ErrorKind::NotFound),
         ] {
             assert_eq!(

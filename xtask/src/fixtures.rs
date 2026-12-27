@@ -24,7 +24,7 @@ use crate::download::{digest, download};
 use crate::{fetch_native, folders, info, pictures, songs, videos};
 
 /// Change it when this file makes other samples, so that the old ones are made again.
-const VERSION: u32 = 12;
+const VERSION: u32 = 15;
 /// More than any sample needs.
 const DOWNLOAD_BYTES: u64 = 32 << 20;
 
@@ -113,6 +113,7 @@ fn make_images(folder: &Path) -> anyhow::Result<()> {
     animation(&folder.join("sample.gif"), std::slice::from_ref(&card), 100)?;
     let frames: Vec<_> = (0..6).map(moving_dot).collect();
     animation(&folder.join("animated.gif"), &frames, 100)?;
+    appearing(&folder.join("appears.gif"), &card)?;
     videos::ffmpeg(
         "",
         &[&folder.join("animated.gif")],
@@ -272,6 +273,35 @@ fn in_adobe_rgb(picture: &RgbImage) -> anyhow::Result<RgbImage> {
     let mut converted = picture.clone();
     transform.transform(picture, &mut converted)?;
     Ok(converted)
+}
+
+/// An animation whose first picture covers everything and whose second one has a hole.
+fn appearing(path: &Path, card: &RgbImage) -> anyhow::Result<()> {
+    let whole = DynamicImage::from(card.clone()).to_rgba8();
+    let mut holed = whole.clone();
+    for (x, _, pixel) in holed.enumerate_pixels_mut() {
+        if x < 200 {
+            *pixel = Rgba([0; 4]);
+        }
+    }
+    let mut bytes = Vec::new();
+    let mut encoder = GifEncoder::new(&mut bytes);
+    encoder.set_repeat(Repeat::Infinite)?;
+    for frame in [whole, holed] {
+        let delay = Delay::from_numer_denom_ms(400, 1);
+        encoder.encode_frame(Frame::from_parts(frame, 0, 0, delay))?;
+    }
+    drop(encoder);
+    // The encoder leaves each picture under the next one. This says that it is taken away.
+    let marks: Vec<_> = (0..bytes.len() - 8)
+        .filter(|at| bytes[*at..].starts_with(b"\x21\xF9\x04") && bytes[at + 7] == 0)
+        .collect();
+    ensure!(marks.len() == 2, "the marks of the pictures are not clear");
+    for at in marks {
+        bytes[at + 3] = bytes[at + 3] & !0x1C | 2 << 2;
+    }
+    fs::write(path, bytes)?;
+    Ok(())
 }
 
 fn animation(path: &Path, frames: &[RgbImage], delay_ms: u32) -> anyhow::Result<()> {

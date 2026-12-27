@@ -2,15 +2,16 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, actions, div, px,
-    text,
+    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    actions, div, px, text,
 };
 
 use super::announced::modal;
 use super::button::{Button, ButtonKind};
 use super::focus::CONTROL;
 use super::icon::Icon;
+use super::scroll::{READING, scrolled};
 use super::tokens::{BODY, SUBTITLE, StyledText, Theme, radius, size, space};
 use crate::app::{FocusNext, FocusPrevious};
 use crate::i18n::t;
@@ -22,15 +23,21 @@ const DIALOG: &str = "Dialog";
 const WIDTH: f32 = 440.0;
 /// That of one with more than a text.
 const WIDE: f32 = 480.0;
+/// The least of the content that is seen when what goes below it needs the room: a control with its name and its ring.
+const LEAST: f32 = 2.0 * space::S48;
+/// How much sooner than the rest something shrinks when there is not enough room.
+const SOONER: f32 = 10_000.0;
 /// More controls than any dialog has.
 const CONTROLS: usize = 100;
 
-/// Enter accepts, unless it presses the button that has the focus.
+/// Enter accepts, unless it presses the button that has the focus or the user is reading what is about to be lost.
 pub fn keys() -> Vec<KeyBinding> {
     let outside = format!("{DIALOG} && !{CONTROL}");
+    let reading = format!("{DIALOG} > {READING}");
     vec![
         KeyBinding::new("escape", Cancel, Some(DIALOG)),
         KeyBinding::new("enter", Accept, Some(&outside)),
+        KeyBinding::new("enter", Accept, Some(&reading)),
     ]
 }
 
@@ -41,12 +48,25 @@ pub struct Dialog {
     focus: FocusHandle,
     title: SharedString,
     text: SharedString,
+    /// Something less important, after the text.
+    more: Option<SharedString>,
+    width: Option<f32>,
+    /// A button at the other end.
+    aside: Option<Button>,
     accept: SharedString,
+    /// The main button does nothing for now.
+    is_waiting: bool,
     accept_kind: ButtonKind,
     accept_icon: Option<Icon>,
     /// The button before the main one, with what it does if it is not to cancel.
     other: Option<(SharedString, Option<Handler>)>,
     content: Option<AnyElement>,
+    /// Whether the content has controls.
+    is_form: bool,
+    /// What has to be known before accepting, and what it is called.
+    notes: Option<(SharedString, Vec<AnyElement>)>,
+    /// What goes just over the buttons.
+    foot: Option<AnyElement>,
     on_accept: Handler,
     on_cancel: Handler,
 }
@@ -67,11 +87,18 @@ impl Dialog {
             focus,
             title,
             text,
+            more: None,
+            width: None,
+            aside: None,
             accept,
+            is_waiting: false,
             accept_kind: ButtonKind::Primary,
             accept_icon: None,
             other: Some((t(cx, "dialog-cancel"), None)),
             content: None,
+            is_form: false,
+            notes: None,
+            foot: None,
             on_accept: std::rc::Rc::new(on_accept),
             on_cancel: std::rc::Rc::new(on_cancel),
         }
@@ -110,9 +137,54 @@ impl Dialog {
         self
     }
 
-    /// What goes below the text, in a wider dialog.
+    /// Something less important, after the text.
+    pub fn more(mut self, text: SharedString) -> Self {
+        self.more = Some(text);
+        self
+    }
+
+    /// In design pixels, if there is room.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// A button apart from the others.
+    pub fn aside(mut self, button: Button) -> Self {
+        self.aside = Some(button);
+        self
+    }
+
+    /// Whether the main button does nothing for now.
+    pub fn waiting(mut self, is_waiting: bool) -> Self {
+        self.is_waiting = is_waiting;
+        self
+    }
+
+    /// What goes below the text, in a wider dialog. It is only to be read.
     pub fn content(mut self, content: impl IntoElement) -> Self {
         self.content = Some(content.into_any_element());
+        self
+    }
+
+    /// The same, with controls.
+    pub fn form(self, content: impl IntoElement) -> Self {
+        Self {
+            is_form: true,
+            ..self.content(content)
+        }
+    }
+
+    /// What has to be known before accepting. It stays in sight when the content has to scroll. `label` is what a screen
+    /// reader calls it.
+    pub fn notes(mut self, label: SharedString, notes: Vec<AnyElement>) -> Self {
+        self.notes = (!notes.is_empty()).then_some((label, notes));
+        self
+    }
+
+    /// What goes just over the buttons, always in sight.
+    pub fn foot(mut self, foot: impl IntoElement) -> Self {
+        self.foot = Some(foot.into_any_element());
         self
     }
 }
@@ -140,11 +212,18 @@ impl RenderOnce for Dialog {
             focus,
             title,
             text,
+            more,
+            width,
+            aside,
             accept,
+            is_waiting,
             accept_kind,
             accept_icon,
             other,
             content,
+            is_form,
+            notes,
+            foot,
             on_accept,
             on_cancel,
         } = self;
@@ -161,13 +240,61 @@ impl RenderOnce for Dialog {
         });
         let accept = Button::new("dialog-accept", accept)
             .kind(accept_kind)
+            .disabled(is_waiting)
             .shortcut(t(cx, "shortcut-accept"))
             .on_click(press(&on_accept));
         let accept = match accept_icon {
             Some(icon) => accept.icon(icon),
             None => accept,
         };
-        let width = if content.is_some() { WIDE } else { WIDTH };
+        let width = width.unwrap_or(if content.is_some() { WIDE } else { WIDTH });
+        let has_notes = notes.is_some();
+        // Whoever only goes to read what is about to be lost does not lose it.
+        let accepts = accept_kind != ButtonKind::Danger;
+        // Another dialog in the same place begins at its top.
+        let body = ElementId::Name(format!("dialog-body-{title}").into());
+        let name = (!is_form).then(|| title.clone());
+        let body = scrolled(body, name, accepts, window, cx, |body| {
+            body.debug_selector(|| "dialog-body".to_owned())
+                .flex_shrink(SOONER)
+                .when(has_notes, |body| body.min_h(px(LEAST)))
+                .flex()
+                .flex_col()
+                .gap(px(space::S16))
+                .pt(px(space::S24))
+                .px(px(space::S24))
+                .pb(px(space::S16))
+                .child(
+                    div()
+                        .id("dialog-title")
+                        .role(Role::Heading)
+                        .aria_level(1)
+                        .aria_label(title.clone())
+                        .flex_none()
+                        .text(SUBTITLE)
+                        .child(title.clone()),
+                )
+                .when(!text.is_empty(), |body| {
+                    body.child(div().flex_none().child(text!(text.clone())))
+                })
+                .children(more.map(|more| {
+                    let more = div().flex_none().child(text!(more));
+                    more.text_color(colours.text_2)
+                }))
+                .children(content)
+        });
+        // Its distance to the content is the one between the parts of the content.
+        let notes = notes.map(|(label, notes)| {
+            scrolled("dialog-notes", Some(label), accepts, window, cx, |area| {
+                area.debug_selector(|| "dialog-notes".to_owned())
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S16))
+                    .px(px(space::S24))
+                    .pb(px(space::S16))
+                    .children(notes)
+            })
+        });
         let is_narrow = window.viewport_size().width < px(width + 2.0 * space::S16);
         let dialog = div()
             .id("dialog")
@@ -178,7 +305,11 @@ impl RenderOnce for Dialog {
             .aria_description(text.clone())
             .track_focus(&focus)
             .key_context(DIALOG)
-            .on_action(move |_: &Accept, window, cx| on_accept(window, cx))
+            .on_action(move |_: &Accept, window, cx| {
+                if !is_waiting {
+                    on_accept(window, cx);
+                }
+            })
             .on_action(move |_: &Cancel, window, cx| on_cancel(window, cx))
             .on_action(move |_: &FocusNext, window, cx| move_focus(&next, true, window, cx))
             .on_action(move |_: &FocusPrevious, window, cx| {
@@ -194,6 +325,7 @@ impl RenderOnce for Dialog {
                 }
             })
             .max_h_full()
+            .min_h_0()
             .bg(colours.raised)
             .border_1()
             .border_color(colours.line)
@@ -201,33 +333,12 @@ impl RenderOnce for Dialog {
             .shadow(theme.shadow())
             .text(BODY)
             .text_color(colours.text)
-            .child(
-                div()
-                    .id("dialog-body")
-                    // In the smallest window it may not fit.
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::S16))
-                    .pt(px(space::S24))
-                    .px(px(space::S24))
-                    .pb(px(space::S16))
-                    .child(
-                        div()
-                            .id("dialog-title")
-                            .role(Role::Heading)
-                            .aria_level(1)
-                            .aria_label(title.clone())
-                            .flex_none()
-                            .text(SUBTITLE)
-                            .child(title),
-                    )
-                    .when(!text.is_empty(), |body| {
-                        body.child(div().flex_none().child(text!(text)))
-                    })
-                    .children(content),
-            )
+            .child(body)
+            .children(notes)
+            .children(foot.map(|foot| {
+                let area = div().flex_none().px(px(space::S24)).pb(px(space::S16));
+                area.child(foot)
+            }))
             .child(
                 div()
                     .flex()
@@ -238,6 +349,7 @@ impl RenderOnce for Dialog {
                     .pt(px(space::S8))
                     .px(px(space::S24))
                     .pb(px(space::S24))
+                    .children(aside.map(|aside| div().mr_auto().child(aside)))
                     .children(other)
                     .child(accept),
             );
@@ -253,14 +365,15 @@ impl RenderOnce for Dialog {
                 div()
                     .occlude()
                     .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
                     .items_center()
                     .justify_center()
                     .p(px(space::S16))
-                    // In the middle of the window, and not of what is left of it.
-                    .pb(px(space::S16 + size::TITLE_BAR))
-                    .child(modal(dialog)),
+                    .child(modal(dialog))
+                    // In the middle of the window, and not of what is left of it, unless it needs the room.
+                    .child(div().h(px(size::TITLE_BAR)).flex_shrink(SOONER)),
             )
     }
 }

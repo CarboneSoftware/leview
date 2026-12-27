@@ -1,10 +1,12 @@
-//! What happened with a file that was copied, shown in its folder or deleted. Design: `image-viewer-copied` and
-//! `message-deleted`. The window has one, and whatever it shows gives it a place.
+//! What happened with a file that was copied, shown in its folder, saved or deleted. Design: `image-viewer-copied`,
+//! `save-image-saved` and `message-deleted`. The window has one, and whatever it shows gives it a place.
 
 use gpui::{App, ClickEvent, Context, IntoElement, Render, SharedString, Window, div, prelude::*};
 
+use super::media::ShowInFolder;
 use crate::file_actions::{Fate, Reason};
-use crate::i18n::{t, t_with};
+use crate::i18n::{t, t_with, t_with_all};
+use crate::ui::button::Button;
 use crate::ui::icon::Icon;
 use crate::ui::notice::Notice;
 
@@ -14,6 +16,11 @@ pub enum Said {
         is_picture: bool,
     },
     Deleted(SharedString, Fate),
+    /// The copy is the file of the window now. With the name of the file that it has replaced, if Windows did not let it
+    /// be deleted.
+    Saved(Option<SharedString>),
+    /// The original has the new picture. The same with the old one.
+    Replaced(SharedString, Option<SharedString>),
     Failed {
         what: Action,
         name: SharedString,
@@ -51,6 +58,22 @@ impl FileNotice {
                     "file-copied"
                 };
                 Notice::success(t(cx, text), dismiss, cx)
+            }
+            Said::Saved(Some(old)) => {
+                Notice::warning(with_name("copy-saved-leftover", old, cx), dismiss, cx)
+            }
+            Said::Replaced(name, Some(old)) => {
+                let values = [("name", name.to_string()), ("old", old.to_string())];
+                let text = t_with_all(cx, "original-replaced-leftover", values);
+                Notice::warning(text, dismiss, cx)
+            }
+            Said::Saved(None) => {
+                let show = Button::new("file-notice-show", t(cx, "file-show"))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowInFolder), cx));
+                Notice::success(t(cx, "copy-saved"), dismiss, cx).action(show)
+            }
+            Said::Replaced(name, None) => {
+                Notice::success(with_name("original-replaced", name, cx), dismiss, cx)
             }
             Said::Deleted(name, fate) => {
                 let text = match fate {

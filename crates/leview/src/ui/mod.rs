@@ -11,6 +11,9 @@ pub mod icon;
 pub mod link;
 pub mod menu;
 pub mod notice;
+pub mod number_field;
+pub mod progress;
+pub mod scroll;
 pub mod slider;
 pub mod switch;
 pub mod text_field;
@@ -126,6 +129,35 @@ pub mod testing {
         let button = button.unwrap_or_else(|| panic!("there is no button {name}"));
         let actions = button["aria"]["on_action"].as_array();
         actions.is_some_and(|actions| actions.iter().any(|action| action == "Click"))
+    }
+
+    /// Checks a dialog that has just opened, whose text does not fit: the focus is in none of its controls, and Tab goes
+    /// to the text and then to these buttons.
+    pub fn assert_read_with_the_keyboard(
+        cx: &mut VisualTestContext,
+        title: &str,
+        buttons: &[&str],
+    ) {
+        let is_in_the_text = |cx: &mut VisualTestContext| {
+            let ring = cx.debug_bounds("focus-ring");
+            let body = cx.debug_bounds("dialog-body").unwrap();
+            ring.is_some_and(|ring| ring.top() >= body.top() && ring.bottom() <= body.bottom())
+        };
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("scroll-bar").is_some(), "{title} fits");
+        assert_eq!(focused(cx), title);
+        assert!(cx.debug_bounds("focus-ring").is_none());
+        press(cx, "tab");
+        assert_eq!(focused(cx), title);
+        assert!(is_in_the_text(cx));
+        for button in buttons {
+            press(cx, "tab");
+            assert_eq!(focused(cx), *button);
+            assert!(!is_in_the_text(cx));
+        }
+        press(cx, "tab");
+        assert_eq!(focused(cx), title);
+        assert!(is_in_the_text(cx));
     }
 
     pub fn focused(cx: &mut VisualTestContext) -> String {

@@ -12,7 +12,9 @@ use crate::file_actions::Reason;
 use crate::file_actions::testing::FakeFiles;
 use crate::i18n::Language;
 use crate::opening::testing::{FakeFolder, FakeWorker, Fakes, use_fake_files};
-use crate::ui::testing::{announced, assert_announced, can_press, focused, press};
+use crate::ui::testing::{
+    announced, assert_announced, assert_read_with_the_keyboard, can_press, focused, press,
+};
 use crate::viewer::image::testing::Shared;
 use crate::windows::MIN_SIZE;
 
@@ -362,6 +364,34 @@ fn without_a_recycle_bin_it_is_said_that_it_is_for_ever(cx: &mut TestAppContext)
     assert_eq!(files.done(), ["check 1x1.png", "destroy 1x1.png"]);
     assert_eq!(files.title(), "2x2.png - Leview");
     assert_eq!(files.notices(), ["1x1.png was deleted permanently"]);
+}
+
+/// Enter is not for whoever only goes to read the text.
+#[gpui::test]
+fn a_deletion_that_does_not_fit_is_not_accepted_while_it_is_read(cx: &mut TestAppContext) {
+    let mut files = open(&["1x1.png", "2x2.png"], cx);
+    files.cx.simulate_resize(size(px(420.0), px(200.0)));
+    for has_no_bin in [false, true] {
+        files.actions.lock().unwrap().has_no_bin = has_no_bin;
+        let (title, accept) = if has_no_bin {
+            ("Delete 1x1.png permanently?", "Delete permanently")
+        } else {
+            ("Delete 1x1.png?", "Delete")
+        };
+        files.press("delete");
+        assert_read_with_the_keyboard(files.cx, title, &["Cancel", accept]);
+        files.press("enter");
+        assert!(files.sees("dialog"));
+        files.press("escape");
+        assert!(!files.sees("dialog"));
+
+        files.press("delete tab enter");
+        assert!(files.sees("dialog"));
+        files.press("escape");
+        assert!(!files.sees("dialog"));
+        assert_eq!(files.done(), [""; 0]);
+    }
+    assert_eq!(files.title(), "1x1.png - Leview");
 }
 
 #[gpui::test]

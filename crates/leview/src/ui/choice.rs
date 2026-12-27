@@ -10,6 +10,7 @@ use gpui::{
     Window, div, px,
 };
 
+use super::announced::disabled;
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
 use super::icon::{Icon, icon};
 use super::tokens::{BODY, STRONG, StyledText, Theme, radius, size, space};
@@ -32,6 +33,7 @@ type ChooseHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 struct Group {
     options: Vec<(&'static str, SharedString)>,
     chosen: Option<usize>,
+    disabled: bool,
     on_choose: ChooseHandler,
 }
 
@@ -75,9 +77,12 @@ impl Group {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
-            .on_click(move |_, window, cx| choose(place, window, cx))
-            .when(place == self.stop(), |option| {
+            .when(!self.disabled, |option| {
+                option
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| choose(place, window, cx))
+            })
+            .when(place == self.stop() && !self.disabled, |option| {
                 option.track_focus(focus).key_context(CONTROL).on_key_down(
                     move |event: &KeyDownEvent, window, cx| {
                         if event.keystroke.modifiers.modified() {
@@ -127,9 +132,18 @@ impl Segments {
             group: Group {
                 options,
                 chosen: Some(chosen),
+                disabled: false,
                 on_choose: Rc::new(on_choose),
             },
         }
+    }
+}
+
+impl Segments {
+    /// They show what is chosen and cannot be changed.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.group.disabled = disabled;
+        self
     }
 }
 
@@ -145,10 +159,11 @@ impl RenderOnce for Segments {
         } = self;
         let focus = focus_handle(id, TabOrder::Content, window, cx);
         let last = options.options.len() - 1;
+        let is_disabled = options.disabled;
         let all = (0..=last).map(|place| {
             let text = options.options[place].1.clone();
             let is_chosen = options.chosen == Some(place);
-            options
+            let option = options
                 .option(place, &focus)
                 .flex_1()
                 .min_w_0()
@@ -171,9 +186,14 @@ impl RenderOnce for Segments {
                         option
                             .bg(accent.fill)
                             .text_color(accent.on_fill)
-                            .hover(|style| style.bg(accent.fill_hover))
-                            .active(|style| style.bg(accent.fill_pressed))
+                            .when(!is_disabled, |option| {
+                                option
+                                    .hover(|style| style.bg(accent.fill_hover))
+                                    .active(|style| style.bg(accent.fill_pressed))
+                            })
                             .child(edge(accent.ui))
+                    } else if is_disabled {
+                        option
                     } else {
                         option
                             .hover(|style| style.bg(colours.hover))
@@ -190,7 +210,12 @@ impl RenderOnce for Segments {
                             Some(ring.when(is_chosen, |ring| ring.border_color(accent.on_fill)))
                         })
                         .flatten(),
-                )
+                );
+            if is_disabled {
+                disabled(option).into_any_element()
+            } else {
+                option.into_any_element()
+            }
         });
         group(id, label)
             .w_full()
@@ -250,6 +275,7 @@ impl Swatches {
             group: Group {
                 options,
                 chosen,
+                disabled: false,
                 on_choose: Rc::new(on_choose),
             },
         }

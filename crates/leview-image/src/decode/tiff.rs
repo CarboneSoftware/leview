@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::io::Cursor;
 
 use leview_core::formats::FormatId;
+use leview_core::ipc::Unseen;
 use leview_core::limits::check_image_size;
 use leview_core::{Error, ErrorKind};
 use tiff::decoder::{Decoder, Limits};
@@ -96,6 +97,16 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
         plane: (layout.planes > 1).then(|| layout.plane_stride.map_or(0, |bytes| bytes.get())),
         format: layout.sample_format,
     };
+    let mut unseen = structure.unseen;
+    // The numbers of a colour table are one channel, although they become three.
+    let shown = if meaning == Some(COLOUR_TABLE) {
+        1
+    } else {
+        channels.count()
+    };
+    if usize::from(in_each_pixel) > shown {
+        unseen.push(Unseen::Channels);
+    }
     let mut samples = if meaning == Some(COLOUR_TABLE) {
         let table = decoder.get_tag_u16_vec(Tag::ColorMap).map_err(from_tiff)?;
         Samples::Bytes(source.look_up(size, &table)?)
@@ -124,6 +135,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
         .unwrap_or(1);
     Ok(Decoded {
         pages: structure.pages,
+        unseen,
         pixel_bits: u16::from(bits).saturating_mul(in_each_pixel),
         ..finish(
             FormatId::Tiff,
@@ -364,6 +376,8 @@ struct Structure {
     pages: u32,
     /// Where the first page says how its numbers are to be understood, and what it says.
     photometric: Option<(usize, u16)>,
+    /// What the first page has besides its picture.
+    unseen: Vec<Unseen>,
 }
 
 #[derive(Clone, Copy)]
@@ -403,6 +417,7 @@ impl Structure {
         let mut next = order.read(bytes, if big { 8 } else { 4 }, place_size)?;
         let mut seen = HashSet::new();
         let mut photometric = None;
+        let mut unseen = Vec::new();
         while next != 0 && seen.insert(next) {
             let start = usize::try_from(next).ok()?;
             let Some(count) = order.read(bytes, start, count_size) else {
@@ -423,6 +438,13 @@ impl Structure {
                     .find(|(_, tag)| *tag == u64::from(PHOTOMETRIC))
                     .map(|(entry, _)| entry + entry_size - place_size)
                     .and_then(|place| Some((place, order.read(bytes, place, 2)? as u16)));
+                unseen = Page {
+                    bytes,
+                    order,
+                    entries: start,
+                    big,
+                }
+                .unseen();
             }
             next = order.read(bytes, end, place_size).unwrap_or(0);
         }
@@ -430,7 +452,81 @@ impl Structure {
             order,
             pages: seen.len() as u32,
             photometric,
+            unseen,
         })
+    }
+}
+
+/// The values of a picture of a file.
+struct Page<'a> {
+    bytes: &'a [u8],
+    order: ByteOrder,
+    /// Where they start, with how many they are.
+    entries: usize,
+    big: bool,
+}
+
+impl Page<'_> {
+    /// The numbers of a value, up to a limit. Nothing if it is not there.
+    fn numbers(&self, wanted: u16) -> Option<Vec<u64>> {
+        const NUMBERS: usize = 1024;
+        let (count_size, entry_size, place_size) = if self.big { (8, 20, 8) } else { (2, 12, 4) };
+        let read = |place, length| self.order.read(self.bytes, place, length);
+        let count = usize::try_from(read(self.entries, count_size)?).ok()?;
+        let entry = (0..count)
+            .map_while(|index| {
+                let entry = self.entries + count_size + index.checked_mul(entry_size)?;
+                Some((entry, read(entry, 2)?))
+            })
+            .find(|(_, tag)| *tag == u64::from(wanted))?
+            .0;
+        let size = match read(entry + 2, 2)? {
+            3 => 2,
+            4 | 13 => 4,
+            16 | 18 => 8,
+            // Only its length matters.
+            _ => 1,
+        };
+        let count = usize::try_from(read(entry + 4, place_size)?).ok()?;
+        let here = entry + 4 + place_size;
+        let start = if count.checked_mul(size)? <= place_size {
+            here
+        } else {
+            usize::try_from(read(here, place_size)?).ok()?
+        };
+        let numbers =
+            (0..count.min(NUMBERS)).map_while(|index| read(start.checked_add(index * size)?, size));
+        Some(numbers.collect())
+    }
+
+    fn unseen(&self) -> Vec<Unseen> {
+        /// Where Photoshop keeps the layers. Its name comes before them, and has 36 bytes.
+        const LAYERS: u16 = 37_724;
+        const NAME: usize = 36;
+        const OTHER_PICTURES: u16 = 330;
+        let mut unseen = Vec::new();
+        if self.numbers(LAYERS).is_some_and(|bytes| bytes.len() > NAME) {
+            unseen.push(Unseen::Layers);
+        }
+        let others = self.numbers(OTHER_PICTURES).unwrap_or_default();
+        let is_other = |place: &u64| {
+            usize::try_from(*place).is_ok_and(|entries| {
+                let other = Page { entries, ..*self };
+                !other.is_smaller_copy()
+            })
+        };
+        if others.iter().any(is_other) {
+            unseen.push(Unseen::Pictures);
+        }
+        unseen
+    }
+
+    /// Whether it says that it is another one with less detail.
+    fn is_smaller_copy(&self) -> bool {
+        const KIND: u16 = 254;
+        const OLD_KIND: u16 = 255;
+        let first = |tag| self.numbers(tag)?.first().copied();
+        first(KIND).is_some_and(|kind| kind & 1 == 1) || first(OLD_KIND) == Some(2)
     }
 }
 

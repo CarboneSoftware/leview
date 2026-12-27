@@ -12,6 +12,7 @@ use gpui::{
     linear_gradient, px, relative,
 };
 
+use super::announced::disabled;
 use super::colour_picker::handle;
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
 use super::tokens::{StyledText, Theme, colour, radius, space};
@@ -117,6 +118,7 @@ pub struct Slider {
     hover: Option<(HoverText, f32)>,
     /// The colour of the knob, if the rail is that of the hues.
     rainbow: Option<Rgba>,
+    disabled: bool,
     on_change: ChangeHandler,
 }
 
@@ -170,6 +172,7 @@ impl Slider {
             text,
             hover: None,
             rainbow: None,
+            disabled: false,
             on_change: Rc::new(on_change),
         }
     }
@@ -177,6 +180,12 @@ impl Slider {
     /// Makes it the rail of the hues, whose knob has this colour.
     pub fn rainbow(mut self, knob: Rgba) -> Self {
         self.rainbow = Some(knob);
+        self
+    }
+
+    /// It shows its value and cannot be moved.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -247,6 +256,7 @@ impl RenderOnce for Slider {
             text,
             hover,
             rainbow,
+            disabled: is_disabled,
             on_change,
         } = self;
         let state = window.use_keyed_state((id, 1_usize), cx, |_, _| State::default());
@@ -273,7 +283,7 @@ impl RenderOnce for Slider {
             }
         };
 
-        div()
+        let slider = div()
             .id(id)
             .debug_selector(|| id.to_owned())
             .role(Role::Slider)
@@ -284,24 +294,28 @@ impl RenderOnce for Slider {
             .aria_max_numeric_value(scale.max())
             .aria_numeric_value_step(after - value)
             .aria_value(text)
-            .on_a11y_action(AccessibleAction::SetValue, accessible(None))
-            .on_a11y_action(AccessibleAction::Increment, accessible(Some(after)))
-            .on_a11y_action(AccessibleAction::Decrement, accessible(Some(before)))
-            .track_focus(&focus)
-            .key_context(CONTROL)
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers.modified() {
-                    return;
-                }
-                let value = match event.keystroke.key.as_str() {
-                    "left" | "down" => before,
-                    "right" | "up" => after,
-                    "home" => scale.min(),
-                    "end" => scale.max(),
-                    _ => return,
-                };
-                cx.stop_propagation();
-                set(value, window, cx);
+            .when(!is_disabled, |slider| {
+                let set = set.clone();
+                slider
+                    .on_a11y_action(AccessibleAction::SetValue, accessible(None))
+                    .on_a11y_action(AccessibleAction::Increment, accessible(Some(after)))
+                    .on_a11y_action(AccessibleAction::Decrement, accessible(Some(before)))
+                    .track_focus(&focus)
+                    .key_context(CONTROL)
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.modifiers.modified() {
+                            return;
+                        }
+                        let value = match event.keystroke.key.as_str() {
+                            "left" | "down" => before,
+                            "right" | "up" => after,
+                            "home" => scale.min(),
+                            "end" => scale.max(),
+                            _ => return,
+                        };
+                        cx.stop_propagation();
+                        set(value, window, cx);
+                    })
             })
             .relative()
             .w_full()
@@ -344,10 +358,17 @@ impl RenderOnce for Slider {
                     .top(px((HEIGHT - side) / 2.0))
                     .children(focus_ring(&focus, RING, radius::FULL, window, cx))
             })
-            .child(pointer(state, scale, on_change))
+            .when(!is_disabled, |rail| {
+                rail.child(pointer(state, scale, on_change))
+            })
             .when_some(hovered.zip(hover), |rail, (at, (text, above))| {
                 rail.child(hover_label(at, text(scale.value(f64::from(at))), above, cx))
-            })
+            });
+        if is_disabled {
+            disabled(slider).into_any_element()
+        } else {
+            slider.into_any_element()
+        }
     }
 }
 

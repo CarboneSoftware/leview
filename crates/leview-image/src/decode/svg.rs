@@ -46,6 +46,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
         bit_depth: 8,
         pixel_bits: 32,
         pages: 1,
+        unseen: Vec::new(),
         animated: false,
     })
 }

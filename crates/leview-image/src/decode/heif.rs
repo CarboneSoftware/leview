@@ -15,13 +15,7 @@ use crate::{Channels, colour, failure};
 
 pub fn decode(bytes: &[u8], format: FormatId) -> Result<Decoded, Error> {
     let library = LibHeif::new();
-    let mut context = HeifContext::new().map_err(from_heif)?;
-    let mut limits = context.security_limits();
-    limits.set_max_image_size_pixels(IMAGE_PIXELS);
-    limits.set_max_memory_block_size(IMAGE_WORKER_BYTES as u64 / 2);
-    limits.set_max_total_memory(IMAGE_WORKER_BYTES as u64 / 2);
-    context.set_security_limits(&limits).map_err(from_heif)?;
-    context.read_bytes(bytes).map_err(from_heif)?;
+    let context = open(bytes)?;
     let handle = context.primary_image_handle().map_err(from_heif)?;
     // The size once it is upright, which is how the library gives it.
     check_image_size(handle.width(), handle.height())?;
@@ -51,6 +45,53 @@ pub fn decode(bytes: &[u8], format: FormatId) -> Result<Decoded, Error> {
     let profile = profile(&handle, &image);
     // It is already upright: what its EXIF says about that does not count.
     finish(format, size, channels, samples, profile, 1, bit_depth)
+}
+
+/// Reads the structure of a file, and none of its pixels.
+fn open(bytes: &[u8]) -> Result<HeifContext<'_>, Error> {
+    let mut context = HeifContext::new().map_err(from_heif)?;
+    let mut limits = context.security_limits();
+    limits.set_max_image_size_pixels(IMAGE_PIXELS);
+    limits.set_max_memory_block_size(IMAGE_WORKER_BYTES as u64 / 2);
+    limits.set_max_total_memory(IMAGE_WORKER_BYTES as u64 / 2);
+    context.set_security_limits(&limits).map_err(from_heif)?;
+    context.read_bytes(bytes).map_err(from_heif)?;
+    Ok(context)
+}
+
+/// What a file says about its photo.
+#[derive(Default)]
+pub struct Blocks {
+    /// With the four bytes that go before it.
+    pub exif: Option<Vec<u8>>,
+    pub xmp: Option<Vec<u8>>,
+    /// It has another block that is too long.
+    pub is_partial: bool,
+}
+
+pub fn metadata(bytes: &[u8]) -> Result<Blocks, Error> {
+    /// More than any photo has.
+    const BYTES: usize = 1 << 20;
+    const BLOCKS: usize = 32;
+    let context = open(bytes)?;
+    let handle = context.primary_image_handle().map_err(from_heif)?;
+    let mut ids = [0; BLOCKS];
+    let count = handle.metadata_block_ids(&mut ids, 0);
+    let mut blocks = Blocks::default();
+    for id in ids.into_iter().take(count) {
+        if handle.metadata_size(id) > BYTES {
+            blocks.is_partial = true;
+            continue;
+        }
+        let is_exif = handle.metadata_type(id) == Some("Exif");
+        let is_xmp = handle.metadata_content_type(id) == Some("application/rdf+xml");
+        if is_exif {
+            blocks.exif = blocks.exif.or(handle.metadata(id).ok());
+        } else if is_xmp {
+            blocks.xmp = blocks.xmp.or(handle.metadata(id).ok());
+        }
+    }
+    Ok(blocks)
 }
 
 /// The pixels, without what the library leaves between rows and with the values of 10 or 12 bits spread over 16.

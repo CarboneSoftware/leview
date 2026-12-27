@@ -95,3 +95,17 @@ impl Element for Announced {
             .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{InteractiveElement, div};
+
+    use super::*;
+
+    #[test]
+    fn a_control_says_that_it_is_disabled() {
+        let mut node = accesskit::Node::new(accesskit::Role::TextInput);
+        disabled(div().id("field")).write_a11y_info(&mut node);
+        assert!(node.is_disabled());
+    }
+}

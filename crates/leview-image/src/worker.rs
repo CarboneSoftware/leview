@@ -4,11 +4,12 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use leview_core::ipc::{
-    Done, FRAME_SLOTS, HandleValue, ImageCommand, ImageEvent, ImageInfo, Outcome, PREFETCHED,
-    Reply, Request, SongInfo, read_message, write_message,
+    Done, ExportMetadata, FRAME_SLOTS, FrameInfo, HandleValue, ImageCommand, ImageEvent, ImageInfo,
+    Outcome, PREFETCHED, Reply, Request, SongInfo, read_message, write_message,
 };
 use leview_core::limits::{IMAGE_FILE_BYTES, check_file_size};
 use leview_core::picture::{self, Size};
@@ -18,7 +19,9 @@ use leview_win::shm::Canvas;
 use serde::Serialize;
 
 use crate::animate::Animation;
-use crate::decode::{Decoded, decode};
+use crate::decode::{Decoded, decode, frames};
+use crate::metadata::attached;
+use crate::metadata::saved::Original;
 use crate::render::Picture;
 use crate::song::{self, Tags};
 use crate::{failure, metadata};
@@ -68,6 +71,10 @@ pub fn run() -> io::Result<()> {
                     .map_err(Error::from)
                     .and_then(metadata::read),
             )?,
+            ImageCommand::Frame { index, section } => reply(id, worker.frame(index, section))?,
+            ImageCommand::ExportMetadata { width, height } => {
+                reply(id, worker.export_metadata([width, height]))?;
+            }
         }
     }
     Ok(())
@@ -101,6 +108,8 @@ struct Opened {
     picture: Picture,
     /// The file, if it is an animation: its frames are decoded while it plays.
     bytes: Option<Arc<Vec<u8>>>,
+    /// What goes with the picture if it is saved.
+    metadata: Original,
 }
 
 struct Prefetched {
@@ -122,10 +131,14 @@ impl ImageWorker {
         self.close();
         let bytes = read(process::receive_file(file)?)?;
         let decoded = decode(&bytes, &extension)?;
-        let info = describe(&decoded, fit);
+        let info = describe(&decoded, &bytes, fit);
         let mut canvas = Canvas::receive(section, picture::byte_length(info.rendered))?;
         draw_whole(&decoded.picture, info.rendered, canvas.bytes())?;
+        let format = info.format;
+        // Some broken files make a decoder panic, and their picture is already here.
+        let metadata = catch_unwind(AssertUnwindSafe(|| Original::read(&bytes, format)));
         self.open = Some(Opened {
+            metadata: metadata.unwrap_or_default(),
             info: info.clone(),
             picture: decoded.picture,
             bytes: info.animated.then(|| Arc::new(bytes)),
@@ -156,8 +169,9 @@ impl ImageWorker {
         while self.prefetched.len() >= PREFETCHED {
             self.prefetched.pop_front();
         }
-        let decoded = decode(&read(file)?, &extension)?;
-        let info = describe(&decoded, fit);
+        let bytes = read(file)?;
+        let decoded = decode(&bytes, &extension)?;
+        let info = describe(&decoded, &bytes, fit);
         let mut pixels = Vec::new();
         let length = picture::byte_length(info.rendered);
         pixels
@@ -200,6 +214,28 @@ impl ImageWorker {
         )?;
         self.animation = Some(animation);
         Ok(Done {})
+    }
+
+    fn frame(&self, index: u32, section: HandleValue) -> Result<FrameInfo, Error> {
+        let Opened { info, bytes, .. } = self.open.as_ref().ok_or_else(nothing_open)?;
+        let bytes = bytes
+            .as_ref()
+            .ok_or_else(|| failure(ErrorKind::Internal, "it does not move"))?;
+        let size = [info.width, info.height];
+        let mut canvas = Canvas::receive(section, picture::byte_length(size))?;
+        let picture = catch_unwind(AssertUnwindSafe(|| {
+            frames(bytes, info.format)?.picture(index)
+        }))
+        .unwrap_or_else(|_| Err(failure(ErrorKind::Damaged, "panic in a frame")))?;
+        draw_whole(&picture, size, canvas.bytes())?;
+        Ok(FrameInfo {
+            has_alpha: picture.is_transparent(),
+        })
+    }
+
+    fn export_metadata(&self, size: Size) -> Result<ExportMetadata, Error> {
+        let opened = self.open.as_ref().ok_or_else(nothing_open)?;
+        Ok(opened.metadata.for_size(size))
     }
 
     fn release(&self, slot: usize) {
@@ -259,7 +295,7 @@ fn nothing_open() -> Error {
     failure(ErrorKind::Internal, "no picture is open")
 }
 
-fn describe(decoded: &Decoded, fit: Size) -> ImageInfo {
+fn describe(decoded: &Decoded, bytes: &[u8], fit: Size) -> ImageInfo {
     let [width, height] = decoded.picture.size();
     ImageInfo {
         format: decoded.format,
@@ -270,6 +306,8 @@ fn describe(decoded: &Decoded, fit: Size) -> ImageInfo {
         has_alpha: decoded.picture.is_transparent(),
         pages: decoded.pages,
         animated: decoded.animated,
+        unseen: decoded.unseen.clone(),
+        attached: attached::find(bytes, decoded.format),
         rendered: picture::fitted([width, height], fit),
     }
 }

@@ -23,6 +23,8 @@ pub struct Section {
 impl Section {
     /// What a worker may do with it.
     pub(crate) const WRITE_ACCESS: u32 = FILE_MAP_READ.0 | FILE_MAP_WRITE.0;
+    /// The same, if it only has to see what another one wrote.
+    pub(crate) const READ_ACCESS: u32 = FILE_MAP_READ.0;
 
     /// Reserves `length` bytes, all zero.
     pub fn new(length: usize) -> io::Result<Self> {
@@ -128,6 +130,27 @@ impl Canvas {
     }
 }
 
+/// In a worker, a picture that it can only read.
+pub struct Lent {
+    view: View,
+    length: usize,
+}
+
+impl Lent {
+    /// Fails if the section has less than `length` bytes.
+    pub fn receive(section: HandleValue, length: usize) -> io::Result<Self> {
+        let section = receive(section)?;
+        let view = View::new(section.as_handle(), FILE_MAP_READ, length)?;
+        Ok(Self { view, length })
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: the view has `length` bytes and lives as long as the slice. Whoever wrote them has finished: the UI
+        // process lends a picture only after the answer of the worker that drew it.
+        unsafe { slice::from_raw_parts(self.view.start(), self.length) }
+    }
+}
+
 /// A section seen as memory of this process.
 struct View(MEMORY_MAPPED_VIEW_ADDRESS);
 
@@ -187,6 +210,16 @@ mod tests {
     }
 
     #[test]
+    fn a_lent_picture_is_what_was_written() {
+        let section = Section::new(8).unwrap();
+        let mut canvas = Canvas::receive(lend(&section), 8).unwrap();
+        canvas.bytes().copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let lent = Lent::receive(lend(&section), 8).unwrap();
+        drop((canvas, section));
+        assert_eq!(lent.bytes(), [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
     fn a_picture_is_copied_with_its_edges_repeated_around_it() {
         let section = Section::new(24).unwrap();
         let mut canvas = Canvas::receive(lend(&section), 24).unwrap();
@@ -221,6 +254,7 @@ mod tests {
         assert!(section.copy_bordered([32, 32]).is_ok());
         assert!(section.copy_bordered([32, 33]).is_err());
         assert!(Canvas::receive(lend(&section), 4097).is_err());
+        assert!(Lent::receive(lend(&section), 4097).is_err());
         assert!(Canvas::receive(section.handle.as_raw_handle() as u64 + 0xFFF0, 1).is_err());
     }
 }

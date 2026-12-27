@@ -10,7 +10,7 @@ use leview_core::viewport::Drawing;
 use super::*;
 use crate::i18n::Language;
 use crate::opening::testing::{Fakes, use_fake_files};
-use crate::ui::testing::{assert_announced, focused, press};
+use crate::ui::testing::{assert_announced, assert_read_with_the_keyboard, focused, press};
 use crate::ui::tokens::{Mode, STRONG, Theme, space};
 use crate::viewer::image::testing::{Shared, answer};
 use crate::windows::MIN_SIZE;
@@ -231,6 +231,26 @@ fn files_can_be_dropped_again_after_escape_in_the_dialog(cx: &mut TestAppContext
         assert_announced(cx, "Heading", "Drop a file here");
         assert_eq!(cx.windows().len(), 1);
     }
+}
+
+#[gpui::test]
+fn the_question_of_many_windows_is_read_with_the_keyboard_when_it_does_not_fit(
+    cx: &mut TestAppContext,
+) {
+    let (_, cx) = open(None, cx);
+    cx.simulate_resize(size(px(420.0), px(200.0)));
+    let files: Vec<_> = (0..12)
+        .map(|number| format!(r"C:\{number}\10x10.png"))
+        .collect();
+    let files: Vec<_> = files.iter().map(String::as_str).collect();
+    // A key, so that what follows is of the keyboard.
+    press_a_key(cx);
+    hold(&files, cx);
+    cx.simulate_event(FileDropEvent::Submit { position: OVER });
+    assert_read_with_the_keyboard(cx, "Open 12 windows?", &["Cancel", "Open 12 windows"]);
+    press(cx, "escape");
+    assert!(cx.debug_bounds("dialog").is_none());
+    assert_eq!(cx.windows().len(), 1);
 }
 
 #[gpui::test]

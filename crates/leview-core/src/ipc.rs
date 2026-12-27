@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::formats::FormatId;
 use crate::limits::MESSAGE_BYTES;
 use crate::picture::Size;
+use crate::save::ExportOptions;
 use crate::{Error, ErrorKind};
 
 /// A path as Windows has it, in UTF-16 units, because a name may not be valid Unicode.
@@ -137,6 +138,14 @@ pub enum ImageCommand {
     },
     /// Reads what an image says about itself besides its pixels, and nothing of what the worker has changes.
     Metadata { file: HandleValue },
+    /// Writes a frame of the open animation, whole and with its own size, in `section`.
+    Frame {
+        /// Its number in the file.
+        index: u32,
+        section: HandleValue,
+    },
+    /// Gives the metadata of the open file for a saved picture of this size, which is upright.
+    ExportMetadata { width: u32, height: u32 },
 }
 
 /// Sections in which the frames of an animation come.
@@ -175,8 +184,134 @@ pub struct ImageInfo {
     pub has_alpha: bool,
     pub pages: u32,
     pub animated: bool,
+    /// What the file has besides what is shown, each thing once.
+    pub unseen: Vec<Unseen>,
+    /// What a phone has left in it besides its picture, each thing once.
+    pub attached: Vec<Attached>,
     /// Size of what was written in the section.
     pub rendered: Size,
+}
+
+/// Something in a file that nobody sees in its picture, and that a new file in its place would not have (BR-02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unseen {
+    /// Those of an image editor.
+    Layers,
+    /// Channels that are not colours nor transparency, such as a selection that was saved.
+    Channels,
+    /// Pictures that are not a smaller copy of the one that is shown.
+    Pictures,
+}
+
+/// Something in a photo that is not seen in Leview, and that a file saved from it does not have. The user is told, and can
+/// replace the photo anyway.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Attached {
+    /// The short video of a photo that moves.
+    Video,
+    /// How much brighter each part is on a screen with more light.
+    Hdr,
+    /// How far each part is, with which some programs blur what is behind.
+    Depth,
+}
+
+/// A frame of an animation has been written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameInfo {
+    /// Whether something can be seen through it. The other frames may be different.
+    pub has_alpha: bool,
+}
+
+/// The metadata of an image, ready to be written in another file. Each block is empty if there is nothing to write.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportMetadata {
+    /// A TIFF without a picture.
+    #[serde(with = "hexadecimal")]
+    pub exif: Vec<u8>,
+    #[serde(with = "hexadecimal")]
+    pub xmp: Vec<u8>,
+    /// The records alone.
+    #[serde(with = "hexadecimal")]
+    pub iptc: Vec<u8>,
+    /// The texts of the format itself, with their names.
+    pub texts: Vec<(String, String)>,
+    /// The original has more than this, which is too long or cannot be understood.
+    pub is_partial: bool,
+}
+
+impl ExportMetadata {
+    /// The most bytes of each block, so that all of them fit in a message.
+    pub const EXIF_BYTES: usize = 65_000;
+    pub const XMP_BYTES: usize = 256 << 10;
+    pub const IPTC_BYTES: usize = 65_000;
+    /// The same for the texts, as they are in the message.
+    pub const TEXTS_BYTES: usize = 180 << 10;
+
+    /// Whether there is nothing that a file could keep.
+    pub fn is_empty(&self) -> bool {
+        self.exif.is_empty()
+            && self.xmp.is_empty()
+            && self.iptc.is_empty()
+            && self.texts.is_empty()
+            && !self.is_partial
+    }
+}
+
+/// Bytes as a text with two digits for each one, which is shorter than a list of numbers.
+mod hexadecimal {
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let digit = |value: u8| char::from(DIGITS[usize::from(value)]);
+        let text: String = bytes
+            .iter()
+            .flat_map(|byte| [digit(byte >> 4), digit(byte & 15)])
+            .collect();
+        serializer.serialize_str(&text)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+        let value = |digit: u8| char::from(digit).to_digit(16);
+        let byte = |[high, low]: &[u8; 2]| Some((value(*high)? << 4 | value(*low)?) as u8);
+        let bytes: Option<Vec<u8>> = pairs.iter().map(byte).collect();
+        bytes
+            .filter(|_| rest.is_empty())
+            .ok_or_else(|| D::Error::custom("they are not bytes"))
+    }
+}
+
+/// What an export worker can do. It does it once and ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum ExportCommand {
+    /// Encodes a picture and writes it in a file. Without one, it only says how large it would be.
+    Export {
+        /// The section with the picture, which has `size`. The worker only reads it.
+        pixels: HandleValue,
+        size: Size,
+        options: ExportOptions,
+        metadata: ExportMetadata,
+        file: Option<HandleValue>,
+    },
+}
+
+/// What an export worker says while it works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum ExportEvent {
+    Progress { percent: u8 },
+}
+
+/// The picture is encoded, and written if there was a file for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exported {
+    pub bytes: u64,
 }
 
 /// What the tags of a song say. The texts are in one line and never empty.
@@ -408,6 +543,20 @@ mod tests {
                 ImageCommand::Metadata { file: 12 },
                 r#"{"id":7,"cmd":"metadata","file":12}"#,
             ),
+            (
+                ImageCommand::Frame {
+                    index: 9,
+                    section: 16,
+                },
+                r#"{"id":7,"cmd":"frame","index":9,"section":16}"#,
+            ),
+            (
+                ImageCommand::ExportMetadata {
+                    width: 1600,
+                    height: 1200,
+                },
+                r#"{"id":7,"cmd":"export_metadata","width":1600,"height":1200}"#,
+            ),
         ] {
             let request = Request { id: 7, command };
             assert_eq!(serde_json::to_string(&request).unwrap(), text);
@@ -506,6 +655,68 @@ mod tests {
             assert_eq!(serde_json::to_string(&event).unwrap(), text);
             assert_eq!(serde_json::from_str::<MediaEvent>(text).unwrap(), event);
         }
+    }
+
+    #[test]
+    fn the_messages_of_a_save_are_those_of_the_architecture() {
+        let request = Request {
+            id: 1,
+            command: ExportCommand::Export {
+                pixels: 12,
+                size: [4032, 3024],
+                options: ExportOptions {
+                    format: FormatId::Jpeg,
+                    quality: 90,
+                    width: 1600,
+                    height: 1200,
+                },
+                metadata: ExportMetadata {
+                    exif: vec![0x4D, 0x0A, 0xFF],
+                    texts: vec![("Author".to_owned(), "Ana".to_owned())],
+                    ..ExportMetadata::default()
+                },
+                file: None,
+            },
+        };
+        let text = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            text,
+            r#"{"id":1,"cmd":"export","pixels":12,"size":[4032,3024],"options":{"format":"jpeg","quality":90,"width":1600,"height":1200},"metadata":{"exif":"4d0aff","xmp":"","iptc":"","texts":[["Author","Ana"]],"is_partial":false},"file":null}"#
+        );
+        let read: Request<ExportCommand> = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, request);
+        for broken in ["4d0", "4g", "ñ"] {
+            let text = text.replace("4d0aff", broken);
+            assert!(serde_json::from_str::<Request<ExportCommand>>(&text).is_err());
+        }
+        let event = ExportEvent::Progress { percent: 40 };
+        assert_eq!(
+            serde_json::to_string(&event).unwrap(),
+            r#"{"event":"progress","percent":40}"#
+        );
+    }
+
+    #[test]
+    fn the_largest_metadata_fits_in_a_message() {
+        // Each of these letters takes six bytes in a message, which is the most.
+        let text = "\u{1}".repeat(ExportMetadata::TEXTS_BYTES / 6);
+        let metadata = ExportMetadata {
+            exif: vec![0; ExportMetadata::EXIF_BYTES],
+            xmp: vec![0; ExportMetadata::XMP_BYTES],
+            iptc: vec![0; ExportMetadata::IPTC_BYTES],
+            texts: vec![(String::new(), text)],
+            is_partial: true,
+        };
+        let reply = Reply {
+            id: u64::MAX,
+            outcome: Outcome::Ok(metadata),
+        };
+        let mut line = Vec::new();
+        write_message(&mut line, &reply).unwrap();
+        // With room for the rest of the order of a save.
+        assert!(line.len() + 1000 < MESSAGE_BYTES);
+        let read: Reply<ExportMetadata> = read_message(&mut line.as_slice()).unwrap().unwrap();
+        assert_eq!(read, reply);
     }
 
     #[test]

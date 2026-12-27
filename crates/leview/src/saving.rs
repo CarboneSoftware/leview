@@ -1,0 +1,319 @@
+//! The UI side of a save: starts an export worker for each one, puts the file in its place when it is whole, and leaves
+//! nothing if it fails or is cancelled (architecture, sections 5.3 and 5.8).
+//!
+//! It depends only on `workers`, so that `tests/saving.rs` can use it with real workers.
+
+use std::fs::File;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+use futures_channel::{mpsc as stream, oneshot};
+use leview_core::ipc::{
+    ExportCommand, ExportEvent, ExportMetadata, Exported, Reply, Request, write_message,
+};
+use leview_core::limits::EXPORT_WORKER_BYTES;
+use leview_core::save::ExportOptions;
+use leview_core::{Error, ErrorKind, trace};
+use leview_win::file::FileId;
+use leview_win::locale::Regional;
+use leview_win::process::{Confinement, Pipes, Worker};
+use leview_win::sandbox::Sandbox;
+use leview_win::save_file::{self, NewFile, Place};
+use serde::Deserialize;
+
+use super::workers::{Pending, Picture, listen};
+
+/// Processor time without any news after which a worker is taken as lost. The slowest format says nothing until it has
+/// finished, and the largest picture takes it about half of this.
+const PATIENCE: Duration = Duration::from_secs(120);
+/// How often it is looked at whether somebody still waits.
+const STEP: Duration = Duration::from_millis(50);
+
+/// What is saved, and how. Whatever was done to the picture is already in it.
+#[derive(Clone)]
+pub struct Order {
+    pub picture: Arc<Picture>,
+    pub options: ExportOptions,
+    pub metadata: ExportMetadata,
+}
+
+/// Where it is saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub path: PathBuf,
+    pub place: Place,
+    /// The file that a copy must never touch.
+    pub original: Option<FileId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Saved {
+    Done {
+        /// The file that was there before, with another name, if Windows did not let it be deleted.
+        leftover: Option<PathBuf>,
+    },
+    /// Windows failed halfway: the file that was there and the new one are whole, with these names, and neither has its
+    /// own.
+    Aside {
+        old: PathBuf,
+        new: PathBuf,
+        /// Without it, nobody could look at how they are.
+        is_certain: bool,
+    },
+    /// Nothing was touched: this file is there, and the user has to say what to do with it.
+    Taken(FileId),
+    /// Nothing was touched: the copy would have been written over its original.
+    IsOriginal,
+    /// Nothing was touched, because the user did not want it any more.
+    Cancelled,
+}
+
+#[cfg(test)]
+impl Saved {
+    /// Everything is as it should be.
+    pub const DONE: Self = Self::Done { leftover: None };
+}
+
+/// Who follows a save. When it goes away, the save is cancelled.
+pub struct Follower {
+    cancelled: Arc<AtomicBool>,
+}
+
+/// How much is done, from 0 to 100.
+pub type Progress = stream::UnboundedReceiver<u8>;
+
+/// The other side of it.
+pub struct Followed {
+    cancelled: Arc<AtomicBool>,
+    progress: stream::UnboundedSender<u8>,
+}
+
+/// The two sides of a save.
+pub fn follow() -> (Follower, Progress, Followed) {
+    let cancelled = Arc::<AtomicBool>::default();
+    let (sender, progress) = stream::unbounded();
+    let followed = Followed {
+        cancelled: cancelled.clone(),
+        progress: sender,
+    };
+    (Follower { cancelled }, progress, followed)
+}
+
+impl Follower {
+    /// Asks it to stop. It has not stopped until it says how it ended.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Follower {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+impl Followed {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    pub fn tell(&self, percent: u8) {
+        // Whoever follows it may look only at how it ends.
+        let _ = self.progress.unbounded_send(percent.min(100));
+    }
+}
+
+/// Who saves the images. The tests of the interface use another one.
+pub trait Saver: Send + Sync {
+    /// How the user writes numbers.
+    fn regional(&self) -> Pending<Regional>;
+    /// Which file has that name, if there is one.
+    fn look(&self, path: PathBuf) -> Pending<Option<FileId>>;
+    /// How many bytes a file would have. If nobody waits for it any more, it stops.
+    fn estimate(&self, order: Order) -> Pending<u64>;
+    fn save(&self, order: Order, target: Target, followed: Followed) -> Pending<Saved>;
+}
+
+/// Saves with processes of `program` in that sandbox.
+pub struct Exporter {
+    program: PathBuf,
+    sandbox: Sandbox,
+}
+
+impl Exporter {
+    pub fn new(program: PathBuf, sandbox: Sandbox) -> Self {
+        Self { program, sandbox }
+    }
+}
+
+impl Saver for Exporter {
+    fn regional(&self) -> Pending<Regional> {
+        in_thread(|_| Ok(Regional::of_user()))
+    }
+
+    fn look(&self, path: PathBuf) -> Pending<Option<FileId>> {
+        in_thread(move |_| Ok(save_file::identify(&path)?))
+    }
+
+    fn estimate(&self, order: Order) -> Pending<u64> {
+        let (program, sandbox) = (self.program.clone(), self.sandbox);
+        in_thread(move |is_needless| {
+            let bytes = export(&program, sandbox, &order, None, is_needless, &|_| {})?;
+            // Nobody receives this one.
+            bytes.ok_or_else(|| Error::new(ErrorKind::Internal, "it was cancelled"))
+        })
+    }
+
+    fn save(&self, order: Order, target: Target, followed: Followed) -> Pending<Saved> {
+        let (program, sandbox) = (self.program.clone(), self.sandbox);
+        in_thread(move |_| {
+            let saved = save(&program, sandbox, &order, &target, &followed);
+            match &saved {
+                Ok(Saved::Done { .. }) => trace::event("saved"),
+                Ok(Saved::Aside { .. }) => trace::event("save_aside"),
+                Ok(Saved::Cancelled) => trace::event("save_cancelled"),
+                Ok(Saved::Taken(_) | Saved::IsOriginal) => trace::event("save_stopped"),
+                Err(error) => trace::failure("save_failed", error),
+            }
+            saved
+        })
+    }
+}
+
+/// Runs what waits for the disk or for a process in a thread of its own. `work` is told how to know whether nobody
+/// waits for it any more.
+fn in_thread<T: Send + 'static>(
+    work: impl FnOnce(&dyn Fn() -> bool) -> Result<T, Error> + Send + 'static,
+) -> Pending<T> {
+    let (sender, pending) = oneshot::channel();
+    // If there is no thread, the answer never arrives, which is an error.
+    let _ = thread::Builder::new()
+        .name("saving".to_owned())
+        .spawn(move || {
+            let result = work(&|| sender.is_canceled());
+            let _ = sender.send(result);
+        });
+    pending
+}
+
+fn save(
+    program: &std::path::Path,
+    sandbox: Sandbox,
+    order: &Order,
+    target: &Target,
+    followed: &Followed,
+) -> Result<Saved, Error> {
+    // It may be the original by another path, which only Windows knows.
+    let is_original = |there: Option<FileId>| {
+        let original = target.original.zip(there);
+        original.is_some_and(|(original, there)| original.is_same_file(&there))
+    };
+    if is_original(save_file::identify(&target.path)?) {
+        return Ok(Saved::IsOriginal);
+    }
+    let new = NewFile::create(&target.path)?;
+    let is_cancelled = || followed.is_cancelled();
+    let written = export(
+        program,
+        sandbox,
+        order,
+        Some(new.file()?),
+        &is_cancelled,
+        &|percent| followed.tell(percent),
+    )?;
+    if written.is_none() || is_cancelled() {
+        return Ok(Saved::Cancelled);
+    }
+    Ok(match new.finish(target.place)? {
+        save_file::Outcome::Done { leftover } => Saved::Done { leftover },
+        save_file::Outcome::Aside {
+            old,
+            new,
+            is_certain,
+        } => Saved::Aside {
+            old,
+            new,
+            is_certain,
+        },
+        save_file::Outcome::Taken(there) if is_original(Some(there)) => Saved::IsOriginal,
+        save_file::Outcome::Taken(there) => Saved::Taken(there),
+    })
+}
+
+/// A line of the worker.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Message {
+    Event(ExportEvent),
+    Reply(Reply<Exported>),
+}
+
+/// Has a new process write a picture in a file, or only say how large it would be. Nothing if it was cancelled. When it
+/// returns, the process has ended.
+fn export(
+    program: &std::path::Path,
+    sandbox: Sandbox,
+    order: &Order,
+    file: Option<&File>,
+    is_cancelled: &dyn Fn() -> bool,
+    tell: &dyn Fn(u8),
+) -> Result<Option<u64>, Error> {
+    if is_cancelled() {
+        return Ok(None);
+    }
+    let trace = trace::file();
+    let confinement = Confinement {
+        memory: EXPORT_WORKER_BYTES,
+        sandbox: Some(sandbox),
+        trace: trace.as_ref(),
+    };
+    let (worker, Pipes { requests, replies }) = Worker::start(program, "export", &confinement)?;
+    let mut requests = requests;
+    let request = Request {
+        id: 1,
+        command: ExportCommand::Export {
+            pixels: worker.lend_section(&order.picture.section)?,
+            size: order.picture.size,
+            options: order.options,
+            metadata: order.metadata.clone(),
+            file: file.map(|file| worker.give_output(file)).transpose()?,
+        },
+    };
+    write_message(&mut requests, &request)?;
+    let (sender, lines) = mpsc::channel();
+    listen(replies, move |line| sender.send(line).is_ok())?;
+
+    let lost = |reason: &str| Err(Error::new(ErrorKind::Internal, reason));
+    let mut heard = Duration::ZERO;
+    let result = loop {
+        if is_cancelled() {
+            break Ok(None);
+        }
+        match lines.recv_timeout(STEP) {
+            Ok(Some(line)) => match serde_json::from_slice(&line) {
+                Ok(Message::Event(ExportEvent::Progress { percent })) => {
+                    heard = worker.processor_time().unwrap_or_default();
+                    tell(percent);
+                }
+                Ok(Message::Reply(reply)) if reply.id == request.id => {
+                    break Result::from(reply.outcome).map(|exported| Some(exported.bytes));
+                }
+                _ => break lost("the reply makes no sense"),
+            },
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => break lost("the worker crashed"),
+            Err(RecvTimeoutError::Timeout) => {
+                let now = worker.processor_time().unwrap_or_default();
+                if now.saturating_sub(heard) > PATIENCE {
+                    break lost("the worker does not finish");
+                }
+            }
+        }
+    };
+    // It has the file open until it ends.
+    worker.end();
+    result
+}

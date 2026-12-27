@@ -166,6 +166,14 @@ fn with_heif(folder: &Path, work: &Path, from: &Originals) -> anyhow::Result<()>
         };
         write("sample", &Heif::of(code(card, 8)?))?;
         write("deep", &Heif::of(code(card, 10)?))?;
+        // It says how and where it was taken.
+        write(
+            "details",
+            &Heif {
+                exif: Some(crate::info::photo_exif(-40.6512, -71.4087)),
+                ..Heif::of(code(card, 8)?)
+            },
+        )?;
         // Lies down in the file. A quarter of a turn to the right makes it upright.
         write(
             "rotated",

@@ -305,3 +305,106 @@ fn a_cut_file_of_any_format_is_damaged() {
         );
     }
 }
+
+/// BR-02: a new file in its place would not have it.
+#[test]
+fn what_a_tiff_has_besides_its_picture_is_known() {
+    use ::tiff::encoder::{TiffEncoder, colortype::RGB8};
+    use ::tiff::tags::{ExtraSamples, Tag};
+    use leview_core::ipc::Unseen;
+
+    #[derive(Default)]
+    struct More<'a> {
+        layers: Option<&'a [u8]>,
+        /// What each of the other pictures says that it is.
+        others: Vec<Option<u32>>,
+        channel: Option<ExtraSamples>,
+    }
+    let unseen = |more: More| {
+        let mut file = std::io::Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut file).unwrap();
+        let mut places = Vec::new();
+        for kind in more.others {
+            let mut other = encoder.extra_directory().unwrap();
+            other.write_tag(Tag::ImageWidth, 1_u32).unwrap();
+            if let Some(kind) = kind {
+                other.write_tag(Tag::NewSubfileType, kind).unwrap();
+            }
+            places.push(other.finish_with_offsets().unwrap().offset);
+        }
+        let mut image = encoder.new_image::<RGB8>(2, 2).unwrap();
+        if let Some(layers) = more.layers {
+            let tag = Tag::Unknown(37_724);
+            image.encoder().write_tag(tag, layers).unwrap();
+        }
+        if !places.is_empty() {
+            let tag = Tag::Unknown(330);
+            image.encoder().write_tag(tag, &places[..]).unwrap();
+        }
+        let mut channels = 3;
+        if let Some(kind) = more.channel {
+            image.extra_samples(&[kind]).unwrap();
+            channels = 4;
+        }
+        image.write_data(&vec![200; 4 * channels]).unwrap();
+        decode(&file.into_inner(), "").unwrap().unseen
+    };
+    let none: [Unseen; 0] = [];
+    assert_eq!(unseen(More::default()), none);
+    let name = b"Adobe Photoshop Document Data Block\0";
+    let layers = [&name[..], b"8BIMLayr"].concat();
+    for (more, expected) in [
+        (
+            More {
+                layers: Some(name),
+                ..More::default()
+            },
+            None,
+        ),
+        (
+            More {
+                layers: Some(&layers),
+                ..More::default()
+            },
+            Some(Unseen::Layers),
+        ),
+        // Two smaller copies.
+        (
+            More {
+                others: vec![Some(1), Some(1)],
+                ..More::default()
+            },
+            None,
+        ),
+        (
+            More {
+                others: vec![Some(1), None],
+                ..More::default()
+            },
+            Some(Unseen::Pictures),
+        ),
+        (
+            More {
+                others: vec![Some(0)],
+                ..More::default()
+            },
+            Some(Unseen::Pictures),
+        ),
+        (
+            More {
+                channel: Some(ExtraSamples::Unspecified),
+                ..More::default()
+            },
+            Some(Unseen::Channels),
+        ),
+        (
+            More {
+                channel: Some(ExtraSamples::UnassociatedAlpha),
+                ..More::default()
+            },
+            None,
+        ),
+    ] {
+        assert_eq!(unseen(more), expected.into_iter().collect::<Vec<_>>());
+    }
+}

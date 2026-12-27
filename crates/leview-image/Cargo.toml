@@ -1,6 +1,6 @@
 [package]
 name = "leview-image"
-description = "The image worker of Leview: reads image files and draws their pixels"
+description = "The image and export workers of Leview: they read image files, draw their pixels and write new ones"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -29,6 +29,7 @@ image = { workspace = true, features = [
     "tga",
     "webp",
 ] }
+jpeg-encoder.workspace = true
 jpeg2k.workspace = true
 jxl-grid.workspace = true
 jxl-oxide.workspace = true
@@ -36,9 +37,11 @@ kamadak-exif.workspace = true
 leview-core.workspace = true
 leview-win.workspace = true
 libheif-rs.workspace = true
+libwebp-sys.workspace = true
 lofty.workspace = true
 memchr.workspace = true
 moxcms.workspace = true
+png.workspace = true
 resvg = { workspace = true, features = ["memmap-fonts", "raster-images", "system-fonts", "text"] }
 roxmltree.workspace = true
 serde.workspace = true

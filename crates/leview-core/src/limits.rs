@@ -10,6 +10,8 @@ pub const IMAGE_SIDE: u32 = 65_535;
 pub const IMAGE_PIXELS: u64 = 1 << 28;
 /// Memory of an image worker.
 pub const IMAGE_WORKER_BYTES: usize = 3 << 30;
+/// Memory of an export worker, besides the picture that it is lent.
+pub const EXPORT_WORKER_BYTES: usize = 3 << 30;
 /// Memory of a media worker. mpv keeps up to 150 MB of the file ahead, and an 8K video needs large frames.
 pub const MEDIA_WORKER_BYTES: usize = 4 << 30;
 /// A message between processes, with its end of line.

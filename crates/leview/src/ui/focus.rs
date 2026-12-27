@@ -1,6 +1,11 @@
 //! Keyboard focus: a stable handle for each control and the ring that shows it.
 
-use gpui::{App, Div, ElementId, FocusHandle, InteractiveElement, Styled, Window, div, px};
+use std::cell::RefCell;
+
+use gpui::{
+    App, Bounds, Div, ElementId, FocusHandle, Global, InteractiveElement, ParentElement, Pixels,
+    Styled, WeakFocusHandle, Window, canvas, div, px,
+};
 
 use super::tokens::{Theme, space};
 
@@ -39,6 +44,17 @@ pub fn focus_handle(
         .tab_index(order as isize)
 }
 
+/// Where the last ring was drawn, and around what. What scrolls uses it to keep the ring in sight.
+#[derive(Default)]
+pub struct RingPlace(RefCell<Option<(WeakFocusHandle, Bounds<Pixels>)>>);
+
+impl Global for RingPlace {}
+
+/// The ring that was drawn since the last time.
+pub fn take_ring(cx: &App) -> Option<(WeakFocusHandle, Bounds<Pixels>)> {
+    cx.global::<RingPlace>().0.take()
+}
+
 /// The ring around a control, or nothing if the keyboard did not focus it.
 ///
 /// It is a child of the control, which must be positioned `relative`. `outset` is the distance from the
@@ -52,6 +68,13 @@ pub fn focus_ring(
     cx: &App,
 ) -> Option<Div> {
     (focus.is_focused(window) && window.last_input_was_keyboard()).then(|| {
+        let focus = focus.downgrade();
+        let place = canvas(
+            move |bounds, _, cx| {
+                cx.global::<RingPlace>().0.replace(Some((focus, bounds)));
+            },
+            |_, (), _, _| {},
+        );
         div()
             .debug_selector(|| "focus-ring".to_owned())
             .absolute()
@@ -59,5 +82,6 @@ pub fn focus_ring(
             .rounded(px(radius))
             .border(px(WIDTH))
             .border_color(Theme::of(cx).colours.text)
+            .child(place.absolute().inset(px(-WIDTH)))
     })
 }

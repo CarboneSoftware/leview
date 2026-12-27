@@ -51,7 +51,9 @@ impl ColourPicker {
                 _code: cx.subscribe(&code, |this: &mut Self, _, event, cx| match event {
                     FieldEvent::Changed => this.read_code(cx),
                     // What is not a colour goes away.
-                    FieldEvent::Done | FieldEvent::Cancelled => this.write_code(cx),
+                    FieldEvent::Done | FieldEvent::Entered | FieldEvent::Cancelled => {
+                        this.write_code(cx);
+                    }
                 }),
                 code,
                 focus: cx.focus_handle().tab_stop(true),

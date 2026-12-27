@@ -7,6 +7,9 @@ pub mod workers;
 #[path = "../../src/media_worker.rs"]
 pub mod media_worker;
 
+#[path = "../../src/saving.rs"]
+pub mod saving;
+
 use std::future::Future;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -22,6 +25,8 @@ use futures_channel::mpsc::Receiver;
 use leview_core::ipc::{MediaCommand, MediaEvent, WidePath};
 use leview_win::sandbox::{Sandbox, Trial};
 use media_worker::{MediaWorker, News, Plays};
+use saving::Exporter;
+use sha2::{Digest, Sha256};
 use workers::{Frame, Frames, ImageWorker, Opened, Pending};
 
 pub const STAGE: [u32; 2] = [1280, 756];
@@ -39,6 +44,13 @@ impl Deref for Confined {
 
     fn deref(&self) -> &ImageWorker {
         &self.worker
+    }
+}
+
+impl Confined {
+    /// Saves in the same sandbox.
+    pub fn exporter(&self) -> Exporter {
+        Exporter::new(self._trial.program().to_owned(), Sandbox::new(false))
     }
 }
 
@@ -97,10 +109,33 @@ pub fn open(worker: &ImageWorker, name: &str) -> Result<Opened, Error> {
     wait(worker.open(fixture(name), STAGE))
 }
 
+/// A mark of the contents of a file: another one has another mark.
+pub fn mark(path: &Path) -> String {
+    let digest = Sha256::digest(std::fs::read(path).unwrap());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The names in a folder, in order.
+pub fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 /// The next frame of an animation, or nothing if it has ended.
 pub fn next_frame(frames: &mut Frames) -> Option<Frame> {
     block_on(frames.recv(), LIMIT)
         .expect("an animation without frames in a minute")
+        .ok()
+}
+
+/// The next thing that is said, or nothing if there are no more.
+pub fn next<T>(news: &mut futures_channel::mpsc::UnboundedReceiver<T>) -> Option<T> {
+    block_on(news.recv(), LIMIT)
+        .expect("nothing is said in a minute")
         .ok()
 }
 

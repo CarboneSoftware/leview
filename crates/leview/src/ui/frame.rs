@@ -217,7 +217,11 @@ impl WindowControl {
                 }
             }
             Self::Maximise => window.zoom_window(),
-            Self::Close => window.remove_window(),
+            // As Alt+F4 does, because the window may have to ask something first.
+            Self::Close => match native_handle(window) {
+                Some(handle) => leview_win::window::close(handle),
+                None => window.remove_window(),
+            },
         }
     }
 }

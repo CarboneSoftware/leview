@@ -16,7 +16,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 08 Information panel | done | pass | pass | review: general, security; 1 review round, 2 test rounds (no criterion failed; 3 review findings fixed in between, without a new review). Panel visible in 19 to 33 ms. Whole end-to-end suite 75 of 75 in 1142 s; after the fixes only information, play_video and browse, 31 of 31 |
 | 09 Remaining formats and sandbox | done | pass | pass | review: general, security; 2 review rounds (1 fix), 1 test round. FR-05/AC-1 not checked on a clean Windows: the user has none. Bench medians: image 377 ms closed, 343 ms with a window open, 159 MB. Installer 115.6 MB. Whole end-to-end suite 78 of 78; two tests added later passed apart |
 | 10 File actions | done | pass | pass | review: general only; 2 review rounds (1 fix), and two small fixes after the second without a new review; 1 test round. Whole end-to-end suite 83 of 85: the 2 failures are of other phases, had the window of the Claude app in the way, and passed when run alone |
-| 11 Save, convert and resize | pending | — | — | |
+| 11 Save, convert and resize | done | pass | pass | review: general only; 3 review rounds (2 fixes), then a review of the fix of the dialogs, whose blocking finding was fixed without another review; 2 test rounds (1 fix). A 12-megapixel photo is saved in 0.35 s (JPEG), 1.3 s (WebP) and about 2 s (PNG, TIFF). Bench: image 389 ms closed, 354 ms with a window open, 160 MB. Whole end-to-end suite 95 of 96 in 22 min 45 s; the failure was fixed, and afterwards only the tests that open dialogs ran, 39 of 39 |
 | 12 Image editor | pending | — | — | |
 | 13 Draw, text and shapes | pending | — | — | |
 | 14 Pixelate and print | pending | — | — | |
@@ -133,6 +133,18 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 10: texts that the design does not have were written in both languages: "File copied", "... was deleted permanently", and the failures with their reasons.
 - 10: a file that cannot be opened has only Show in folder. A video that could not be deleted after it was let go of is opened again at the same point.
 - 10: `recycle::TrialFolder` of leview-win is public only for the tests, which remove from the Recycle Bin the items of their own folders and no others.
+- 11: `jpeg-encoder` 0.7.1 (MIT or Apache-2.0, and IJG, which the FSF lists as compatible with the GPL) instead of `turbojpeg`, which needs CMake and NASM; `libwebp-sys` 0.14.5 (libwebp 1.6.0), only its encoder; `png` directly. The metadata is written by own code with limits instead of `little_exif` and `img-parts`.
+- 11: the user decided that a photo with an attached video or HDR data warns and can be replaced (exception to BR-02). The same was applied to depth maps, and the user was told. Detection was tested with generated samples only, not with real photos of phones.
+- 11: replacing is also unavailable for a TIFF with layers, hidden channels or hidden pictures, and when a format other than the original's is chosen (the design leaves it enabled).
+- 11: limits of the metadata: EXIF and IPTC up to 65,000 bytes, XMP up to 256 KB, or about 64 KB in a JPEG. The dialog says when some metadata will not be saved. Not said: IPTC lost in PNG and WebP, and the Photoshop resources block of a TIFF (clipping paths and guides).
+- 11: small previews are removed from the metadata, and focus-area points are not carried over.
+- 11: the image worker has the command `frame`, `export_metadata` also returns the texts of PNG, GIF and JPEG comments, and `ImageInfo` has `unseen` and `attached`. The export worker runs in the same sandbox and gets no EditDoc until phase 12.
+- 11: a copy can never be written over its own original, also by another path. If the original changed since it was opened, the question says so.
+- 11: if Windows fails halfway while replacing, both files are kept and the dialog names them.
+- 11: the close button of every window sends the normal close message, so that it can ask first.
+- 11: every dialog scrolls to the control that has the keyboard and shows a slim bar while there is more; a text that does not fit is a Tab stop. Enter does not accept from it if the main button deletes or overwrites. The design has no scroll bar for dialogs.
+- 11: WebP is limited to 16,383 px per side, and its progress barely moves while encoding.
+- 11: texts that the design does not have were written in both languages.
 
 ## Non-blocking review notes
 
@@ -184,4 +196,10 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 10 (test): not checked: Show in folder in File Explorer itself (Arke replaces it on this computer, and there the file was selected), a real network drive or a USB drive without a bin, the Windows warning for an oversized file, pasting a large photo or into an editor other than Paint, and the deletion of a read-only file on a FAT drive.
 - 10 (test): once, More did not show its menu when it was opened through UI Automation; not explained.
 - 10 (test): end-to-end tests fail if another window covers Leview. In the whole run, `a_long_animation_takes_no_more_memory_with_each_frame` and `a_file_opens_once_wherever_it_is_dropped` failed for that reason.
+- 11: `crates/leview-win/src/save_file.rs` (`put_back`) — if Windows reported an error after both renames were done, the dialog would name a temporary file that does not exist. Nothing would be lost.
+- 11: a worker stuck without using the processor (a slow network drive) keeps the save buttons disabled while it lasts; Cancel works.
+- 11: at 480 x 400, three long notices about losses do not fit at once; they scroll, and saving stays enabled.
+- 11 (test): a picture with a path of about 260 characters, opened through `\\localhost`, could not be deleted: "It is no longer here", although it was. It looks like the path limit of Windows in the deletion of phase 10. Seen once, not investigated.
+- 11 (test): not checked: a really full drive (simulated), FAT or exFAT, a real network server, an image near the memory limit, a real screen reader, the folder picker behind "Change…", Show in folder after a save, and the first-run offer on screen after the change of the dialogs.
+- 11: for phases 12 and 13, Direct2D and DirectWrite have not been tried in the sandbox of the export worker, where fonts installed only for the user are missing and dynamic code is forbidden.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

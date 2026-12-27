@@ -5,26 +5,14 @@ mod limit;
 mod trial;
 
 use std::cell::{Cell, RefCell};
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io;
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::AsHandle;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{
-    E_ABORT, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
-};
-use windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
-    FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
-    FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-    FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileDispositionInfo,
-    FileDispositionInfoEx, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    SetFileInformationByHandle,
-};
+use windows::Win32::Foundation::E_ABORT;
+use windows::Win32::Storage::FileSystem::{DELETE, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::{
     COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_ACCESSDENIED_READONLY,
@@ -37,9 +25,11 @@ use windows::Win32::UI::Shell::{
 use windows::core::{HRESULT, PCWSTR, Ref, implement};
 
 pub use self::trial::TrialFolder;
+pub use crate::file::FileId;
 
+use crate::file::{id_of, mark_as_deleted, open_link};
 use crate::link::in_apartment;
-use crate::{raw, wide};
+use crate::wide;
 
 /// Where a file that is deleted goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,14 +37,6 @@ pub enum Fate {
     RecycleBin,
     /// Nobody can bring it back.
     Nowhere,
-}
-
-/// Which file a path was, so that another one that takes its name, or a change in it, is noticed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FileId {
-    drive: u64,
-    number: [u8; 16],
-    written: u64,
 }
 
 /// What the user is told before a file is deleted.
@@ -87,8 +69,8 @@ pub fn destroy(path: &Path, file: FileId) -> io::Result<Outcome> {
     // From here on no other file can take its place.
     let access = DELETE | FILE_READ_ATTRIBUTES;
     // The last right is only for the files that are read-only in some drives, and there may be no permission for it.
-    let open = match open(path, (access | FILE_WRITE_ATTRIBUTES).0) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => open(path, access.0)?,
+    let open = match open_link(path, (access | FILE_WRITE_ATTRIBUTES).0) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => open_link(path, access.0)?,
         open => open?,
     };
     if id_of(&open)? != file {
@@ -101,129 +83,7 @@ pub fn destroy(path: &Path, file: FileId) -> io::Result<Outcome> {
 /// Whether a file could be deleted now, and if not, why. It is an error if a program has it open and does not let the
 /// others delete it.
 pub fn check(path: &Path) -> io::Result<()> {
-    open(path, DELETE.0).map(|_| ())
-}
-
-/// Opens a file, or the link itself if it is one, without getting in the way of anybody.
-fn open(path: &Path, access: u32) -> io::Result<File> {
-    OpenOptions::new()
-        .access_mode(access)
-        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(path)
-}
-
-fn id_of(file: &File) -> io::Result<FileId> {
-    let written = file.metadata()?.last_write_time();
-    let mut id = FILE_ID_INFO::default();
-    // SAFETY: the handle is open, and Windows is told the size of the structure.
-    let known = unsafe {
-        GetFileInformationByHandleEx(
-            raw(file.as_handle()),
-            FileIdInfo,
-            (&raw mut id).cast(),
-            size_of_val(&id) as u32,
-        )
-    };
-    if known.is_ok() {
-        return Ok(FileId {
-            drive: id.VolumeSerialNumber,
-            number: id.FileId.Identifier,
-            written,
-        });
-    }
-    // Some drives, such as those of the network, only have the older number.
-    let mut old = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the handle is open, and the structure is of the type that Windows writes.
-    unsafe { GetFileInformationByHandle(raw(file.as_handle()), &mut old)? };
-    let number = u128::from(old.nFileIndexHigh) << 32 | u128::from(old.nFileIndexLow);
-    Ok(FileId {
-        drive: old.dwVolumeSerialNumber.into(),
-        number: number.to_le_bytes(),
-        written,
-    })
-}
-
-/// It goes away when it is closed, also if it is read-only: that is about its contents, and the user has been asked.
-fn mark_as_deleted(file: &File) -> io::Result<()> {
-    // Its name is free at once, even if others still have the file open.
-    let at_once = FILE_DISPOSITION_INFO_EX {
-        Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
-            FILE_DISPOSITION_FLAG_DELETE.0
-                | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0
-                | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0,
-        ),
-    };
-    // SAFETY: the structure is that of the class.
-    let Err(error) = (unsafe { set(file, FileDispositionInfoEx, &at_once) }) else {
-        return Ok(());
-    };
-    // Not every drive has it.
-    let is_unknown = [
-        ERROR_INVALID_FUNCTION,
-        ERROR_INVALID_PARAMETER,
-        ERROR_NOT_SUPPORTED,
-    ]
-    .iter()
-    .any(|code| error.code() == code.to_hresult());
-    if is_unknown {
-        mark_as_deleted_plainly(file)
-    } else {
-        Err(error.into())
-    }
-}
-
-/// The same for the drives that only have the older way, which refuses the files that are read-only.
-fn mark_as_deleted_plainly(file: &File) -> io::Result<()> {
-    let attributes = file.metadata()?.file_attributes();
-    let set_attributes = |attributes: u32| {
-        // The times that are zero stay as they are.
-        let info = FILE_BASIC_INFO {
-            FileAttributes: attributes,
-            ..Default::default()
-        };
-        // SAFETY: the structure is that of the class.
-        unsafe { set(file, FileBasicInfo, &info) }
-    };
-    let is_read_only = attributes & FILE_ATTRIBUTE_READONLY.0 != 0;
-    if is_read_only {
-        // Without any other, it needs this one: zero would change nothing.
-        let others = attributes & !FILE_ATTRIBUTE_READONLY.0;
-        set_attributes(if others == 0 {
-            FILE_ATTRIBUTE_NORMAL.0
-        } else {
-            others
-        })?;
-    }
-    let plain = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // SAFETY: the structure is that of the class.
-    let result = unsafe { set(file, FileDispositionInfo, &plain) };
-    if result.is_err() && is_read_only {
-        // The first error is the one that matters.
-        let _ = set_attributes(attributes);
-    }
-    Ok(result?)
-}
-
-/// Changes something of an open file.
-///
-/// # Safety
-///
-/// `info` has to be the structure of that class.
-unsafe fn set<T>(
-    file: &File,
-    class: FILE_INFO_BY_HANDLE_CLASS,
-    info: &T,
-) -> windows::core::Result<()> {
-    // SAFETY: the handle is open, and Windows is told the size of the structure, which is the right one.
-    unsafe {
-        SetFileInformationByHandle(
-            raw(file.as_handle()),
-            class,
-            (&raw const *info).cast(),
-            size_of::<T>() as u32,
-        )
-    }
+    open_link(path, DELETE.0).map(|_| ())
 }
 
 /// Also returns the item of the Recycle Bin, which only the tests need.
@@ -312,7 +172,7 @@ fn operate(path: PathBuf, expected: Option<FileId>) -> io::Result<Ran> {
 
 /// Which file is there now and where it would go. `is_for_bin` is what Windows says.
 fn judge(path: &Path, is_for_bin: bool) -> io::Result<Judged> {
-    let file = open(path, FILE_READ_ATTRIBUTES.0)?;
+    let file = open_link(path, FILE_READ_ATTRIBUTES.0)?;
     let is_kept = is_for_bin && limit::fits(&file, file.metadata()?.file_size());
     Ok(Judged {
         fate: if is_kept {
@@ -508,10 +368,16 @@ fn reason(error: HRESULT) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsHandle;
+
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ};
     use windows::Win32::System::IO::DeviceIoControl;
 
     use super::*;
+    use crate::file::mark_as_deleted_plainly;
+    use crate::raw;
 
     fn folder(name: &str) -> TrialFolder {
         TrialFolder::new(&format!("delete-{name}")).unwrap()
@@ -688,7 +554,7 @@ mod tests {
         // As in the drives that do not have the newer way.
         let path = new("plain.txt");
         let access = DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
-        let file = open(&path, access.0).unwrap();
+        let file = open_link(&path, access.0).unwrap();
         mark_as_deleted_plainly(&file).unwrap();
         drop(file);
         assert!(!path.exists());

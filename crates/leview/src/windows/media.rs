@@ -48,8 +48,10 @@ use crate::viewer::image::{ImageSource, ImageView, LOADING_DELAY, loading, whole
 use crate::workers::{Opened, Pending};
 
 mod files;
+mod save;
 
 use files::Deletion;
+use save::Saving;
 
 gpui::actions!(
     media,
@@ -64,7 +66,8 @@ gpui::actions!(
         PanDown,
         CopyFile,
         DeleteFile,
-        ShowInFolder
+        ShowInFolder,
+        SaveAs
     ]
 );
 
@@ -88,6 +91,7 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("pagedown", Next, Some(FILE)),
         KeyBinding::new("i", ShowInformation, Some(FILE)),
         KeyBinding::new("ctrl-c", CopyFile, Some(&copy)),
+        KeyBinding::new("ctrl-s", SaveAs, Some(&delete)),
         KeyBinding::new("delete", DeleteFile, Some(&delete)),
         KeyBinding::new("left", Previous, outside),
         KeyBinding::new("right", Next, outside),
@@ -215,6 +219,7 @@ pub struct MediaWindow {
     held_files: Option<ExternalPaths>,
     question: Option<Question>,
     deletion: Option<Deletion>,
+    saving: Option<Saving>,
     offer: Option<Offer>,
     /// What happened with a file that the user did something with.
     notice: Entity<FileNotice>,
@@ -313,6 +318,7 @@ impl MediaWindow {
             }
         })
         .detach();
+        Self::guard_closing(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -326,6 +332,7 @@ impl MediaWindow {
             held_files: None,
             question: None,
             deletion: None,
+            saving: None,
             offer: None,
             notice: cx.new(|_| FileNotice::default()),
             copying: None,
@@ -513,10 +520,14 @@ impl MediaWindow {
         })
     }
 
-    fn dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<Dialog> {
+    fn dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.question.is_none() {
+            if let Some(saving) = &self.saving {
+                return Some(saving.dialog.clone().into_any_element());
+            }
             let deletion = self.deletion_dialog(cx);
-            return deletion.or_else(|| self.offer(window, cx));
+            let dialog = deletion.or_else(|| self.offer(window, cx));
+            return dialog.map(IntoElement::into_any_element);
         }
         let Question { plan, focus } = self.question.as_ref()?;
         let windows = plan.windows();
@@ -531,7 +542,7 @@ impl MediaWindow {
                 let _ = this.update(cx, |this, cx| this.answer(accepted, window, cx));
             }
         };
-        Some(Dialog::new(
+        let dialog = Dialog::new(
             focus.clone(),
             t_with(cx, "open-many-title", "count", windows),
             text.into(),
@@ -539,7 +550,8 @@ impl MediaWindow {
             answer(true),
             answer(false),
             cx,
-        ))
+        );
+        Some(dialog.into_any_element())
     }
 
     /// Shows a file in this window, instead of the start screen.
@@ -956,7 +968,7 @@ impl MediaWindow {
 
     /// Goes that many files further on in the folder, or back.
     pub fn browse(&mut self, steps: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.deletion.as_ref().is_some_and(Deletion::is_working) {
+        if self.saving.is_some() || self.deletion.as_ref().is_some_and(Deletion::is_working) {
             return;
         }
         // Nobody asks about a file that is not on screen any more.
@@ -1252,6 +1264,7 @@ impl Render for MediaWindow {
             more: &self.more,
             edits,
             can_show: self.can_show(),
+            can_save: matches!(file.view, View::Image(_) | View::Opening),
             unseen: false,
         };
         let title = TitleBar::new(name).actions(acts.bar(window, cx));
@@ -1315,6 +1328,7 @@ impl MediaWindow {
                     .on_action(cx.listener(Self::turn_info))
                     .on_action(cx.listener(Self::copy_file))
                     .on_action(cx.listener(Self::delete_file))
+                    .on_action(cx.listener(Self::save_as))
                     .on_action(cx.listener(Self::show_in_folder))
             })
             .on_action(cx.listener(Self::leave_full_screen))
@@ -1361,5 +1375,7 @@ mod folder_tests;
 mod info_tests;
 #[cfg(test)]
 mod offer_tests;
+#[cfg(test)]
+mod save_tests;
 #[cfg(test)]
 mod tests;

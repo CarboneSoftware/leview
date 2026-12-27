@@ -56,6 +56,8 @@ pub struct Heif {
     pub tiles: Vec<Coded>,
     pub alpha: Option<Coded>,
     pub profile: Option<Vec<u8>>,
+    /// How it was taken, as a TIFF without a picture.
+    pub exif: Option<Vec<u8>>,
     /// Quarters of a turn to the left that make it upright.
     pub quarters_left: u8,
     /// The size of all the tiles together, once cut.
@@ -74,6 +76,7 @@ impl Heif {
     pub fn write(&self, codec: Codec) -> Vec<u8> {
         const GRID: u16 = 100;
         const ALPHA: u16 = 200;
+        const EXIF: u16 = 300;
         let [kind, _, brand] = codec.names();
         let is_grid = self.tiles.len() > 1;
         let main = if is_grid { GRID } else { 1 };
@@ -145,6 +148,14 @@ impl Heif {
             items.push((ALPHA, kind, &alpha.data));
             let to = [ALPHA.to_be_bytes(), [0, 1], main.to_be_bytes()];
             links.extend(boxed(b"auxl", &[to.as_flattened()]));
+        }
+
+        // The first four bytes say how far the values are.
+        let exif = self.exif.as_ref().map(|exif| [&[0; 4], &exif[..]].concat());
+        if let Some(exif) = &exif {
+            items.push((EXIF, b"Exif", exif));
+            let to = [EXIF.to_be_bytes(), [0, 1], main.to_be_bytes()];
+            links.extend(boxed(b"cdsc", &[to.as_flattened()]));
         }
 
         let start = boxed(b"ftyp", &[brand, &[0; 4], b"mif1", b"miaf", brand]);

@@ -2,7 +2,12 @@ use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use leview_core::facts::{Capture, DateTime, Details};
+use leview_core::formats::FormatId;
+use leview_core::ipc::ExportMetadata;
+use leview_core::picture::Size;
 
+use super::entries::{Entry, Order, Part};
+use super::saved::Original;
 use super::*;
 
 fn sample(name: &str) -> PhotoFacts {
@@ -253,7 +258,8 @@ fn the_texts_of_a_png_have_a_limit_each_one_and_all_together() {
 
 /// All the readers, without a file on the disk.
 fn containers_of(bytes: &[u8]) {
-    let (found, tags) = containers::read(&mut Cursor::new(bytes)).unwrap();
+    let (found, entries) = containers::read(&mut Cursor::new(bytes)).unwrap();
+    let tags = entries.map(Tags::from);
     let (_, mut all) = tags.map(exif::sorted_out).unwrap_or_default();
     xmp::list(&found.xmp.unwrap_or_default(), &mut all);
     iptc::list(&found.iptc.unwrap_or_default(), &mut all);
@@ -290,5 +296,430 @@ fn names_are_written_in_words() {
         ("", ""),
     ] {
         assert_eq!(as_title(name), words);
+    }
+}
+
+/// The values of a block, by another reader.
+fn values(block: &[u8]) -> Vec<(::exif::Tag, String)> {
+    let read = ::exif::Reader::new().read_raw(block.to_vec()).unwrap();
+    let list = read.fields().map(|field| {
+        assert_eq!(field.ifd_num, ::exif::In::PRIMARY, "a second picture");
+        (field.tag, field.display_value().to_string())
+    });
+    list.collect()
+}
+
+fn value_of(block: &[u8], tag: ::exif::Tag) -> Option<String> {
+    let mut values = values(block).into_iter();
+    values.find(|(of, _)| *of == tag).map(|(_, value)| value)
+}
+
+fn file(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/fixtures")
+        .join(name);
+    std::fs::read(path).expect("run `cargo xtask fixtures`")
+}
+
+fn saved_from(bytes: &[u8], format: FormatId, size: Size) -> ExportMetadata {
+    Original::read(bytes, format).for_size(size)
+}
+
+/// P11/AC-1.
+#[test]
+fn a_saved_photo_keeps_how_and_where_it_was_taken() {
+    let photo = file("info/photo.jpg");
+    let saved = saved_from(&photo, FormatId::Jpeg, [320, 200]);
+    assert!(!saved.is_partial);
+    for (tag, value) in [
+        (
+            ::exif::Tag::Orientation,
+            "row 0 at top and column 0 at left",
+        ),
+        (::exif::Tag::PixelXDimension, "320"),
+        (::exif::Tag::PixelYDimension, "200"),
+        (::exif::Tag::ColorSpace, "sRGB"),
+        (::exif::Tag::Model, "\"Aurora X100\""),
+        (::exif::Tag::DateTimeOriginal, "2026-07-11 06:12:00"),
+        (::exif::Tag::GPSLatitudeRef, "S"),
+        (::exif::Tag::FNumber, "5.6"),
+    ] {
+        assert_eq!(value_of(&saved.exif, tag).as_deref(), Some(value), "{tag}");
+    }
+    let before = sample("info/photo.jpg");
+    let (entries, mut all) = (
+        entries::read(&mut Cursor::new(&saved.exif)).map(Tags::from),
+        Details::default(),
+    );
+    let (fields, _) = exif::sorted_out(entries.unwrap());
+    assert_eq!(fields, before.fields);
+    xmp::list(&saved.xmp, &mut all);
+    iptc::list(&saved.iptc, &mut all);
+    let all = list(&all);
+    for value in [
+        ("XMP rating", "4"),
+        ("XMP title", "Orilla"),
+        ("IPTC keywords", "patagonia, bosque"),
+    ] {
+        assert!(all.contains(&value), "{value:?} in {all:?}");
+    }
+    assert_eq!(
+        saved.texts,
+        [("Comment".to_owned(), "Sample of Leview".to_owned())]
+    );
+}
+
+#[test]
+fn the_small_copy_of_a_camera_stays_out() {
+    let photo = file("info/preview.jpg");
+    let before = ::exif::Reader::new()
+        .read_from_container(&mut Cursor::new(&photo))
+        .unwrap();
+    let is_small = |field: &::exif::Field| field.ifd_num == ::exif::In::THUMBNAIL;
+    assert!(before.fields().any(is_small));
+    let saved = saved_from(&photo, FormatId::Jpeg, [320, 200]).exif;
+    assert_eq!(
+        value_of(&saved, ::exif::Tag::Model).unwrap(),
+        "\"Aurora X100\""
+    );
+    assert!(!saved.windows(3).any(|bytes| bytes == b"\xFF\xD8\xFF"));
+}
+
+/// A JPEG of this many bytes, with another one inside its first part.
+fn small_picture(length: usize) -> Vec<u8> {
+    let inside = b"\xFF\xD8\xFF\xDB\0\x04ab\xFF\xDA\0\x02cd\xFF\xD9";
+    let mut picture = b"\xFF\xD8\xFF\xE1".to_vec();
+    picture.extend((inside.len() as u16 + 2).to_be_bytes());
+    picture.extend(inside);
+    picture.extend(b"\xFF\xDA\0\x02");
+    picture.resize(length - 2, b'p');
+    picture.extend(b"\xFF\xD9");
+    picture
+}
+
+/// BR-04: they could show what the user has cut.
+#[test]
+fn no_small_copy_of_the_picture_goes_with_it() {
+    for order in [Order::Little, Order::Big] {
+        let entry = |part, number, kind, bytes| Entry {
+            part,
+            number,
+            kind,
+            bytes,
+            place: None,
+        };
+        // The notes of the camera have one between two texts, and what comes at the end is where they say.
+        let notes = [&b"Notes "[..], &small_picture(300), b" end"].concat();
+        let list = vec![
+            entry(Part::Image, 0x0110, 2, b"X100\0".to_vec()),
+            entry(Part::Image, 0x0112, 3, order.short(6).to_vec()),
+            entry(Part::Capture, 0x927C, 7, notes.clone()),
+            entry(Part::Interop, 0x0001, 2, b"R03\0".to_vec()),
+        ];
+        let (_, mut content) = saved::lay_out(order, list, 8, None);
+        // After its values, a second picture with a JPEG.
+        let next = 8 + content.len();
+        let count = order.number(&content[..2]) as usize;
+        content[2 + count * 12..][..4].copy_from_slice(&order.long(next as u32));
+        let small = small_picture(500);
+        content.extend(order.short(2));
+        for (number, value) in [(0x0201_u16, next + 30), (0x0202, small.len())] {
+            content.extend(order.short(number));
+            content.extend(order.short(4));
+            content.extend(order.long(1));
+            content.extend(order.long(value as u32));
+        }
+        content.extend([0; 4]);
+        content.extend(&small);
+        let mut block = match order {
+            Order::Little => b"II\x2A\0\x08\0\0\0".to_vec(),
+            Order::Big => b"MM\0\x2A\0\0\0\x08".to_vec(),
+        };
+        block.extend(content);
+        let thumbnail = ::exif::Reader::new().read_raw(block.clone()).unwrap();
+        assert!(
+            thumbnail
+                .fields()
+                .any(|field| field.ifd_num == ::exif::In::THUMBNAIL)
+        );
+
+        let mut jpeg = b"\xFF\xD8\xFF\xE1".to_vec();
+        jpeg.extend((block.len() as u16 + 8).to_be_bytes());
+        jpeg.extend(b"Exif\0\0");
+        jpeg.extend(&block);
+        jpeg.extend(b"\xFF\xD9");
+        let saved = saved_from(&jpeg, FormatId::Jpeg, [10, 20]).exif;
+        let has = |part: &[u8]| saved.windows(part.len()).any(|bytes| bytes == part);
+        assert!(!has(b"\xFF\xD8\xFF") && !has(b"pppp"));
+        assert!(has(b"Notes ") && has(b" end"));
+        // Where they were.
+        let place = |bytes: &[u8]| bytes.windows(6).position(|bytes| bytes == b"Notes ");
+        assert_eq!(place(&saved), place(&block));
+        assert_eq!(
+            value_of(&saved, ::exif::Tag::Orientation).unwrap(),
+            "row 0 at top and column 0 at left"
+        );
+        // Those rules of colour are not those of the new file.
+        assert_eq!(value_of(&saved, ::exif::Tag::InteroperabilityIndex), None);
+    }
+
+    let records = b"\x1C\x01\x5A\0\x03\x1B%G\x1C\x02\x5A\0\x01V\x1C\x02\xCA\0\x03abc\x1C\x07\x0A\0\x01x\x1C\x02\x69\0\x01T";
+    let original = with_blocks(None, Some(records));
+    assert!(!original.for_size([1, 1]).is_partial);
+    assert_eq!(
+        original.for_size([1, 1]).iptc,
+        b"\x1C\x01\x5A\0\x03\x1B%G\x1C\x02\x5A\0\x01V\x1C\x02\x69\0\x01T"
+    );
+}
+
+/// A JPEG with these blocks and nothing else.
+fn with_blocks(xmp: Option<&str>, iptc: Option<&[u8]>) -> Original {
+    let mut jpeg = b"\xFF\xD8".to_vec();
+    let mut add = |kind: u8, content: Vec<u8>| {
+        jpeg.extend([0xFF, kind]);
+        jpeg.extend((content.len() as u16 + 2).to_be_bytes());
+        jpeg.extend(content);
+    };
+    if let Some(xmp) = xmp {
+        add(
+            0xE1,
+            [b"http://ns.adobe.com/xap/1.0/\0", xmp.as_bytes()].concat(),
+        );
+    }
+    if let Some(iptc) = iptc {
+        let length = (iptc.len() as u32).to_be_bytes();
+        add(
+            0xED,
+            [b"Photoshop 3.0\x008BIM\x04\x04\0\0", &length[..], iptc].concat(),
+        );
+    }
+    jpeg.extend(b"\xFF\xD9");
+    Original::read(&jpeg, FormatId::Jpeg)
+}
+
+#[test]
+fn only_what_is_not_true_any_more_changes_in_xmp() {
+    let packet = |orientation: &str, width: &str, extra: &str| {
+        format!(
+            r#"<?xpacket begin="" id="W5M0"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:exif="http://ns.adobe.com/exif/1.0/"
+ xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:xmpGImg="http://ns.adobe.com/xap/1.0/g/img/"
+ xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" tiff:Orientation="{orientation}" xmp:Rating="5"{extra}>
+<exif:PixelXDimension>{width}</exif:PixelXDimension><exif:Note>Ñandú &amp; 6</exif:Note>
+"#
+        )
+    };
+    let end = "</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
+    let small = "<xmp:Thumbnails><rdf:Alt><rdf:li xmpGImg:width=\"9\"><xmpGImg:image>AAAA</xmpGImg:image><tiff:Orientation>6</tiff:Orientation></rdf:li></rdf:Alt></xmp:Thumbnails>";
+    let before = format!(
+        "{}{small}{end}",
+        packet("6", "4032", " GCamera:MotionPhoto=\"1\"")
+    );
+    let after = format!("{}{end}", packet("1", "1600", " "));
+    let saved = with_blocks(Some(&before), None).for_size([1600, 1200]);
+    assert!(!saved.is_partial);
+    assert_eq!(String::from_utf8(saved.xmp).unwrap(), after);
+
+    // What cannot be understood could have anything inside.
+    for broken in ["<a>", "<!DOCTYPE a [<!ENTITY b \"c\">]><a>&b;</a>"] {
+        let saved = with_blocks(Some(broken), None).for_size([1, 1]);
+        assert!(saved.xmp.is_empty() && saved.is_partial);
+    }
+    // One that goes on in other parts, and one with nothing.
+    let long = format!(
+        "{}{end}",
+        packet(
+            "6",
+            "4032",
+            " xmlns:n=\"http://ns.adobe.com/xmp/note/\" n:HasExtendedXMP=\"A1\""
+        )
+    );
+    assert!(with_blocks(Some(&long), None).for_size([1, 1]).is_partial);
+    let spaces = with_blocks(Some(" \n "), None).for_size([1, 1]);
+    assert_eq!(spaces, ExportMetadata::default());
+}
+
+#[test]
+fn blocks_that_are_too_long_are_left_out_and_the_rest_stays() {
+    // Eight long values, which do not fit together, and a short one.
+    let mut values = vec![(0x0110, 2, 5, 2000)];
+    values.extend((0x9C9B..0x9CA0).map(|tag| (tag, 1, 30_000, 2000)));
+    let mut bytes = tiff(&values);
+    bytes.resize(2000, 0);
+    bytes.extend([b'a'; 40_000]);
+    let saved = saved_from(&bytes, FormatId::Tiff, [30, 40]);
+    assert!(saved.exif.len() <= ExportMetadata::EXIF_BYTES && saved.is_partial);
+    let kept = self::values(&saved.exif);
+    assert!(kept.iter().any(|(tag, _)| *tag == ::exif::Tag::Model));
+    assert_eq!(
+        value_of(&saved.exif, ::exif::Tag::PixelYDimension).unwrap(),
+        "40"
+    );
+
+    let mut png = b"\x89PNG\r\n\x1A\n".to_vec();
+    for number in 0..20 {
+        let mut block = format!("Text {number}\0\0\0\0\0").into_bytes();
+        block.resize(block.len() + 30_000, 1);
+        png.extend((block.len() as u32).to_be_bytes());
+        png.extend(b"iTXt");
+        png.extend(block);
+        png.extend([0; 4]);
+    }
+    let saved = saved_from(&png, FormatId::Png, [1, 1]);
+    assert!(saved.texts.len() == 1 && saved.is_partial);
+
+    // The way in which some programs write EXIF in a PNG, which is not read.
+    let block = b"Raw profile type exif\0\0x";
+    let mut png = b"\x89PNG\r\n\x1A\n".to_vec();
+    png.extend((block.len() as u32).to_be_bytes());
+    png.extend(b"zTXt");
+    png.extend(block);
+    png.extend([0; 4]);
+    let saved = saved_from(&png, FormatId::Png, [1, 1]);
+    assert!(saved.is_partial && saved.texts.is_empty());
+
+    // The size of a pixel on the ground, and the number of the ink of a print.
+    for (tag, is_partial) in [
+        (33_550, true),
+        (42_113, true),
+        (0x0103, false),
+        (0x0128, false),
+    ] {
+        let bytes = tiff(&[(0x0110, 2, 4, 0x4142_4300), (tag, 3, 1, 1 << 16)]);
+        let saved = saved_from(&bytes, FormatId::Tiff, [1, 1]);
+        assert_eq!(saved.is_partial, is_partial, "{tag}");
+        // A camera writes many that nobody misses.
+        assert!(!saved_from(&bytes, FormatId::Raw, [1, 1]).is_partial);
+    }
+    for name in [
+        "image/sample.tif",
+        "image/pages.tif",
+        "image/gray-transparent.tif",
+    ] {
+        assert!(
+            !saved_from(&file(name), FormatId::Tiff, [1, 1]).is_partial,
+            "{name}"
+        );
+    }
+    // Where the pixels are does not go to the new file, so it is not missed. A long title is.
+    for (tag, is_partial) in [(0x0111, false), (0x010E, true)] {
+        let mut bytes = tiff(&[(0x0110, 2, 4, 0x4142_4300), (tag, 2, 70_000, 100)]);
+        bytes.resize(80_000, b'a');
+        let saved = saved_from(&bytes, FormatId::Tiff, [1, 1]);
+        assert_eq!(saved.is_partial, is_partial, "{tag:x}");
+    }
+    let length = serde_json::to_vec(&saved.texts).unwrap().len();
+    assert!(length <= ExportMetadata::TEXTS_BYTES);
+}
+
+#[test]
+fn an_image_without_metadata_has_none_when_it_is_saved() {
+    for (name, format) in [
+        ("info/plain.jpg", FormatId::Jpeg),
+        ("image/sample.png", FormatId::Png),
+        ("image/sample.bmp", FormatId::Bmp),
+        ("image/sample.svg", FormatId::Svg),
+    ] {
+        let saved = saved_from(&file(name), format, [1, 1]);
+        assert_eq!(saved, ExportMetadata::default(), "{name}");
+    }
+}
+
+/// Those of a phone and of a camera are the ones that people convert.
+#[test]
+fn the_metadata_of_other_formats_goes_to_the_new_file_too() {
+    let photo = file("info/photo.jpg");
+    let block = {
+        let (found, _) = containers::read(&mut Cursor::new(&photo)).unwrap();
+        assert!(found.xmp.is_some());
+        let start = photo
+            .windows(6)
+            .position(|part| part == b"Exif\0\0")
+            .unwrap();
+        let length = u16::from_be_bytes([photo[start - 2], photo[start - 1]]) as usize - 2;
+        photo[start + 6..start + length].to_vec()
+    };
+    let is_whole = |saved: &ExportMetadata| {
+        let model = value_of(&saved.exif, ::exif::Tag::Model);
+        let taken = value_of(&saved.exif, ::exif::Tag::DateTimeOriginal);
+        let place = value_of(&saved.exif, ::exif::Tag::GPSLatitudeRef);
+        model.is_some() && taken.is_some() && place.is_some()
+    };
+
+    for (name, format) in [
+        ("image/details.heic", FormatId::Heic),
+        ("image/details.avif", FormatId::Avif),
+    ] {
+        assert!(is_whole(&saved_from(&file(name), format, [1, 1])), "{name}");
+    }
+
+    let part = |name: &[u8; 4], content: &[u8]| {
+        let mut part = (content.len() as u32 + 8).to_be_bytes().to_vec();
+        part.extend(name);
+        part.extend(content);
+        part
+    };
+    let jxl = [
+        part(b"JXL ", b"\r\n\x87\n"),
+        part(b"jxlc", &[0; 9]),
+        part(b"Exif", &[&[0; 4][..], &block].concat()),
+        part(b"xml ", b"<a/>"),
+    ]
+    .concat();
+    let saved = saved_from(&jxl, FormatId::Jxl, [1, 1]);
+    assert!(is_whole(&saved));
+    assert_eq!(saved.xmp, b"<a/>");
+
+    // Some cameras have it only in the photo that is inside.
+    let raw = [&b"FUJIFILMCCD-RAW "[..], &[0; 200], &photo].concat();
+    assert!(is_whole(&saved_from(&raw, FormatId::Raw, [1, 1])));
+    // And others have a TIFF for each part.
+    let canon = [
+        &b"\0\0\0\x18ftypcrx "[..],
+        &[0; 40],
+        b"CMT1",
+        &tiff(&[(0x0110, 2, 4, u32::from_be_bytes(*b"R5C\0"))]),
+        b"CMT2",
+        &tiff(&[(0x8827, 3, 1, 400 << 16)]),
+    ]
+    .concat();
+    let saved = saved_from(&canon, FormatId::Raw, [1, 1]).exif;
+    assert_eq!(value_of(&saved, ::exif::Tag::Model).unwrap(), "\"R5C\"");
+    assert_eq!(
+        value_of(&saved, ::exif::Tag::PhotographicSensitivity).unwrap(),
+        "400"
+    );
+}
+
+#[test]
+fn what_is_saved_from_a_spoiled_file_never_fails() {
+    for (name, format) in [
+        ("info/photo.jpg", FormatId::Jpeg),
+        ("info/pages.tif", FormatId::Tiff),
+        ("image/canon.cr3", FormatId::Raw),
+        ("image/sample.jxl", FormatId::Jxl),
+    ] {
+        let mut bytes = file(name);
+        bytes.truncate(6_000);
+        for length in (0..bytes.len()).step_by(31) {
+            saved_from(&bytes[..length], format, [7, 7]);
+        }
+        let mut number = 1_u32;
+        for _ in 0..3_000 {
+            number = number.wrapping_mul(0x915F_77F5).wrapping_add(1);
+            let mut spoiled = bytes.clone();
+            for at in [number >> 7, number >> 13, number >> 19] {
+                // Most of them where the values are.
+                let at = at as usize % spoiled.len().min(1_500);
+                spoiled[at] = (number >> 5) as u8;
+            }
+            let saved = saved_from(&spoiled, format, [7, 7]);
+            assert!(saved.exif.len() <= ExportMetadata::EXIF_BYTES);
+            // Whatever it had, what is written is in order.
+            if !saved.exif.is_empty() {
+                assert!(entries::read(&mut Cursor::new(&saved.exif)).is_some());
+            }
+        }
     }
 }

@@ -15,10 +15,11 @@ use gpui::{
     fill, point, px, relative, rgb, size, text,
 };
 use image::{Frame, RgbaImage};
-use leview_core::ipc::ImageInfo;
+use leview_core::ipc::{ExportMetadata, ImageInfo};
 use leview_core::picture::Size;
 use leview_core::viewport::{Drawing, Viewport, ZOOM_STEP};
 use leview_core::{Error, trace};
+use leview_win::file::FileId;
 
 use crate::i18n::t;
 use crate::opening::received;
@@ -53,6 +54,10 @@ pub trait ImageSource: Send + Sync {
     fn animate(&self, fit: Size) -> Frames;
     /// The whole picture of the image that is open.
     fn whole(&self) -> Pending<Whole>;
+    /// The same for a worker that saves it, or that frame if it moves.
+    fn picture(&self, frame: Option<u32>) -> Pending<workers::Picture>;
+    /// What goes with it in a file that is saved with that size.
+    fn export_metadata(&self, size: Size) -> Pending<ExportMetadata>;
     /// Frees the image that is open.
     fn close(&self);
 }
@@ -76,6 +81,14 @@ impl ImageSource for ImageWorker {
 
     fn whole(&self) -> Pending<Whole> {
         Self::whole(self)
+    }
+
+    fn picture(&self, frame: Option<u32>) -> Pending<workers::Picture> {
+        Self::picture(self, frame)
+    }
+
+    fn export_metadata(&self, size: Size) -> Pending<ExportMetadata> {
+        Self::export_metadata(self, size)
     }
 
     fn close(&self) {
@@ -102,6 +115,8 @@ pub struct ImageView {
     name: SharedString,
     source: Arc<dyn ImageSource>,
     info: ImageInfo,
+    /// Which file it was when it was opened.
+    file: FileId,
     viewport: Viewport,
     /// The whole image. It is under `detail`, so that there is always something to see.
     base: Layer,
@@ -112,6 +127,8 @@ pub struct ImageView {
     /// The last one that could not be made.
     failed: Option<Drawing>,
     movement: Option<Movement>,
+    /// The number of the frame on screen, if it moves.
+    frame: Option<u32>,
     /// Where the pointer was, while it drags the image.
     dragged: Option<Point<Pixels>>,
 }
@@ -126,7 +143,7 @@ impl ImageView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let Opened { info, pixels } = opened;
+        let Opened { info, pixels, file } = opened;
         let picture = [info.width, info.height];
         // It is on screen when the frame after the next one starts.
         window.on_next_frame(|window, _| {
@@ -144,8 +161,10 @@ impl ImageView {
             drawing: None,
             failed: None,
             movement: None,
+            frame: None,
             dragged: None,
             info,
+            file,
         };
         // Its pixels are also in the memory of the graphics card.
         cx.on_release_in(window, |this, window, cx| {
@@ -252,6 +271,7 @@ impl ImageView {
                 // After a pause or a slow frame, the rest keep their own time.
                 until = next_time(until, clock.now(), frame.delay);
                 let shown = this.update_in(cx, |this, window, cx| {
+                    this.frame = Some(frame.index);
                     this.show_frame(frame.pixels, window, cx);
                 });
                 if shown.is_err() {
@@ -313,6 +333,15 @@ impl ImageView {
 
     pub fn info(&self) -> &ImageInfo {
         &self.info
+    }
+
+    pub fn file(&self) -> FileId {
+        self.file
+    }
+
+    /// The number of the frame on screen, if it moves.
+    pub fn frame(&self) -> Option<u32> {
+        self.frame
     }
 
     /// 1 is 100 %.
@@ -640,6 +669,7 @@ pub mod testing {
     use leview_core::ErrorKind;
     use leview_core::formats::FormatId;
     use leview_core::picture::{byte_length, fitted};
+    use leview_win::shm::Section;
 
     use super::*;
 
@@ -660,6 +690,23 @@ pub mod testing {
         /// How many times the whole picture was asked for, and the next answer if it is not a single pixel.
         pub wholes: usize,
         pub whole: Option<Result<Whole, Error>>,
+        /// The frames whose picture was asked for to save it.
+        pub pictures: Vec<Option<u32>>,
+        /// Why it cannot be given.
+        pub picture_failure: Option<ErrorKind>,
+        /// Whether something can be seen through the picture that is saved, if it is not as in the file.
+        pub picture_alpha: Option<bool>,
+        /// The pictures do not arrive until this is empty.
+        pub hold_pictures: bool,
+        pub waiting_pictures: Vec<oneshot::Sender<Result<workers::Picture, Error>>>,
+        /// What goes with the picture.
+        pub carried: ExportMetadata,
+        /// It cannot be read.
+        pub no_metadata: bool,
+        /// What the files that are opened from now on say, instead of being a PNG of 8 bits.
+        pub info: Option<ImageInfo>,
+        /// The sizes for which the metadata was asked for.
+        pub metadata: Vec<Size>,
         /// The same with files.
         pub opening: Vec<(oneshot::Sender<Answer>, Answer)>,
         pub hold_opening: bool,
@@ -707,9 +754,12 @@ pub mod testing {
                 has_alpha: false,
                 pages: 1,
                 animated,
+                unseen: Vec::new(),
+                attached: Vec::new(),
                 rendered,
             },
             pixels: pixels(rendered),
+            file: FileId::default(),
         })
     }
 
@@ -724,7 +774,15 @@ pub mod testing {
                 _ => {}
             }
             let animated = path.extension().is_some_and(|extension| extension == "gif");
-            let answer = answer_of(&name, animated, fit);
+            let mut answer = answer_of(&name, animated, fit);
+            if let (Ok(opened), Some(info)) = (&mut answer, &asked.info) {
+                opened.info = ImageInfo {
+                    width: opened.info.width,
+                    height: opened.info.height,
+                    rendered: opened.info.rendered,
+                    ..info.clone()
+                };
+            }
             if !asked.hold_opening {
                 return now(answer);
             }
@@ -768,8 +826,50 @@ pub mod testing {
             }))
         }
 
+        fn picture(&self, frame: Option<u32>) -> Pending<workers::Picture> {
+            let mut asked = self.0.lock().unwrap();
+            asked.pictures.push(frame);
+            if asked.hold_pictures {
+                let (sender, pending) = oneshot::channel();
+                asked.waiting_pictures.push(sender);
+                return pending;
+            }
+            now(match asked.picture_failure {
+                Some(kind) => Err(Error::new(kind, "a test")),
+                None => Ok(picture_for_saving(&asked)),
+            })
+        }
+
+        fn export_metadata(&self, size: Size) -> Pending<ExportMetadata> {
+            let mut asked = self.0.lock().unwrap();
+            asked.metadata.push(size);
+            now(if asked.no_metadata {
+                Err(Error::new(ErrorKind::Damaged, "a test"))
+            } else {
+                Ok(asked.carried.clone())
+            })
+        }
+
         fn close(&self) {
             self.0.lock().unwrap().closed += 1;
+        }
+    }
+
+    fn picture_for_saving(asked: &Asked) -> workers::Picture {
+        let of_file = asked.info.as_ref().is_some_and(|info| info.has_alpha);
+        workers::Picture {
+            size: [1, 1],
+            has_alpha: asked.picture_alpha.unwrap_or(of_file),
+            section: Section::new(4).unwrap(),
+        }
+    }
+
+    /// The pictures to be saved arrive.
+    pub fn give_pictures(asked: &Mutex<Asked>) {
+        let mut asked = asked.lock().unwrap();
+        asked.hold_pictures = false;
+        for sender in std::mem::take(&mut asked.waiting_pictures) {
+            let _ = sender.send(Ok(picture_for_saving(&asked)));
         }
     }
 

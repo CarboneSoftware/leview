@@ -21,6 +21,10 @@ another version of them, change `native/manifest.toml` and build Leview again.
 | libde265 1.1.3 | https://github.com/strukturag/libde265/tree/v1.1.3 |
 | dav1d 1.5.5 | https://github.com/videolan/dav1d/tree/1.5.5 |
 
+libwebp 1.6.0, which is written in C, is inside `leview.exe` too. It is built from the source code that comes in the
+crate `libwebp-sys` 0.14.5 (https://crates.io/crates/libwebp-sys/0.14.5), which is that of
+https://github.com/webmproject/libwebp, tag `v1.6.0`.
+
 The libraries written in Rust, with the address of each one, are in the list of third-party licences.
 
 If an address stops working, or you need the source code of something that is not here, ask for it at

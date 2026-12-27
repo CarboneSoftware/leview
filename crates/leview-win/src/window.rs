@@ -16,8 +16,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SMTO_NORMAL, SW_RESTORE,
-    SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, USER_DEFAULT_SCREEN_DPI, WM_NULL,
+    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, PostMessageW, SMTO_NORMAL, SW_RESTORE,
+    SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, USER_DEFAULT_SCREEN_DPI, WM_CLOSE,
+    WM_NULL,
 };
 use windows::core::PWSTR;
 
@@ -47,6 +48,14 @@ pub fn bring_to_front(window: NonZeroIsize) {
         }
         let _ = SetForegroundWindow(native(window));
     }
+}
+
+/// Asks a window to close, as its frame does: the window can still ask the user first.
+///
+/// It only posts the request, so it is safe to call from the UI thread.
+pub fn close(window: NonZeroIsize) {
+    // SAFETY: Windows checks the handle, and the message carries nothing.
+    let _ = unsafe { PostMessageW(Some(native(window)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
 }
 
 /// The program that the user has in front, with its process, for the messages of the tests.

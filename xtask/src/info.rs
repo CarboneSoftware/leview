@@ -53,7 +53,12 @@ fn images(folder: &Path) -> anyhow::Result<()> {
         ],
     );
     fs::write(folder.join("photo.jpg"), photo)?;
+    // With a small copy of the picture, as cameras do.
+    let small = image::imageops::thumbnail(&lying, 100, 160);
+    let exif = with_preview(photo_exif(-40.6512, -71.4087), &jpeg(&small, None, None)?);
+    fs::write(folder.join("preview.jpg"), jpeg(&lying, Some(exif), None)?)?;
     fs::write(folder.join("plain.jpg"), jpeg(&picture, None, None)?)?;
+    phone_photos(folder, &picture)?;
     fs::write(
         folder.join("impossible-position.jpg"),
         jpeg(&picture, Some(photo_exif(200.0, -71.4087)), None)?,
@@ -104,6 +109,77 @@ fn images(folder: &Path) -> anyhow::Result<()> {
         [start, &texts.concat(), rest].concat(),
     )?;
     Ok(())
+}
+
+/// A photo with a video after it, one with its light, one with its depth, and a normal one with a smaller copy. Also a TIFF with layers.
+fn phone_photos(folder: &Path, picture: &image::RgbImage) -> anyhow::Result<()> {
+    const LIGHT: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0" hdrgm:GainMapMax="2"/></rdf:RDF></x:xmpmeta>"#;
+    const DEPTH: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:depthData="http://ns.apple.com/depthData/1.0/" depthData:Quality="high"/></rdf:RDF></x:xmpmeta>"#;
+    const MOVES: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" GCamera:MotionPhoto="1" GCamera:MotionPhotoVersion="1"/></rdf:RDF></x:xmpmeta>"#;
+    let xmp = |text: &str| {
+        let name = b"http://ns.adobe.com/xap/1.0/\0";
+        (0xE1, [name, text.as_bytes()].concat())
+    };
+    let small = image::imageops::thumbnail(picture, 160, 100);
+    let small = jpeg(&small, None, None)?;
+    let photo = jpeg(picture, None, None)?;
+
+    let video = fs::read(folder.with_file_name("video").join("h264-aac.mp4"))?;
+    let moves = with_segments(&photo, &[xmp(MOVES)]);
+    fs::write(folder.join("motion.jpg"), [moves, video].concat())?;
+
+    // A picture of the kind that is not said, and one for a screen of high definition.
+    let light = with_segments(&small, &[xmp(LIGHT)]);
+    fs::write(
+        folder.join("gain-map.jpg"),
+        with_second(&photo, &[xmp(LIGHT)], &light, 0),
+    )?;
+    let depth = with_segments(&small, &[xmp(DEPTH)]);
+    fs::write(
+        folder.join("depth.jpg"),
+        with_second(&photo, &[], &depth, 0),
+    )?;
+    fs::write(
+        folder.join("second-preview.jpg"),
+        with_second(&photo, &[], &small, 0x01_0001),
+    )?;
+
+    let mut encoder =
+        TiffEncoder::new(BufWriter::new(fs::File::create(folder.join("layers.tif"))?))?;
+    let mut image = encoder.new_image::<colortype::RGB8>(picture.width(), picture.height())?;
+    let layers = b"Adobe Photoshop Document Data Block\08BIMLayr\0\0\0\x04\0\0\0\0";
+    image
+        .encoder()
+        .write_tag(Tag::Unknown(37_724), &layers[..])?;
+    image.write_data(picture)?;
+    Ok(())
+}
+
+/// Puts another JPEG after the first one, with the list that says where it is (CIPA DC-007).
+fn with_second(photo: &[u8], segments: &[(u8, Vec<u8>)], second: &[u8], kind: u32) -> Vec<u8> {
+    let list = |first: usize, place: usize| {
+        let mut list = b"MPF\0MM\0\x2A\0\0\0\x08\0\x03".to_vec();
+        list.extend(b"\xB0\0\0\x07\0\0\0\x040100");
+        list.extend(b"\xB0\x01\0\x04\0\0\0\x01\0\0\0\x02");
+        // 32 bytes, after the list.
+        list.extend(b"\xB0\x02\0\x07\0\0\0\x20\0\0\0\x32\0\0\0\0");
+        for (kind, length, place) in [(0x2003_0000, first, 0), (kind, second.len(), place)] {
+            for number in [kind, length as u32, place as u32, 0] {
+                list.extend(number.to_be_bytes());
+            }
+        }
+        (0xE2, list)
+    };
+    let write = |first, place| {
+        let mut all = vec![list(first, place)];
+        all.extend(segments.iter().cloned());
+        with_segments(photo, &all)
+    };
+    let length = write(0, 0).len();
+    // Its place counts from the list, after the first mark, the mark of the segment, its length and its name.
+    let mut whole = write(length, length - (2 + 4 + 4));
+    whole.extend(second);
+    whole
 }
 
 fn videos(folder: &Path) -> anyhow::Result<()> {
@@ -338,7 +414,7 @@ fn name_of(path: &Path) -> anyhow::Result<&str> {
 }
 
 /// How the invented photo was taken.
-fn photo_exif(latitude: f64, longitude: f64) -> Vec<u8> {
+pub fn photo_exif(latitude: f64, longitude: f64) -> Vec<u8> {
     // Degrees, minutes and hundredths of a second.
     let parts = |number: f64| {
         let seconds = (number.abs() * 360_000.0).round() as u32;
@@ -477,6 +553,28 @@ impl Exif {
         all.extend(far);
         all
     }
+}
+
+/// Adds to a block of EXIF a second picture, which is a JPEG.
+fn with_preview(mut exif: Vec<u8>, jpeg: &[u8]) -> Vec<u8> {
+    // The first part starts after the header, and its last four bytes say where the next one is.
+    let count = usize::from(u16::from_be_bytes([exif[8], exif[9]]));
+    let next = exif.len() as u32;
+    exif[10 + count * 12..][..4].copy_from_slice(&next.to_be_bytes());
+    let values = [
+        (0x0201_u16, next + 2 + 2 * 12 + 4),
+        (0x0202, jpeg.len() as u32),
+    ];
+    exif.extend([0, 2]);
+    for (tag, value) in values {
+        exif.extend(tag.to_be_bytes());
+        // One number of four bytes.
+        exif.extend([0, 4, 0, 0, 0, 1]);
+        exif.extend(value.to_be_bytes());
+    }
+    exif.extend([0; 4]);
+    exif.extend(jpeg);
+    exif
 }
 
 /// Puts more segments after the mark with which a JPEG starts.

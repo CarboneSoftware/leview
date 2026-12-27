@@ -15,7 +15,7 @@ use windows::Win32::Foundation::{
     DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, FILETIME, GetHandleInformation, HANDLE,
     HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_TIMEOUT,
 };
-use windows::Win32::Storage::FileSystem::FILE_GENERIC_READ;
+use windows::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_WRITE_DATA};
 use windows::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
 };
@@ -261,9 +261,30 @@ impl Worker {
         self.give(file.as_handle(), FILE_GENERIC_READ.0)
     }
 
+    /// Lets the worker write the contents of a file, by the number returned, and nothing else: it can neither rename it
+    /// nor learn where it is.
+    pub fn give_output(&self, file: &File) -> io::Result<HandleValue> {
+        self.give(file.as_handle(), FILE_WRITE_DATA.0)
+    }
+
+    /// Lets the worker read shared memory, by the number returned.
+    pub fn lend_section(&self, section: &Section) -> io::Result<HandleValue> {
+        self.give(section.as_handle(), Section::READ_ACCESS)
+    }
+
     /// Lets the worker write in shared memory, by the number returned.
     pub fn give_section(&self, section: &Section) -> io::Result<HandleValue> {
         self.give(section.as_handle(), Section::WRITE_ACCESS)
+    }
+
+    /// Ends the process, whatever it is doing, and waits until it has let go of what it had.
+    pub fn end(self) {
+        /// Windows ends a process at once, unless it is stuck in a driver.
+        const LIMIT_MS: u32 = 5_000;
+        let Self { process, _job, .. } = self;
+        drop(_job);
+        // SAFETY: the handle is open.
+        unsafe { WaitForSingleObject(raw(process.as_handle()), LIMIT_MS) };
     }
 
     fn give(&self, handle: BorrowedHandle, access: u32) -> io::Result<HandleValue> {

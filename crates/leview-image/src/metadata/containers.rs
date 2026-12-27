@@ -5,7 +5,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use flate2::read::ZlibDecoder;
 use leview_core::Error;
 
-use super::exif::{self, Tags};
+use super::entries::{self, Entries};
 use super::{BLOCK_BYTES, Found};
 
 /// Parts of a file that are looked at. Even a large PNG has fewer.
@@ -14,7 +14,7 @@ const PARTS: usize = 200_000;
 const TEXT_BYTES: u64 = 64 << 10;
 
 /// What the file has, and its EXIF already read. A file that ends too soon gives what comes before its end.
-pub fn read(file: &mut (impl Read + Seek)) -> Result<(Found, Option<Tags>), Error> {
+pub fn read(file: &mut (impl Read + Seek)) -> Result<(Found, Option<Entries>), Error> {
     let mut head = [0; 12];
     let length = file.by_ref().take(12).read(&mut head)?;
     file.rewind()?;
@@ -26,12 +26,12 @@ pub fn read(file: &mut (impl Read + Seek)) -> Result<(Found, Option<Tags>), Erro
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P'] => webp(file, &mut found),
         [b'I', b'I', ..] | [b'M', b'M', ..] => {
             // A TIFF is its own EXIF, and has the other two as values of it.
-            let mut tags = exif::read(file);
-            if let Some(tags) = &mut tags {
-                found.xmp = tags.xmp.take();
-                found.iptc = tags.iptc.take();
+            let mut entries = entries::read(file);
+            if let Some(entries) = &mut entries {
+                found.xmp = entries.xmp.take();
+                found.iptc = entries.iptc.take();
             }
-            return Ok((found, tags));
+            return Ok((found, entries));
         }
         _ => Ok(()),
     };
@@ -40,11 +40,11 @@ pub fn read(file: &mut (impl Read + Seek)) -> Result<(Found, Option<Tags>), Erro
     {
         return Err(error.into());
     }
-    let tags = found.exif.take().and_then(|block| {
+    let entries = found.exif.take().and_then(|block| {
         let block = block.strip_prefix(b"Exif\0\0").unwrap_or(&block);
-        exif::read(&mut Cursor::new(block))
+        entries::read(&mut Cursor::new(block))
     });
-    Ok((found, tags))
+    Ok((found, entries))
 }
 
 fn array<const N: usize>(file: &mut impl Read) -> io::Result<[u8; N]> {
@@ -144,8 +144,12 @@ fn png(file: &mut (impl Read + Seek), found: &mut Found) -> io::Result<()> {
         let length = u64::from(u32::from_be_bytes(array(file)?));
         let kind: [u8; 4] = array(file)?;
         match &kind {
-            b"eXIf" => found.exif = Some(part(file, length, BLOCK_BYTES)?),
+            b"eXIf" => {
+                found.is_partial |= length > BLOCK_BYTES;
+                found.exif = Some(part(file, length, BLOCK_BYTES)?);
+            }
             b"tEXt" | b"zTXt" | b"iTXt" => {
+                found.is_partial |= length > BLOCK_BYTES;
                 let block = part(file, length, BLOCK_BYTES)?;
                 png_text(&kind, &block, found);
             }
@@ -172,9 +176,19 @@ fn png_text(kind: &[u8; 4], block: &[u8], found: &mut Found) -> Option<()> {
             .ok();
         text
     };
+    // It ends where the limit is, so there may be more.
+    let mut is_cut = false;
+    let mut look = |length: usize| is_cut |= length as u64 >= limit;
     let value = match kind {
-        b"tEXt" => latin(rest),
-        b"zTXt" => latin(&inflated(rest.get(1..)?)),
+        b"tEXt" => {
+            look(rest.len());
+            latin(rest)
+        }
+        b"zTXt" => {
+            let bytes = inflated(rest.get(1..)?);
+            look(bytes.len());
+            latin(&bytes)
+        }
         _ => {
             let [is_compressed, _, rest @ ..] = rest else {
                 return None;
@@ -186,7 +200,9 @@ fn png_text(kind: &[u8; 4], block: &[u8], found: &mut Found) -> Option<()> {
             } else {
                 bytes[..bytes.len().min(limit as usize)].to_vec()
             };
+            look(bytes.len());
             if is_xmp {
+                found.is_partial |= is_cut;
                 found.xmp.get_or_insert(bytes);
                 return Some(());
             }
@@ -194,7 +210,10 @@ fn png_text(kind: &[u8; 4], block: &[u8], found: &mut Found) -> Option<()> {
         }
     };
     // Those are blocks of bytes, written as numbers.
-    if !name.starts_with("Raw profile type") {
+    if name.starts_with("Raw profile type") {
+        found.is_partial = true;
+    } else {
+        found.is_partial |= is_cut;
         found.add_text(name, value);
     }
     Some(())
@@ -219,8 +238,15 @@ fn webp(file: &mut (impl Read + Seek), found: &mut Found) -> io::Result<()> {
         let kind: [u8; 4] = array(file)?;
         let length = u64::from(u32::from_le_bytes(array(file)?));
         match &kind {
-            b"EXIF" => found.exif = Some(part(file, length, BLOCK_BYTES)?),
-            b"XMP " => found.xmp = Some(part(file, length, BLOCK_BYTES)?),
+            b"EXIF" | b"XMP " => {
+                found.is_partial |= length > BLOCK_BYTES;
+                let block = Some(part(file, length, BLOCK_BYTES)?);
+                if &kind == b"EXIF" {
+                    found.exif = block;
+                } else {
+                    found.xmp = block;
+                }
+            }
             _ => skip(file, length)?,
         }
         skip(file, length % 2)?;

@@ -18,12 +18,14 @@ use leview_win::instance::Listener;
 use crate::activation::Activation;
 use crate::appearance::{Accents, System};
 use crate::default_app::{DefaultApp, Tools};
+use crate::editor::save_dialog::SaveTools;
 use crate::file_actions::FileTools;
 use crate::i18n::{Language, Texts};
 use crate::info::source::InfoTools;
 use crate::opening::{FolderSource, MusicTools, Opening, Sources};
 use crate::player::{self, Pointer};
 use crate::preferences::{Preferences, Reading};
+use crate::ui::focus::RingPlace;
 use crate::ui::frame::bring_to_front;
 use crate::ui::tokens::{Mode, Theme, preset};
 use crate::ui::{dialog, menu};
@@ -129,6 +131,7 @@ pub fn start(start: Start, cx: &mut App) {
     cx.set_global(DefaultApp::new(Tools::windows()));
     cx.set_global(InfoTools::windows());
     cx.set_global(FileTools::windows());
+    cx.set_global(SaveTools::windows());
     cx.on_app_quit(|cx| {
         cx.global::<Preferences>().flush();
         async {}
@@ -227,9 +230,11 @@ pub fn init(language: Language, cx: &mut App) {
     cx.set_global(MusicTools::default());
     cx.set_global(InfoTools::default());
     cx.set_global(FileTools::default());
+    cx.set_global(SaveTools::default());
     cx.set_global(Preferences::default());
     cx.set_global(DefaultApp::default());
     cx.set_global(Pointer::new(|| {}));
+    cx.set_global(RingPlace::default());
     cx.bind_keys([
         KeyBinding::new("ctrl-o", OpenFiles, None),
         KeyBinding::new("tab", FocusNext, None),

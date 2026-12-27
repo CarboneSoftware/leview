@@ -5,7 +5,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px, text,
 };
 
-use super::button::IconButton;
+use super::button::{Button, ButtonKind, IconButton};
 use super::icon::{Icon, icon};
 use super::tokens::{BODY, StyledText, Theme, radius, space};
 use crate::i18n::t;
@@ -36,6 +36,7 @@ pub struct Notice {
     icon: Icon,
     tone: Rgba,
     text: SharedString,
+    action: Option<Button>,
     on_dismiss: DismissHandler,
 }
 
@@ -82,8 +83,15 @@ impl Notice {
             icon,
             tone,
             text,
+            action: None,
             on_dismiss: Box::new(on_dismiss),
         }
+    }
+
+    /// Something that the user may want to do now.
+    pub fn action(mut self, button: Button) -> Self {
+        self.action = Some(button.kind(ButtonKind::Primary));
+        self
     }
 
     /// Other identifiers, for one that can be on screen together with that of the view.
@@ -121,6 +129,7 @@ impl RenderOnce for Notice {
             .text_color(colours.text)
             .child(icon(self.icon, ICON, self.tone))
             .child(div().min_w_0().child(text!(self.text)))
+            .children(self.action)
             .child(
                 IconButton::new(self.dismiss_id, Icon::Close, t(cx, "notice-dismiss"))
                     .small()

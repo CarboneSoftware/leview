@@ -13,6 +13,7 @@ use gpui::{
 };
 use leview_core::text_edit::{Motion, TextEdit};
 
+use super::announced::disabled;
 use super::focus::{CONTROL, focus_ring};
 use super::tokens::{BODY, CAPTION, StyledText, Theme, radius, size as sizes, space};
 use crate::i18n::t;
@@ -22,8 +23,10 @@ const CURSOR: f32 = 1.0;
 pub enum FieldEvent {
     /// The user has changed the text.
     Changed,
-    /// The user has finished with it: Enter, or the focus is somewhere else.
+    /// The user has finished with it, because the focus is somewhere else.
     Done,
+    /// Enter.
+    Entered,
     /// Escape.
     Cancelled,
 }
@@ -34,6 +37,11 @@ pub struct TextField {
     id: &'static str,
     /// The key of its name.
     label: &'static str,
+    /// What goes after the text and is not part of it.
+    suffix: SharedString,
+    /// The largest number, if it is one from 1 on.
+    number: Option<u32>,
+    disabled: bool,
     edit: TextEdit,
     focus: FocusHandle,
     /// The user is selecting with the pointer.
@@ -66,6 +74,9 @@ impl TextField {
             Self {
                 id,
                 label,
+                suffix: SharedString::default(),
+                number: None,
+                disabled: false,
                 edit: TextEdit::new(text),
                 _focus: [
                     cx.on_focus(&focus, window, |this, window, cx| {
@@ -93,6 +104,52 @@ impl TextField {
         self.edit.text()
     }
 
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// Something that goes with the text, such as its unit.
+    pub fn set_suffix(&mut self, suffix: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let suffix = suffix.into();
+        if self.suffix != suffix {
+            self.suffix = suffix;
+            cx.notify();
+        }
+    }
+
+    /// Lets the user write only a number, which has to be up to `most`.
+    pub fn only_number(&mut self, most: u32) {
+        self.number = Some(most);
+    }
+
+    /// One that shows its text and cannot be changed.
+    pub fn disable(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.disabled != disabled {
+            self.disabled = disabled;
+            self.focus = self.focus.clone().tab_stop(!disabled);
+            cx.notify();
+        }
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// Marks all the text, so that what the user writes takes its place.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.edit.select_all();
+        cx.notify();
+    }
+
+    /// What can be written of a text.
+    fn allowed(&self, text: &str) -> String {
+        if self.number.is_some() {
+            text.chars().filter(char::is_ascii_digit).collect()
+        } else {
+            text.to_owned()
+        }
+    }
+
     /// Changes the text without the user.
     pub fn set(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.edit.text() != text {
@@ -109,7 +166,7 @@ impl TextField {
     fn press_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keys = &event.keystroke;
         let modifiers = keys.modifiers;
-        if modifiers.alt || modifiers.platform {
+        if modifiers.alt || modifiers.platform || self.disabled {
             return;
         }
         let word = modifiers.control;
@@ -135,7 +192,7 @@ impl TextField {
                     });
                     self.edited(cx);
                 }
-                "enter" => cx.emit(FieldEvent::Done),
+                "enter" => cx.emit(FieldEvent::Entered),
                 "escape" => cx.emit(FieldEvent::Cancelled),
                 "a" if word => self.edit.select_all(),
                 "c" | "x" if word => {
@@ -150,7 +207,7 @@ impl TextField {
                 }
                 "v" if word => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.edit.replace(None, &text);
+                        self.edit.replace(None, &self.allowed(&text));
                         self.edited(cx);
                     }
                 }
@@ -170,6 +227,9 @@ impl TextField {
     }
 
     fn press(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         let position = self.position(event.position);
         match event.click_count {
             2 => self.edit.select_word_at(position),
@@ -312,75 +372,105 @@ impl Render for TextField {
             colours, accent, ..
         } = Theme::of(cx);
         let label = t(cx, self.label);
-        let is_focused = self.focus.is_focused(window);
+        let is_focused = self.focus.is_focused(window) && !self.disabled;
         let this = cx.weak_entity();
+        let role = if self.number.is_some() {
+            Role::SpinButton
+        } else {
+            Role::TextInput
+        };
+        let number = self.number.zip(self.edit.text().parse::<u32>().ok());
+        let field = div()
+            .id(self.id)
+            .debug_selector(|| self.id.to_owned())
+            .role(role)
+            .when_some(number, |field, (most, number)| {
+                field
+                    .aria_numeric_value(number.into())
+                    .aria_min_numeric_value(1.0)
+                    .aria_max_numeric_value(most.into())
+            })
+            .accessibility_id(self.id)
+            .aria_label(label.clone())
+            .aria_value(self.edit.text().to_owned())
+            .relative()
+            .h(px(sizes::BUTTON))
+            .px(px(space::S8))
+            .py(px((sizes::BUTTON - 2.0 - BODY.line) / 2.0))
+            .border_1()
+            .border_color(if is_focused {
+                accent.ui
+            } else {
+                colours.line_strong
+            })
+            .rounded(px(radius::CONTROL))
+            .bg(colours.raised)
+            .text(BODY)
+            .tabular()
+            .text_color(colours.text)
+            .flex()
+            .gap(px(space::S8))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(Self::line(cx)),
+            )
+            .when(!self.suffix.is_empty(), |field| {
+                let suffix = div().flex_none().text_color(colours.text_2);
+                field.child(suffix.child(self.suffix.clone()))
+            });
+        let field = if self.disabled {
+            disabled(field).into_any_element()
+        } else {
+            field
+                .on_a11y_action(AccessibleAction::SetValue, move |data, _, cx| {
+                    let text = match data {
+                        Some(ActionData::Value(text)) => text.to_string(),
+                        Some(ActionData::NumericValue(number)) => format!("{number:.0}"),
+                        _ => return,
+                    };
+                    let _ = this.update(cx, |this, cx| {
+                        if !this.disabled {
+                            this.edit = TextEdit::new(&this.allowed(&text));
+                            this.edited(cx);
+                        }
+                    });
+                })
+                .track_focus(&self.focus)
+                .key_context(CONTROL)
+                .on_key_down(cx.listener(Self::press_key))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+                .cursor(CursorStyle::IBeam)
+                .when(is_focused, |field| {
+                    field.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(1.0))
+                            .bg(accent.ui),
+                    )
+                })
+                .children(focus_ring(
+                    &self.focus,
+                    1.0 + space::S4,
+                    radius::CONTROL + space::S4,
+                    window,
+                    cx,
+                ))
+                .into_any_element()
+        };
         div()
             .flex()
             .flex_col()
             .min_w_0()
             .gap(px(space::S4))
-            .child(
-                div()
-                    .text(CAPTION)
-                    .text_color(colours.text_2)
-                    .child(label.clone()),
-            )
-            .child(
-                div()
-                    .id(self.id)
-                    .debug_selector(|| self.id.to_owned())
-                    .role(Role::TextInput)
-                    .accessibility_id(self.id)
-                    .aria_label(label)
-                    .aria_value(self.edit.text().to_owned())
-                    .on_a11y_action(AccessibleAction::SetValue, move |data, _, cx| {
-                        if let Some(ActionData::Value(text)) = data {
-                            let _ = this.update(cx, |this, cx| {
-                                this.edit = TextEdit::new(text);
-                                this.edited(cx);
-                            });
-                        }
-                    })
-                    .track_focus(&self.focus)
-                    .key_context(CONTROL)
-                    .on_key_down(cx.listener(Self::press_key))
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
-                    .relative()
-                    .h(px(sizes::BUTTON))
-                    .px(px(space::S8))
-                    .py(px((sizes::BUTTON - 2.0 - BODY.line) / 2.0))
-                    .border_1()
-                    .border_color(if is_focused {
-                        accent.ui
-                    } else {
-                        colours.line_strong
-                    })
-                    .rounded(px(radius::CONTROL))
-                    .bg(colours.raised)
-                    .text(BODY)
-                    .tabular()
-                    .text_color(colours.text)
-                    .cursor(CursorStyle::IBeam)
-                    .child(div().size_full().overflow_hidden().child(Self::line(cx)))
-                    .when(is_focused, |field| {
-                        field.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
-                                .h(px(1.0))
-                                .bg(accent.ui),
-                        )
-                    })
-                    .children(focus_ring(
-                        &self.focus,
-                        1.0 + space::S4,
-                        radius::CONTROL + space::S4,
-                        window,
-                        cx,
-                    )),
-            )
+            .child(div().text(CAPTION).text_color(colours.text_2).child(label))
+            .child(field)
     }
 }
 
@@ -427,9 +517,12 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         let range =
             range.map(|range| self.edit.from_utf16(range.start)..self.edit.from_utf16(range.end));
-        self.edit.replace(range, text);
+        self.edit.replace(range, &self.allowed(text));
         self.edited(cx);
     }
 
@@ -438,11 +531,18 @@ impl EntityInputHandler for TextField {
         range: Option<Range<usize>>,
         text: &str,
         selection: Option<Range<usize>>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let range =
             range.map(|range| self.edit.from_utf16(range.start)..self.edit.from_utf16(range.end));
+        if self.disabled {
+            return;
+        }
+        // Numbers are not composed, and the marks of a letter that is would be out of place without it.
+        if self.number.is_some() {
+            return self.replace_text_in_range(range, text, window, cx);
+        }
         let inside = TextEdit::new(text);
         let selection =
             selection.map(|range| inside.from_utf16(range.start)..inside.from_utf16(range.end));
@@ -498,6 +598,7 @@ mod tests {
                     form.events.push(match event {
                         FieldEvent::Changed => "changed",
                         FieldEvent::Done => "done",
+                        FieldEvent::Entered => "entered",
                         FieldEvent::Cancelled => "cancelled",
                     });
                 }),
@@ -530,7 +631,31 @@ mod tests {
         assert!(tree.contains("cabab"), "a screen reader knows the text");
         press(cx, "enter escape");
         let events = form.read_with(cx, |form, _| form.events.clone());
-        assert_eq!(events[events.len() - 2..], ["done", "cancelled"]);
+        assert_eq!(events[events.len() - 2..], ["entered", "cancelled"]);
+    }
+
+    #[gpui::test]
+    fn one_that_is_disabled_does_not_change(cx: &mut TestAppContext) {
+        let (form, cx) = open(cx);
+        press(cx, "tab");
+        let field = form.read_with(cx, |form, _| form.field.clone());
+        cx.update(|_, cx| field.update(cx, |field, cx| field.disable(true, cx)));
+        cx.run_until_parked();
+        press(cx, "backspace ctrl-x");
+        cx.simulate_input("x");
+        assert_eq!(text(&form, cx), "#017F89");
+        // A screen reader knows it, and cannot change it either.
+        let state = |cx: &mut VisualTestContext| {
+            let tree = accessibility_tree(cx);
+            let mut nodes = tree["nodes"].as_object().unwrap().values();
+            let field = nodes.find(|node| node["aria"]["role"] == "TextInput");
+            field.unwrap().to_string()
+        };
+        assert!(!state(cx).contains("on_action"));
+        cx.update(|_, cx| field.update(cx, |field, cx| field.disable(false, cx)));
+        assert!(state(cx).contains(r#"["Focus","SetValue"]"#));
+        press(cx, "backspace");
+        assert_eq!(text(&form, cx), "");
     }
 
     #[gpui::test]

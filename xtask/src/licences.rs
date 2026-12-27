@@ -19,7 +19,7 @@ const TEXTS: &str = "native/licences";
 const PROGRAM: &str = "leview";
 
 /// Compatible with GPL-3.0, which is the licence of Leview.
-const ALLOWED: [&str; 14] = [
+const ALLOWED: [&str; 15] = [
     "0BSD",
     "Apache-2.0",
     "BSD-2-Clause",
@@ -27,6 +27,7 @@ const ALLOWED: [&str; 14] = [
     "BSL-1.0",
     "CC0-1.0",
     "GPL-3.0-or-later",
+    "IJG",
     "ISC",
     "LGPL-3.0-or-later",
     "MIT",

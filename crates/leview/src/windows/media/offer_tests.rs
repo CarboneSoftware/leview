@@ -9,7 +9,9 @@ use crate::default_app::testing::FakeWindows;
 use crate::i18n::Language;
 use crate::opening::testing::use_fake_files;
 use crate::preferences;
-use crate::ui::testing::{announced, assert_announced, focused, press};
+use crate::ui::testing::{
+    announced, assert_announced, assert_read_with_the_keyboard, focused, press,
+};
 
 /// A program that has just started, without the windows of an earlier one.
 fn prepare(page: Page, cx: &mut TestAppContext) -> FakeWindows {
@@ -183,6 +185,19 @@ fn a_file_from_outside_does_not_go_under_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 2);
     assert!(dialog(&mut window).is_some());
+}
+
+#[gpui::test]
+fn it_is_read_with_the_keyboard_when_it_does_not_fit(cx: &mut TestAppContext) {
+    prepare(Page::General, cx);
+    let mut cx = start_screen(cx);
+    let cx = &mut cx;
+    cx.simulate_resize(size(px(420.0), px(260.0)));
+    let title = "Open your files with Leview?";
+    assert_read_with_the_keyboard(cx, title, &["Not now", "Open Windows Settings"]);
+    press(cx, "escape");
+    cx.run_until_parked();
+    assert_eq!(dialog(cx), None);
 }
 
 #[gpui::test]

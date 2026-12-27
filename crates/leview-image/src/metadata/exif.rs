@@ -1,27 +1,13 @@
-//! Reads EXIF: a TIFF whose values say how the photo was taken.
-//!
-//! The library knows the names and what each value means. Its own reader takes as much memory as the file asks for,
-//! since any number of values can be the same bytes, so the values are read here.
-
-use std::io::{self, Read, Seek, SeekFrom};
+//! What the values of EXIF say of how the photo was taken. The library knows their names and what each one means.
 
 use exif::{Context, Field, In, Rational, SRational, Tag, Value};
 use leview_core::facts::{
-    Capture, DateTime, Details, Group, Location, PhotoFields, VALUE_LETTERS, VALUES, device, value,
+    Capture, DateTime, Details, Group, Location, PhotoFields, VALUE_LETTERS, device, value,
 };
 
-use super::{BLOCK_BYTES, as_title};
+use super::as_title;
+use super::entries::{Entries, Order, Part};
 
-/// Bytes of a value that are read. What is longer is not for people.
-const VALUE_BYTES: u64 = 64 << 10;
-/// Of all the values of a file.
-const VALUES_BYTES: u64 = 4 << 20;
-
-const EXIF: u16 = 0x8769;
-const GPS: u16 = 0x8825;
-const INTEROP: u16 = 0xA005;
-const XMP: u16 = 0x02BC;
-const IPTC: u16 = 0x83BB;
 /// Those of Windows, in UTF-16.
 const WINDOWS: [(u16, &str); 5] = [
     (0x9C9B, "Windows title"),
@@ -31,200 +17,79 @@ const WINDOWS: [(u16, &str); 5] = [
     (0x9C9F, "Windows subject"),
 ];
 
-/// The values of the first picture.
-#[derive(Default)]
+/// The values of the first picture, with their meaning.
 pub struct Tags {
     fields: Vec<Field>,
-    /// Those that are in it when it is a whole TIFF.
-    pub xmp: Option<Vec<u8>>,
-    pub iptc: Option<Vec<u8>>,
 }
 
-/// Nothing if it is not a TIFF. What cannot be read is left out.
-pub fn read(file: &mut (impl Read + Seek)) -> Option<Tags> {
-    let mut head = [0; 8];
-    file.read_exact(&mut head).ok()?;
-    let is_little = match &head[..2] {
-        b"II" => true,
-        b"MM" => false,
-        _ => return None,
-    };
-    let mut reader = Reader {
-        file,
-        is_little,
-        is_big: false,
-        tags: Tags::default(),
-        entries: 0,
-        bytes: 0,
-    };
-    let start = match reader.number(&head[2..4]) {
-        42 => reader.number(&head[4..8]),
-        43 => {
-            reader.is_big = true;
-            let mut start = [0; 8];
-            reader.file.read_exact(&mut start).ok()?;
-            reader.number(&start)
-        }
-        _ => return None,
-    };
-    let mut left = vec![(Context::Tiff, start)];
-    let mut seen = Vec::new();
-    while let Some((context, start)) = left.pop() {
-        if !seen.contains(&start) {
-            seen.push(start);
-            // One that is cut leaves the values that it has.
-            reader.directory(context, start, &mut left).ok();
-        }
-    }
-    Some(reader.tags)
-}
-
-struct Reader<'a, F> {
-    file: &'a mut F,
-    is_little: bool,
-    /// Whether its places have 8 bytes instead of 4.
-    is_big: bool,
-    tags: Tags,
-    entries: usize,
-    bytes: u64,
-}
-
-impl<F: Read + Seek> Reader<'_, F> {
-    /// Up to 8 bytes.
-    fn number(&self, bytes: &[u8]) -> u64 {
-        let add = |all: u64, byte: &u8| all << 8 | u64::from(*byte);
-        if self.is_little {
-            bytes.iter().rev().fold(0, add)
-        } else {
-            bytes.iter().fold(0, add)
-        }
-    }
-
-    fn directory(
-        &mut self,
-        context: Context,
-        start: u64,
-        left: &mut Vec<(Context, u64)>,
-    ) -> io::Result<()> {
-        let (count, entry) = if self.is_big { (8, 20) } else { (2, 12) };
-        self.file.seek(SeekFrom::Start(start))?;
-        let mut bytes = [0; 8];
-        self.file.read_exact(&mut bytes[..count])?;
-        let count = self.number(&bytes[..count]).min(VALUES as u64);
-        let mut entries = Vec::new();
-        self.file
-            .by_ref()
-            .take(count * entry)
-            .read_to_end(&mut entries)?;
-        for bytes in entries.chunks_exact(entry as usize) {
-            self.entries += 1;
-            if self.entries > VALUES {
-                break;
-            }
-            let number = self.number(&bytes[..2]) as u16;
-            let kind = self.number(&bytes[2..4]) as u16;
-            let (count, place) = bytes[4..].split_at((bytes.len() - 4) / 2);
-            let count = self.number(count);
-            let below = match (context, number) {
-                (Context::Tiff, EXIF) => Some(Context::Exif),
-                (Context::Tiff, GPS) => Some(Context::Gps),
-                (Context::Exif, INTEROP) => Some(Context::Interop),
-                _ => None,
+impl From<Entries> for Tags {
+    fn from(entries: Entries) -> Self {
+        let order = entries.order;
+        let fields = entries.list.into_iter().filter_map(|entry| {
+            let context = match entry.part {
+                Part::Image => Context::Tiff,
+                Part::Capture => Context::Exif,
+                Part::Place => Context::Gps,
+                Part::Interop => Context::Interop,
             };
-            if let Some(below) = below {
-                left.push((below, self.number(place)));
-                continue;
-            }
-            // Its place is one of the next ones, so an error does not stop them.
-            self.value(Tag(context, number), kind, count, place).ok();
-        }
-        Ok(())
-    }
-
-    fn value(&mut self, tag: Tag, kind: u16, count: u64, place: &[u8]) -> io::Result<()> {
-        let size: u64 = match kind {
-            1 | 2 | 6 | 7 => 1,
-            3 | 8 => 2,
-            4 | 9 | 11 | 13 => 4,
-            5 | 10 | 12 | 16 | 17 | 18 => 8,
-            _ => return Ok(()),
-        };
-        let length = count.saturating_mul(size);
-        let is_block = tag.context() == Context::Tiff && matches!(tag.number(), XMP | IPTC);
-        let limit = if is_block { BLOCK_BYTES } else { VALUE_BYTES };
-        if length == 0 || length > limit || self.bytes + length > VALUES_BYTES {
-            return Ok(());
-        }
-        self.bytes += length;
-        let mut bytes = vec![0; length as usize];
-        if let Some(here) = place.get(..bytes.len()) {
-            bytes.copy_from_slice(here);
-        } else {
-            let start = self.number(place);
-            self.file.seek(SeekFrom::Start(start))?;
-            self.file.read_exact(&mut bytes)?;
-        }
-        if is_block {
-            let place = if tag.number() == XMP {
-                &mut self.tags.xmp
-            } else {
-                &mut self.tags.iptc
-            };
-            *place = Some(bytes);
-            return Ok(());
-        }
-
-        let numbers = |size: usize| bytes.chunks_exact(size).map(|bytes| self.number(bytes));
-        let pairs = || {
-            bytes.as_chunks::<8>().0.iter().map(|bytes| {
-                let (above, below) = bytes.split_at(4);
-                [self.number(above) as u32, self.number(below) as u32]
+            Some(Field {
+                tag: Tag(context, entry.number),
+                ifd_num: In::PRIMARY,
+                value: meaning(entry.kind, entry.bytes, order)?,
             })
-        };
-        let value = match kind {
-            1 => Value::Byte(bytes),
-            2 => Value::Ascii(
-                bytes
-                    .split(|byte| *byte == 0)
-                    .filter(|text| !text.is_empty())
-                    .map(<[u8]>::to_vec)
-                    .collect(),
-            ),
-            3 => Value::Short(numbers(2).map(|number| number as u16).collect()),
-            4 | 13 => Value::Long(numbers(4).map(|number| number as u32).collect()),
-            5 => Value::Rational(
-                pairs()
-                    .map(|[num, denom]| Rational { num, denom })
-                    .collect(),
-            ),
-            6 => Value::SByte(bytes.iter().map(|byte| *byte as i8).collect()),
-            7 => Value::Undefined(bytes, 0),
-            8 => Value::SShort(numbers(2).map(|number| number as i16).collect()),
-            9 => Value::SLong(numbers(4).map(|number| number as i32).collect()),
-            10 => Value::SRational(
-                pairs()
-                    .map(|[num, denom]| SRational {
-                        num: num as i32,
-                        denom: denom as i32,
-                    })
-                    .collect(),
-            ),
-            11 => Value::Float(
-                numbers(4)
-                    .map(|number| f32::from_bits(number as u32))
-                    .collect(),
-            ),
-            12 => Value::Double(numbers(8).map(f64::from_bits).collect()),
-            // Those of 8 bytes are places of the file.
-            _ => return Ok(()),
-        };
-        self.tags.fields.push(Field {
-            tag,
-            ifd_num: In::PRIMARY,
-            value,
         });
-        Ok(())
+        Self {
+            fields: fields.collect(),
+        }
     }
+}
+
+/// The value as the library has it. Nothing if it is not for people.
+fn meaning(kind: u16, bytes: Vec<u8>, order: Order) -> Option<Value> {
+    let numbers = |size: usize| bytes.chunks_exact(size).map(|bytes| order.number(bytes));
+    let pairs = || {
+        bytes.as_chunks::<8>().0.iter().map(|bytes| {
+            let (above, below) = bytes.split_at(4);
+            [order.number(above) as u32, order.number(below) as u32]
+        })
+    };
+    Some(match kind {
+        1 => Value::Byte(bytes),
+        2 => Value::Ascii(
+            bytes
+                .split(|byte| *byte == 0)
+                .filter(|text| !text.is_empty())
+                .map(<[u8]>::to_vec)
+                .collect(),
+        ),
+        3 => Value::Short(numbers(2).map(|number| number as u16).collect()),
+        4 | 13 => Value::Long(numbers(4).map(|number| number as u32).collect()),
+        5 => Value::Rational(
+            pairs()
+                .map(|[num, denom]| Rational { num, denom })
+                .collect(),
+        ),
+        6 => Value::SByte(bytes.iter().map(|byte| *byte as i8).collect()),
+        7 => Value::Undefined(bytes, 0),
+        8 => Value::SShort(numbers(2).map(|number| number as i16).collect()),
+        9 => Value::SLong(numbers(4).map(|number| number as i32).collect()),
+        10 => Value::SRational(
+            pairs()
+                .map(|[num, denom]| SRational {
+                    num: num as i32,
+                    denom: denom as i32,
+                })
+                .collect(),
+        ),
+        11 => Value::Float(
+            numbers(4)
+                .map(|number| f32::from_bits(number as u32))
+                .collect(),
+        ),
+        12 => Value::Double(numbers(8).map(f64::from_bits).collect()),
+        // Those of 8 bytes are places of the file.
+        _ => return None,
+    })
 }
 
 impl Tags {

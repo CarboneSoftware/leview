@@ -15,14 +15,14 @@ use futures_channel::{mpsc as stream, oneshot};
 use leview_core::facts::PhotoFacts;
 use leview_core::formats::{self, Family, FormatInfo, HEAD_BYTES};
 use leview_core::ipc::{
-    Done, FRAME_SLOTS, ImageCommand, ImageEvent, ImageInfo, PREFETCHED, Reply, Request, SongInfo,
-    read_line, write_message,
+    Done, ExportMetadata, FRAME_SLOTS, FrameInfo, ImageCommand, ImageEvent, ImageInfo, PREFETCHED,
+    Reply, Request, SongInfo, read_line, write_message,
 };
 use leview_core::limits::{IMAGE_WORKER_BYTES, check_file_size, check_image_size};
 use leview_core::picture::{self, Size};
 use leview_core::text::cleaned;
 use leview_core::{Error, ErrorKind, trace};
-use leview_win::file;
+use leview_win::file::{self, FileId};
 use leview_win::process::{Confinement, Pipes, Worker};
 use leview_win::sandbox::Sandbox;
 use leview_win::shm::Section;
@@ -69,10 +69,20 @@ pub struct Whole {
     pub bytes: Vec<u8>,
 }
 
+/// The same, in memory that another process can read. This one never looks at it.
+pub struct Picture {
+    pub size: Size,
+    /// Whether something can be seen through it.
+    pub has_alpha: bool,
+    pub section: Section,
+}
+
 /// A picture that the worker has open, already drawn to fit the stage.
 pub struct Opened {
     pub info: ImageInfo,
     pub pixels: Pixels,
+    /// Which file it was, so that nobody writes over another one.
+    pub file: FileId,
 }
 
 /// What a song says about itself, and its cover if it was asked for and has one.
@@ -85,6 +95,8 @@ pub struct Song {
 pub struct Frame {
     pub pixels: Pixels,
     pub delay: Duration,
+    /// Its number in the file.
+    pub index: u32,
     _place: Option<Place>,
     #[cfg(test)]
     gone: Option<oneshot::Sender<()>>,
@@ -97,6 +109,7 @@ impl Frame {
         Self {
             pixels,
             delay,
+            index: 0,
             _place: None,
             gone: None,
         }
@@ -141,6 +154,14 @@ enum Job {
     },
     Whole {
         reply: oneshot::Sender<Result<Whole, Error>>,
+    },
+    Picture {
+        frame: Option<u32>,
+        reply: oneshot::Sender<Result<Picture, Error>>,
+    },
+    ExportMetadata {
+        size: Size,
+        reply: oneshot::Sender<Result<ExportMetadata, Error>>,
     },
     Animate {
         fit: Size,
@@ -223,6 +244,20 @@ impl ImageWorker {
     pub fn whole(&self) -> Pending<Whole> {
         let (reply, pending) = oneshot::channel();
         self.ask(Job::Whole { reply });
+        pending
+    }
+
+    /// The whole picture of the open file, or that frame if it moves, for a worker that saves it.
+    pub fn picture(&self, frame: Option<u32>) -> Pending<Picture> {
+        let (reply, pending) = oneshot::channel();
+        self.ask(Job::Picture { frame, reply });
+        pending
+    }
+
+    /// What goes with the open file in one that is saved from it with that size.
+    pub fn export_metadata(&self, size: Size) -> Pending<ExportMetadata> {
+        let (reply, pending) = oneshot::channel();
+        self.ask(Job::ExportMetadata { size, reply });
         pending
     }
 
@@ -323,6 +358,8 @@ struct Process {
     /// The size of the picture of the current file, if it has the whole of it. A new process has nothing, and
     /// a file that was prefetched is not whole.
     picture: Option<Size>,
+    /// Whether something can be seen through it.
+    has_alpha: bool,
 }
 
 /// Why there is no answer.
@@ -353,6 +390,8 @@ impl Supervisor {
                 Job::Open { reply, .. } if reply.is_canceled() => false,
                 Job::Render { reply, .. } if reply.is_canceled() => false,
                 Job::Whole { reply } if reply.is_canceled() => false,
+                Job::Picture { reply, .. } if reply.is_canceled() => false,
+                Job::ExportMetadata { reply, .. } if reply.is_canceled() => false,
                 Job::Animate { frames, .. } if frames.is_closed() => false,
                 Job::Song { reply, .. } if reply.is_canceled() => false,
                 Job::Metadata { reply, .. } if reply.is_canceled() => false,
@@ -368,6 +407,14 @@ impl Supervisor {
                 }
                 Job::Whole { reply } => {
                     let result = self.whole(&|_| reply.is_canceled());
+                    answer(reply, result)
+                }
+                Job::Picture { frame, reply } => {
+                    let result = self.picture(frame, &|_| reply.is_canceled());
+                    answer(reply, result)
+                }
+                Job::ExportMetadata { size, reply } => {
+                    let result = self.export_metadata(size, &|_| reply.is_canceled());
                     answer(reply, result)
                 }
                 Job::Animate { fit, frames } => {
@@ -506,6 +553,7 @@ impl Supervisor {
             worker,
             requests,
             picture: None,
+            has_alpha: false,
         }))
     }
 
@@ -524,11 +572,18 @@ impl Supervisor {
         }
         let (file, extension) = open_file(&path)?;
         let stamp = stamp_of(&file)?;
+        let id = file::id_of(&file)?;
         self.stamp = Some(stamp);
-        if let Some(opened) = self.use_prefetched(&path, stamp, is_needless)? {
-            return Ok(opened);
-        }
-        self.read(&file, &extension, fit, is_needless)
+        let ready = self.use_prefetched(&path, stamp, is_needless)?;
+        let (info, pixels) = match ready {
+            Some(ready) => ready,
+            None => self.read(&file, &extension, fit, is_needless)?,
+        };
+        Ok(Opened {
+            info,
+            pixels,
+            file: id,
+        })
     }
 
     /// Has the worker read the whole picture of a file.
@@ -538,7 +593,7 @@ impl Supervisor {
         extension: &str,
         fit: Size,
         is_needless: &dyn Fn(&Path) -> bool,
-    ) -> Result<Opened, Failure> {
+    ) -> Result<(ImageInfo, Pixels), Failure> {
         let fit = fit.map(|side| side.max(1));
         let section = Section::new(picture::byte_length(fit))?;
         let info = self.request(
@@ -552,11 +607,12 @@ impl Supervisor {
             },
             is_needless,
         )?;
-        let opened = self.opened(info, fit, &section)?;
+        let (info, pixels) = self.opened(info, fit, &section)?;
         if let Some(process) = &mut self.process {
-            process.picture = Some([opened.info.width, opened.info.height]);
+            process.picture = Some([info.width, info.height]);
+            process.has_alpha = info.has_alpha;
         }
-        Ok(opened)
+        Ok((info, pixels))
     }
 
     /// Frees the picture of the open file.
@@ -642,7 +698,7 @@ impl Supervisor {
         path: &Path,
         current: Stamp,
         is_needless: &dyn Fn(&Path) -> bool,
-    ) -> Result<Option<Opened>, Failure> {
+    ) -> Result<Option<(ImageInfo, Pixels)>, Failure> {
         let place = self.prefetched.iter().position(|file| file.path == path);
         let Some(Prefetched {
             key, fit, stamp, ..
@@ -672,17 +728,19 @@ impl Supervisor {
     }
 
     /// Takes the picture of a file that the worker has just opened.
-    fn opened(&mut self, info: ImageInfo, fit: Size, section: &Section) -> Result<Opened, Failure> {
+    fn opened(
+        &mut self,
+        info: ImageInfo,
+        fit: Size,
+        section: &Section,
+    ) -> Result<(ImageInfo, Pixels), Failure> {
         // A worker could be saying anything: the size of what is copied is worked out here.
         let size = picture::fitted([info.width, info.height], fit);
         if check_image_size(info.width, info.height).is_err() || info.rendered != size {
             return Err(self.give_up("the reply makes no sense"));
         }
         let bytes = section.copy_bordered(size)?;
-        Ok(Opened {
-            info,
-            pixels: Pixels { size, bytes },
-        })
+        Ok((info, Pixels { size, bytes }))
     }
 
     /// Gives the file that was opened last to a worker that does not have the whole of it, because it was
@@ -722,14 +780,60 @@ impl Supervisor {
     }
 
     fn whole(&mut self, is_needless: &dyn Fn(&Path) -> bool) -> Result<Whole, Failure> {
-        self.open_again(is_needless)?;
-        let size = self.process.as_ref().and_then(|process| process.picture);
-        let size = size.ok_or_else(|| Error::new(ErrorKind::Internal, "no picture is open"))?;
-        let section = self.draw([0, 0, size[0], size[1]], size, is_needless)?;
+        let Picture { size, section, .. } = self.picture(None, is_needless)?;
         let bytes = section
             .copy(size)
             .map_err(|error| Error::new(ErrorKind::TooLarge, error))?;
         Ok(Whole { size, bytes })
+    }
+
+    fn picture(
+        &mut self,
+        frame: Option<u32>,
+        is_needless: &dyn Fn(&Path) -> bool,
+    ) -> Result<Picture, Failure> {
+        self.open_again(is_needless)?;
+        let size = self.process.as_ref().and_then(|process| process.picture);
+        let size = size.ok_or_else(|| Error::new(ErrorKind::Internal, "no picture is open"))?;
+        let Some(index) = frame else {
+            let section = self.draw([0, 0, size[0], size[1]], size, is_needless)?;
+            let has_alpha = self
+                .process
+                .as_ref()
+                .is_some_and(|process| process.has_alpha);
+            return Ok(Picture {
+                size,
+                has_alpha,
+                section,
+            });
+        };
+        let section = Section::new(picture::byte_length(size))?;
+        let FrameInfo { has_alpha } = self.request(
+            |worker| {
+                Ok(ImageCommand::Frame {
+                    index,
+                    section: worker.give_section(&section)?,
+                })
+            },
+            is_needless,
+        )?;
+        Ok(Picture {
+            size,
+            has_alpha,
+            section,
+        })
+    }
+
+    fn export_metadata(
+        &mut self,
+        [width, height]: Size,
+        is_needless: &dyn Fn(&Path) -> bool,
+    ) -> Result<ExportMetadata, Failure> {
+        self.open_again(is_needless)?;
+        self.request(
+            |_| Ok(ImageCommand::ExportMetadata { width, height }),
+            is_needless,
+        )
     }
 
     /// Has the worker draw a part of its picture.
@@ -843,7 +947,12 @@ impl Supervisor {
         let Some(animation) = &mut self.animation else {
             return;
         };
-        let ImageEvent::Frame { slot, delay_ms, .. } = event else {
+        let ImageEvent::Frame {
+            slot,
+            delay_ms,
+            index,
+        } = event
+        else {
             // Without who gives them, the frames end.
             self.animation = None;
             return;
@@ -861,6 +970,7 @@ impl Supervisor {
                         bytes,
                     },
                     delay: Duration::from_millis(delay_ms.into()),
+                    index,
                     _place: Some(Place {
                         animation: animation.id,
                         slot,

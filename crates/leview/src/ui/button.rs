@@ -87,10 +87,6 @@ impl Button {
         self
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no button with text can be disabled yet")
-    )]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -227,6 +223,8 @@ pub struct IconButton {
     label: SharedString,
     shortcut: Option<SharedString>,
     small: bool,
+    /// It goes beside a field.
+    beside_field: bool,
     main: bool,
     active: bool,
     pressed: Option<bool>,
@@ -254,6 +252,7 @@ impl IconButton {
             label,
             shortcut: None,
             small: false,
+            beside_field: false,
             main: false,
             active: false,
             pressed: None,
@@ -273,6 +272,12 @@ impl IconButton {
     /// The size of the button that closes a notice.
     pub fn small(mut self) -> Self {
         self.small = true;
+        self
+    }
+
+    /// The size of the fields, for one that is beside them.
+    pub fn beside_field(mut self) -> Self {
+        self.beside_field = true;
         self
     }
 
@@ -344,6 +349,7 @@ impl RenderOnce for IconButton {
         let (side, image) = match (self.main, self.small) {
             (true, _) => (size::PLAY, size::ICON),
             (false, true) => (SMALL, SMALL_ICON),
+            (false, false) if self.beside_field => (size::BUTTON, size::ICON),
             (false, false) => (size::ICON_BUTTON, size::ICON),
         };
         let (corner, border) = if self.main {

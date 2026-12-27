@@ -6,6 +6,7 @@ mod app;
 mod appearance;
 mod assets;
 mod default_app;
+mod editor;
 mod file_actions;
 mod i18n;
 mod info;
@@ -14,6 +15,7 @@ mod media_worker;
 mod opening;
 mod player;
 mod preferences;
+mod saving;
 mod ui;
 mod viewer;
 mod windows;
@@ -64,17 +66,17 @@ fn main() -> anyhow::Result<()> {
     result
 }
 
-/// A worker process, which has no window. The one of images gets the file of its events already open, by the number
-/// `trace`, because in its sandbox it opens nothing.
+/// A worker process, which has no window. Those in the sandbox get the file of their events already open, by the number
+/// `trace`, because there they open nothing.
 fn work(kind: &OsString, trace: Option<&OsString>) -> anyhow::Result<()> {
     let outcome = match kind.to_str() {
         Some("image") => {
-            let trace = trace.and_then(|number| number.to_str()?.parse().ok());
-            if let Some(file) = trace.and_then(|number| process::receive_file(number).ok()) {
-                trace::init_in("image", file);
-            }
-            trace::event("process_start");
+            confined("image", trace);
             leview_image::run().map_err(Error::from)
+        }
+        Some("export") => {
+            confined("export", trace);
+            leview_image::run_export().map_err(Error::from)
         }
         Some("media") => {
             trace::init("media");
@@ -92,6 +94,14 @@ fn work(kind: &OsString, trace: Option<&OsString>) -> anyhow::Result<()> {
     };
     outcome.inspect_err(|error| trace::failure("worker_failed", error))?;
     Ok(())
+}
+
+fn confined(process: &'static str, trace: Option<&OsString>) {
+    let trace = trace.and_then(|number| number.to_str()?.parse().ok());
+    if let Some(file) = trace.and_then(|number| process::receive_file(number).ok()) {
+        trace::init_in(process, file);
+    }
+    trace::event("process_start");
 }
 
 fn media_library() -> io::Result<PathBuf> {

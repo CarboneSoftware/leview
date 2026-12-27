@@ -7,7 +7,7 @@ use gpui::{
     px,
 };
 
-use super::media::{CopyFile, DeleteFile, ShowInFolder};
+use super::media::{CopyFile, DeleteFile, SaveAs, ShowInFolder};
 use super::settings;
 use crate::app::OpenFiles;
 use crate::i18n::t;
@@ -17,12 +17,20 @@ use crate::ui::icon::Icon;
 use crate::ui::menu::{Entry, Item, MenuButton};
 use crate::ui::tokens::{Theme, space};
 
+const SAVE: &str = "more-save-as";
 const COPY: &str = "more-copy";
 const DELETE: &str = "more-delete";
 const SHOW: &str = "more-show";
 const SEPARATOR_HEIGHT: f32 = 20.0;
 
-const ENTRIES: [Entry; 7] = [
+const ENTRIES: [Entry; 8] = [
+    Entry::Item(Item {
+        id: SAVE,
+        icon: Icon::SaveAs,
+        label: "file-save-as",
+        shortcut: Some("shortcut-save"),
+        act: |window, cx| window.dispatch_action(Box::new(SaveAs), cx),
+    }),
     Entry::Item(Item {
         id: COPY,
         icon: Icon::Copy,
@@ -86,6 +94,8 @@ pub struct Acts<'a> {
     pub edits: Edits,
     /// The file is in its folder.
     pub can_show: bool,
+    /// It is an image, or may turn out to be one.
+    pub can_save: bool,
     /// The view hides its controls for now.
     pub unseen: bool,
 }
@@ -95,7 +105,10 @@ impl Acts<'_> {
         let is_narrow = is_narrow(window);
         let mut left_out = Vec::new();
         if !is_narrow || self.edits != Edits::Allowed {
-            left_out.extend([COPY, DELETE]);
+            left_out.extend([SAVE, COPY, DELETE]);
+        }
+        if !self.can_save {
+            left_out.push(SAVE);
         }
         if !self.can_show {
             left_out.push(SHOW);
@@ -116,7 +129,16 @@ impl Acts<'_> {
                         window.dispatch_action(action(), cx);
                     })
             };
-            [
+            let save = self.can_save.then(|| {
+                button(
+                    "save-as",
+                    Icon::SaveAs,
+                    "file-save-as",
+                    "shortcut-save",
+                    || Box::new(SaveAs),
+                )
+            });
+            let others = [
                 button("copy", Icon::Copy, "file-copy", "shortcut-copy", || {
                     Box::new(CopyFile)
                 }),
@@ -127,7 +149,8 @@ impl Acts<'_> {
                     "shortcut-delete",
                     || Box::new(DeleteFile),
                 ),
-            ]
+            ];
+            save.into_iter().chain(others).collect::<Vec<_>>()
         });
         let line = div()
             .flex_none()

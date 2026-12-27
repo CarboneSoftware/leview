@@ -183,7 +183,14 @@ fn the_keys_go_through_the_folder(cx: &mut TestAppContext) {
         assert_eq!(window.title(), title, "{keys}");
     }
     // While a control has the focus, the arrows are its own.
-    for control in ["Copy", "Delete", "Information", "More", "Previous"] {
+    for control in [
+        "Save as",
+        "Copy",
+        "Delete",
+        "Information",
+        "More",
+        "Previous",
+    ] {
         press(window.cx, "tab");
         assert_eq!(focused(window.cx), control);
     }

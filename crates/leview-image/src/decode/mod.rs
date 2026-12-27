@@ -1,7 +1,7 @@
 //! Reads the pixels of an image file. Its contents can be anything: nothing here trusts them.
 
 mod dds;
-mod heif;
+pub mod heif;
 mod ico;
 mod jpeg;
 mod jpeg2000;
@@ -29,6 +29,7 @@ use image::codecs::webp::WebPDecoder;
 use image::metadata::LoopCount;
 use image::{AnimationDecoder, ColorType, ExtendedColorType, ImageDecoder, ImageError};
 use leview_core::formats::{self, FormatId, HEAD_BYTES};
+use leview_core::ipc::Unseen;
 use leview_core::limits::{IMAGE_WORKER_BYTES, check_image_size};
 use leview_core::picture::Size;
 use leview_core::{Error, ErrorKind};
@@ -48,6 +49,8 @@ pub struct Decoded {
     pub pixel_bits: u16,
     pub pages: u32,
     pub animated: bool,
+    /// What it has and is not in the picture.
+    pub unseen: Vec<Unseen>,
 }
 
 /// Reads the first picture of a file. `extension` only helps to explain an error.
@@ -203,6 +206,30 @@ fn all_frames<'a, D: ImageDecoder, A: AnimationDecoder<'a>>(
     })
 }
 
+impl Frames<'_> {
+    /// Only the picture of the frame with that number, without preparing those before it.
+    pub fn picture(mut self, index: u32) -> Result<Picture, Error> {
+        let frame = self
+            .frames
+            .nth(index as usize)
+            .ok_or_else(|| failure(ErrorKind::Damaged, "it has not that many frames"))?
+            .map_err(from_image)?;
+        self.prepared(frame.into_buffer())
+    }
+
+    fn prepared(&self, pixels: image::RgbaImage) -> Result<Picture, Error> {
+        let size = pixels.dimensions().into();
+        let profile = self.profile.as_deref();
+        Picture::new(
+            size,
+            Channels::Rgba,
+            pixels.into_raw(),
+            profile,
+            self.orientation,
+        )
+    }
+}
+
 /// A frame, and the milliseconds that it stays.
 impl Iterator for Frames<'_> {
     type Item = Result<(Picture, u32), Error>;
@@ -213,15 +240,7 @@ impl Iterator for Frames<'_> {
             Err(error) => return Some(Err(from_image(error))),
         };
         let (numerator, denominator) = frame.delay().numer_denom_ms();
-        let pixels = frame.into_buffer();
-        let size = pixels.dimensions().into();
-        let picture = Picture::new(
-            size,
-            Channels::Rgba,
-            pixels.into_raw(),
-            self.profile.as_deref(),
-            self.orientation,
-        );
+        let picture = self.prepared(frame.into_buffer());
         Some(picture.map(|picture| (picture, numerator / denominator.max(1))))
     }
 }
@@ -355,6 +374,7 @@ fn finish(
         pixel_bits: u16::from(bit_depth) * channels.count() as u16,
         pages: 1,
         animated: false,
+        unseen: Vec::new(),
     })
 }
 

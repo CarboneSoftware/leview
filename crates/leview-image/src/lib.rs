@@ -3,11 +3,14 @@
 mod animate;
 mod colour;
 mod decode;
+mod encode;
+mod export;
 mod metadata;
 mod render;
 mod song;
 mod worker;
 
+pub use export::run as run_export;
 pub use worker::run;
 
 use leview_core::ErrorKind;
