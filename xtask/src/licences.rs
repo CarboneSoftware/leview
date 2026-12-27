@@ -9,6 +9,8 @@ use std::process::Command;
 use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::fetch_native;
+
 const TARGET: &str = "x86_64-pc-windows-msvc";
 pub const LIST: &str = "crates/leview/assets/licences.json";
 /// Texts for those that are published without theirs: `<component>.txt`, or `<licence>.txt` for the licences that
@@ -122,6 +124,15 @@ fn make() -> anyhow::Result<List> {
             version: version.to_owned(),
             licence,
             source: Some(url),
+        });
+    }
+    for library in fetch_native::libraries()? {
+        components.push(Component {
+            texts: texts.standard(&library.name, &library.licence)?,
+            name: library.name,
+            version: library.version,
+            licence: library.licence,
+            source: Some(library.source),
         });
     }
     let licence = "MIT OR Apache-2.0";

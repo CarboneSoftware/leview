@@ -13,15 +13,33 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+dds.workspace = true
 fast_image_resize.workspace = true
 flate2.workspace = true
 gif.workspace = true
-image = { workspace = true, features = ["bmp", "gif", "ico", "png", "webp"] }
+image = { workspace = true, features = [
+    "bmp",
+    "exr",
+    "gif",
+    "hdr",
+    "ico",
+    "png",
+    "pnm",
+    "qoi",
+    "tga",
+    "webp",
+] }
+jpeg2k.workspace = true
+jxl-grid.workspace = true
+jxl-oxide.workspace = true
 kamadak-exif.workspace = true
 leview-core.workspace = true
 leview-win.workspace = true
+libheif-rs.workspace = true
 lofty.workspace = true
+memchr.workspace = true
 moxcms.workspace = true
+resvg = { workspace = true, features = ["memmap-fonts", "raster-images", "system-fonts", "text"] }
 roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true

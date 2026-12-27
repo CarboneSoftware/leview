@@ -8,6 +8,7 @@ use std::{fs, thread};
 
 use anyhow::{Context, bail};
 use leview_win::process::{children, memory};
+use leview_win::sandbox::Trial;
 use serde::Deserialize;
 use uiautomation::UIAutomation;
 use uiautomation::patterns::UIInvokePattern;
@@ -41,14 +42,20 @@ const STEADY: Duration = Duration::from_secs(10);
 /// Time until an image of 12 megapixels is on screen, and the memory it takes.
 pub fn image() -> anyhow::Result<()> {
     fixtures::run()?;
-    build()?;
+    let _trial = build()?;
     let images = fixtures::folder().join("image");
     let photo = images.join("photo-12mp.jpg");
     println!(
         "\nThis opens and closes windows of Leview {} times. Do not use the computer.",
-        RUNS * 2
+        RUNS * 2 + 1
     );
 
+    // The first one ever also makes the sandbox of the worker. The profile lives as long as `_trial`.
+    let first_ever = {
+        let leview = Leview::start(&photo)?;
+        leview.wait_for_images(1)? - leview.started
+    } as f64
+        / 1000.0;
     let (mut cold, mut memory) = (Vec::new(), Vec::new());
     for _ in 0..RUNS {
         let leview = Leview::start(&photo)?;
@@ -80,6 +87,10 @@ pub fn image() -> anyhow::Result<()> {
         report("Visible, with a window open", ms(warm), WARM_MS, "ms"),
         report("Private memory of all its processes", mb, MEMORY_MB, "MB"),
     ];
+    println!(
+        "{:36} {first_ever:6.0} ms (no target)",
+        "First image ever, with Leview closed"
+    );
     if results.contains(&false) {
         bail!("a target is not met");
     }
@@ -89,7 +100,7 @@ pub fn image() -> anyhow::Result<()> {
 /// Time until the first frame of a 1080p video is on screen, and how well one of 60 frames per second plays.
 pub fn video() -> anyhow::Result<()> {
     fixtures::run()?;
-    build()?;
+    let _trial = build()?;
     let video = videos::smooth(&fixtures::folder().join("bench"))?;
     println!(
         "\nThis opens and closes windows of Leview {} times, for two minutes. Do not use the computer.",
@@ -158,7 +169,7 @@ pub fn video() -> anyhow::Result<()> {
 /// read it. The song is muted, as in the other measurements, but it goes to the speakers as any other.
 pub fn audio() -> anyhow::Result<()> {
     fixtures::run()?;
-    build()?;
+    let _trial = build()?;
     let song = songs::measured(&fixtures::folder().join("bench"))?;
     println!(
         "\nThis opens and closes windows of Leview {} times, for a minute and a half. Do not use the computer.",
@@ -219,7 +230,7 @@ pub fn audio() -> anyhow::Result<()> {
 /// is pressed as a screen reader does, without the pointer.
 pub fn browse() -> anyhow::Result<()> {
     fixtures::run()?;
-    build()?;
+    let _trial = build()?;
     println!("\nThis opens two windows of Leview, for half a minute. Do not use the computer.");
 
     let leview = Leview::start(&fixtures::folder().join("folder-12mp/IMG_1.jpg"))?;
@@ -262,7 +273,12 @@ pub fn browse() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn build() -> anyhow::Result<()> {
+fn program() -> PathBuf {
+    crate::root().join("target/release/leview.exe")
+}
+
+/// The copy that is measured. What Windows keeps for its images goes away with this value.
+fn build() -> anyhow::Result<Trial> {
     let built = Command::new("cargo")
         .args(["build", "--release", "-p", "leview"])
         .current_dir(crate::root())
@@ -271,7 +287,7 @@ fn build() -> anyhow::Result<()> {
     if !built.success() {
         bail!("Leview could not be built");
     }
-    Ok(())
+    Ok(Trial::of(&program())?)
 }
 
 /// Prints the median, which is what counts. It says whether it is under the target.
@@ -432,7 +448,7 @@ impl Drop for Leview {
 }
 
 fn command(folder: &Path, data: &Path, file: &Path) -> Command {
-    let mut command = Command::new(crate::root().join("target/release/leview.exe"));
+    let mut command = Command::new(program().with_file_name("trial/leview.exe"));
     command
         .arg(file)
         .env("LEVIEW_DATA_DIR", data)

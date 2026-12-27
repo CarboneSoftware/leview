@@ -11,6 +11,16 @@ third-party licences that Leview shows in Settings and that is installed beside 
 | mpv 0.42.0 (`libmpv-2.dll`) | https://github.com/mpv-player/mpv, tag `v0.42.0`, commit `b0841e8c4d156b8403dc1876c4cbd9011eb583f3` | https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-gpl.zip |
 | FFmpeg 9.1 (`ffmpeg.exe`, `ffprobe.exe`) | https://github.com/FFmpeg/FFmpeg, commit `74e4393595cf2b5857f0da925c4e0dd74ea306e5` | https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z |
 
+These libraries are inside `leview.exe`. They are built from their source code without changes other than those of
+the recipes of vcpkg in `native/vcpkg/ports` and in https://github.com/microsoft/vcpkg, tag `2026.10.16`. To use
+another version of them, change `native/manifest.toml` and build Leview again.
+
+| Library | Source code |
+| --- | --- |
+| libheif 1.23.7 | https://github.com/strukturag/libheif/tree/v1.23.7 |
+| libde265 1.1.3 | https://github.com/strukturag/libde265/tree/v1.1.3 |
+| dav1d 1.5.5 | https://github.com/videolan/dav1d/tree/1.5.5 |
+
 The libraries written in Rust, with the address of each one, are in the list of third-party licences.
 
 If an address stops working, or you need the source code of something that is not here, ask for it at

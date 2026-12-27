@@ -8,11 +8,14 @@ mod download;
 mod fetch_native;
 mod fixtures;
 mod folders;
+mod heif;
 mod icon;
 mod info;
 mod licences;
+mod pictures;
 mod release;
 mod songs;
+mod vcpkg;
 mod videos;
 
 use std::path::PathBuf;
@@ -28,7 +31,7 @@ Commands:
   cargo xtask bench video       First frame, dropped frames and memory of a 1080p video. Opens windows
   cargo xtask bench audio       First sound of a song, and memory while it plays. Opens windows
   cargo xtask bench browse      Time to go to the next image of 12 megapixels. Opens windows
-  cargo xtask fetch-native      Download libmpv and FFmpeg, and place them beside the program
+  cargo xtask fetch-native      Download libmpv and FFmpeg, place them beside the program, and build libheif
   cargo xtask fixtures          Make and download the sample files of the tests
   cargo xtask icon              Make the .ico of the application from its SVG
   cargo xtask licences          List what others made and check that its licences are allowed

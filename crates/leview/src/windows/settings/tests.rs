@@ -151,7 +151,7 @@ fn it_says_which_formats_open_with_leview_and_is_up_to_date(cx: &mut TestAppCont
     windows.choose(|family, name| family == Family::Video || name == "JPEG");
     come_back(cx);
     assert_announced(cx, "Heading", "Default application");
-    assert_announced(cx, "Label", "1 of 7 open with Leview");
+    assert_announced(cx, "Label", "1 of 19 open with Leview");
     assert_announced(cx, "Label", "12 of 12 open with Leview");
     assert_announced(cx, "Label", "0 of 14 open with Leview");
     assert_announced(cx, "ListItem", "JPEG: opens with Leview");
@@ -167,7 +167,7 @@ fn it_says_which_formats_open_with_leview_and_is_up_to_date(cx: &mut TestAppCont
 
     windows.choose(|_, _| true);
     come_back(cx);
-    assert_announced(cx, "Label", "7 of 7 open with Leview");
+    assert_announced(cx, "Label", "19 of 19 open with Leview");
     assert_announced(cx, "Label", "Leview opens every format it supports.");
     assert!(cx.debug_bounds("default-open").is_none());
 

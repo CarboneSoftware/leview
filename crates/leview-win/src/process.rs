@@ -6,6 +6,7 @@ use std::io::{self, PipeReader, PipeWriter, Read};
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{ffi::c_void, mem, ptr, thread};
 
@@ -30,14 +31,18 @@ use windows::Win32::System::ProcessStatus::{
 use windows::Win32::System::Threading::{
     CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetCurrentProcess, GetProcessTimes, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    STARTUPINFOW, UpdateProcThreadAttribute, WaitForSingleObject,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_FORCEOFFFEEDBACK,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
+    WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::job::Job;
+use crate::sandbox::{self, Sandbox};
 use crate::shm::Section;
 use crate::{raw, wide};
 
@@ -57,24 +62,70 @@ pub struct Pipes {
     pub replies: PipeReader,
 }
 
+/// What Windows does not let a process in the sandbox do, even once a broken file has taken it over. They are the
+/// `PROCESS_CREATION_MITIGATION_POLICY_*` of `winbase.h`, which the `windows` crate does not have.
+const MITIGATIONS: u64 = {
+    const STRICT_HANDLE_CHECKS_ALWAYS_ON: u64 = 1 << 24;
+    const EXTENSION_POINT_DISABLE_ALWAYS_ON: u64 = 1 << 32;
+    const PROHIBIT_DYNAMIC_CODE_ALWAYS_ON: u64 = 1 << 36;
+    STRICT_HANDLE_CHECKS_ALWAYS_ON
+        | EXTENSION_POINT_DISABLE_ALWAYS_ON
+        | PROHIBIT_DYNAMIC_CODE_ALWAYS_ON
+};
+
+/// Without it, a process in the sandbox could read what Windows and other programs leave to every packaged application.
+const ALL_APPLICATION_PACKAGES_OPT_OUT: u32 = 1;
+
+/// What a process that Leview starts can have. None can start others.
+pub struct Confinement<'a> {
+    /// Bytes.
+    pub memory: usize,
+    /// Where it runs, if it must not reach anything.
+    pub sandbox: Option<Sandbox>,
+    /// The file of its events, which it could not open from a sandbox. It learns its number as its last argument.
+    pub trace: Option<&'a File>,
+}
+
+impl Confinement<'_> {
+    pub fn of_memory(memory: usize) -> Self {
+        Self {
+            memory,
+            sandbox: None,
+            trace: None,
+        }
+    }
+}
+
 impl Worker {
-    /// Starts `program` as a worker. It gets its two pipes and no other handle, no more than `memory`
-    /// bytes, and cannot start processes.
-    pub fn start(program: &Path, kind: &str, memory: usize) -> io::Result<(Self, Pipes)> {
+    /// Starts `program` as a worker. It gets its two pipes, and no other handle than the one of its events.
+    pub fn start(
+        program: &Path,
+        kind: &str,
+        confinement: &Confinement,
+    ) -> io::Result<(Self, Pipes)> {
         let (worker_input, requests) = io::pipe()?;
         let (replies, worker_output) = io::pipe()?;
         let pipes = [worker_input.as_handle(), worker_output.as_handle()];
-        let worker = Self::launch(program, &[WORKER_ARGUMENT, kind], pipes, memory)?;
+        let number = confinement
+            .trace
+            .map(|file| (file.as_raw_handle() as HandleValue).to_string());
+        let mut arguments = vec![WORKER_ARGUMENT, kind];
+        arguments.extend(number.as_deref());
+        let worker = Self::launch(program, &arguments, pipes, confinement)?;
         Ok((worker, Pipes { requests, replies }))
     }
 
     /// Starts a program that is not Leview, with no input. What it writes is the only thing that it can give.
-    fn tool(program: &Path, arguments: &[&str], memory: usize) -> io::Result<(Self, PipeReader)> {
+    pub(crate) fn tool(
+        program: &Path,
+        arguments: &[&str],
+        confinement: &Confinement,
+    ) -> io::Result<(Self, PipeReader)> {
         // The end that would write closes here, so its input ends at once.
         let (input, _) = io::pipe()?;
         let (answer, output) = io::pipe()?;
         let pipes = [input.as_handle(), output.as_handle()];
-        let tool = Self::launch(program, arguments, pipes, memory)?;
+        let tool = Self::launch(program, arguments, pipes, confinement)?;
         Ok((tool, answer))
     }
 
@@ -82,21 +133,65 @@ impl Worker {
         program: &Path,
         arguments: &[&str],
         pipes: [BorrowedHandle; 2],
-        memory: usize,
+        confinement: &Confinement,
     ) -> io::Result<Self> {
-        let job = Job::new(memory)?;
-        let inherited = pipes.map(raw);
-        for handle in inherited {
-            // SAFETY: both pipes are open while they are borrowed.
+        let launch = || Self::try_launch(program, arguments, pipes, confinement);
+        let result = launch();
+        let Some(sandbox) = confinement.sandbox else {
+            return result;
+        };
+        let is_missing = |result: &io::Result<Self>| {
+            result.as_ref().is_err_and(sandbox::is_missing) && program.exists()
+        };
+        if !is_missing(&result) {
+            return result;
+        }
+        // The first time, and the first one after an update. Windows fails if two prepare it at once, and one of them
+        // is enough for both.
+        static PREPARING: Mutex<()> = Mutex::new(());
+        let _one = PREPARING.lock().unwrap_or_else(PoisonError::into_inner);
+        let result = launch();
+        if !is_missing(&result) {
+            return result;
+        }
+        sandbox.prepare(program)?;
+        // If it still cannot, it does not run outside.
+        launch()
+    }
+
+    fn try_launch(
+        program: &Path,
+        arguments: &[&str],
+        pipes: [BorrowedHandle; 2],
+        confinement: &Confinement,
+    ) -> io::Result<Self> {
+        let job = Job::new(confinement.memory)?;
+        if confinement.sandbox.is_some() {
+            job.keep_from_the_desktop()?;
+        }
+        let mut inherited = pipes.map(raw).to_vec();
+        inherited.extend(confinement.trace.map(|file| raw(file.as_handle())));
+        for &handle in &inherited {
+            // SAFETY: all of them are open while they are borrowed.
             unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)? };
         }
 
         // A list of handles, because without it a process inherits every one that is marked, also
         // those that another thread has just marked for its own worker.
         let jobs = [raw(job.as_handle())];
-        let mut attributes = Attributes::new(2)?;
+        let sid = confinement.sandbox.map(Sandbox::sid).transpose()?;
+        let capabilities = sid.as_ref().map(|sid| [sid.capabilities()]);
+        let mut attributes = Attributes::new(5)?;
         attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
         attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+        if let Some(capabilities) = &capabilities {
+            attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, capabilities)?;
+            attributes.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &[MITIGATIONS])?;
+            attributes.set(
+                PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+                &[ALL_APPLICATION_PACKAGES_OPT_OUT],
+            )?;
+        }
 
         let startup = STARTUPINFOEXW {
             StartupInfo: STARTUPINFOW {
@@ -241,7 +336,7 @@ pub fn output_of(
     /// How long until it asks again.
     const STEP: Duration = Duration::from_millis(50);
     let start = Instant::now();
-    let (tool, answer) = Worker::tool(program, arguments, memory)?;
+    let (tool, answer) = Worker::tool(program, arguments, &Confinement::of_memory(memory))?;
     let (sender, receiver) = mpsc::channel();
     // It ends when the program does, which is with `tool`.
     thread::Builder::new()
@@ -296,16 +391,16 @@ impl Attributes {
         LPPROC_THREAD_ATTRIBUTE_LIST(self.memory.as_mut_ptr().cast::<c_void>())
     }
 
-    /// `handles` must live until the process has started.
-    fn set(&mut self, attribute: u32, handles: &[HANDLE]) -> io::Result<()> {
+    /// `values` must live until the process has started, and be of the type that the attribute has.
+    fn set<T>(&mut self, attribute: u32, values: &[T]) -> io::Result<()> {
         // SAFETY: the list was initialised in `new`, and the size is that of the slice.
         unsafe {
             UpdateProcThreadAttribute(
                 self.list(),
                 0,
                 attribute as usize,
-                Some(handles.as_ptr().cast()),
-                mem::size_of_val(handles),
+                Some(values.as_ptr().cast()),
+                mem::size_of_val(values),
                 None,
                 None,
             )?;
@@ -571,6 +666,6 @@ mod tests {
     #[test]
     fn a_program_that_does_not_exist_gives_an_error() {
         let missing = std::env::temp_dir().join("leview no such program.exe");
-        assert!(Worker::start(&missing, "image", 1 << 30).is_err());
+        assert!(Worker::start(&missing, "image", &Confinement::of_memory(1 << 30)).is_err());
     }
 }

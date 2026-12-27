@@ -21,10 +21,10 @@ use serde::Deserialize;
 use tiff::encoder::{TiffEncoder, colortype};
 
 use crate::download::{digest, download};
-use crate::{fetch_native, folders, info, songs, videos};
+use crate::{fetch_native, folders, info, pictures, songs, videos};
 
 /// Change it when this file makes other samples, so that the old ones are made again.
-const VERSION: u32 = 10;
+const VERSION: u32 = 12;
 /// More than any sample needs.
 const DOWNLOAD_BYTES: u64 = 32 << 20;
 
@@ -134,13 +134,23 @@ fn make_images(folder: &Path) -> anyhow::Result<()> {
         folder.join("rotated-exif.jpg"),
         self::jpeg(&lying, Some(exif_orientation(6)), None)?,
     )?;
+    let in_adobe_rgb = in_adobe_rgb(&card)?;
     fs::write(
         folder.join("profile-adobe-rgb.jpg"),
         self::jpeg(
-            &in_adobe_rgb(&card)?,
+            &in_adobe_rgb,
             None,
             Some(ColorProfile::new_adobe_rgb().encode()?),
         )?,
+    )?;
+    pictures::make(
+        folder,
+        &pictures::Originals {
+            card: &card,
+            in_adobe_rgb: &in_adobe_rgb,
+            transparent: &transparent(640, 400),
+            lying_jpeg: &self::jpeg(&lying, None, None)?,
+        },
     )?;
     fs::write(
         folder.join("photo-12mp.jpg"),

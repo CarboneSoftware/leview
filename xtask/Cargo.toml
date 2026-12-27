@@ -11,7 +11,21 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+dds.workspace = true
+image = { workspace = true, features = [
+    "bmp",
+    "exr",
+    "gif",
+    "hdr",
+    "ico",
+    "jpeg",
+    "png",
+    "pnm",
+    "qoi",
+    "tga",
+    "tiff",
+    "webp",
+] }
 leview-win.workspace = true
 moxcms.workspace = true
 resvg.workspace = true
@@ -28,6 +42,8 @@ windows = { workspace = true, features = [
     "Media_Transcoding",
     "Storage_Streams",
 ] }
+zune-core.workspace = true
+zune-jpegxl.workspace = true
 
 [lints]
 workspace = true

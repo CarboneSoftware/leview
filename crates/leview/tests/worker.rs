@@ -9,7 +9,8 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use common::workers::{Frame, Frames, ImageWorker};
@@ -17,6 +18,8 @@ use common::{STAGE, fixture, next_frame, open, sample, wait, worker};
 use leview_core::ErrorKind;
 use leview_core::formats::FormatId;
 use leview_core::picture::byte_length;
+use leview_win::process;
+use leview_win::sandbox::is_confined;
 
 fn refused(worker: &ImageWorker, path: impl Into<PathBuf>) -> ErrorKind {
     match wait(worker.open(path.into(), STAGE)) {
@@ -341,60 +344,150 @@ fn broken_files_always_have_an_answer() {
         "table-4.tif",
         "white-is-zero.tif",
     ];
-    const EACH: u64 = 100;
+    let groups: Vec<_> = FILES.chunks(5).map(|names| (names, 100)).collect();
+    open_broken(&groups);
+}
 
-    let folder = std::env::temp_dir().join(format!("leview-broken-{}", std::process::id()));
+/// P09/AC-4: 1,000 of each of the formats that came later.
+#[test]
+fn broken_files_of_the_new_formats_always_have_an_answer() {
+    const EACH_FORMAT: u64 = 1000;
+    const FORMATS: [&[&str]; 12] = [
+        &[
+            "sample.heic",
+            "rotated.heic",
+            "transparent.heic",
+            "tiles.heic",
+            "deep.heic",
+        ],
+        &[
+            "sample.avif",
+            "rotated.avif",
+            "transparent.avif",
+            "tiles.avif",
+            "deep.avif",
+        ],
+        &["sample.svg", "text.svg", "outside.svg", "sample.svg"],
+        &[
+            "small.dng",
+            "small.dng",
+            "small.dng",
+            "small.dng",
+            "fujifilm.raf",
+        ],
+        &[
+            "sample.jxl",
+            "transparent.jxl",
+            "rotated.jxl",
+            "dice.jxl",
+            "ink.jxl",
+        ],
+        &[
+            "sample.jp2",
+            "sample.j2k",
+            "half-colour.jp2",
+            "transparent.jp2",
+        ],
+        &["sample.tga", "run-length.tga"],
+        &["sample.dds", "smooth.dds", "light.dds", "transparent.dds"],
+        &["sample.exr"],
+        &["sample.hdr"],
+        &["sample.qoi", "transparent.qoi"],
+        &[
+            "sample.ppm",
+            "sample.pgm",
+            "sample.pbm",
+            "deep.ppm",
+            "transparent.pam",
+        ],
+    ];
+    let groups = FORMATS.map(|names| {
+        assert!(EACH_FORMAT.is_multiple_of(names.len() as u64));
+        (names, EACH_FORMAT / names.len() as u64)
+    });
+    open_broken(&groups);
+}
+
+/// Opens that many broken copies of every file, each group in a worker of its own.
+fn open_broken(groups: &[(&[&str], u64)]) {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!("leview-broken-{}-{count}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    let tested = thread::scope(|scope| {
-        let threads: Vec<_> = FILES
-            .chunks(5)
-            .enumerate()
-            .map(|(index, names)| {
-                let path = folder.join(format!("{index}.bin"));
-                scope.spawn(move || {
-                    let worker = worker();
-                    let (mut opened, mut refused) = (0, 0);
-                    for name in names {
-                        let whole = fs::read(fixture(name)).unwrap();
-                        for seed in 0..EACH {
-                            fs::write(&path, broken(&whole, seed)).unwrap();
-                            match wait(worker.open(path.clone(), [200, 200])) {
-                                Ok(file) => {
-                                    opened += 1;
-                                    if file.info.animated {
-                                        // It may end soon, but it ends.
-                                        let mut frames = worker.animate([200, 200]);
-                                        let more = || next_frame(&mut frames);
-                                        std::iter::from_fn(more).take(8).for_each(drop);
-                                    }
+    thread::scope(|scope| {
+        for (index, &(names, each)) in groups.iter().enumerate() {
+            let folder = &folder;
+            scope.spawn(move || {
+                let worker = worker();
+                let start = Instant::now();
+                let (mut opened, mut refused) = (0_u64, 0_u64);
+                for name in names {
+                    let whole = fs::read(fixture(name)).unwrap();
+                    // Some formats are known by their names too.
+                    let extension = name.rsplit('.').next().unwrap();
+                    let path = folder.join(format!("{index}.{extension}"));
+                    // A sample that is there twice gives other copies each time.
+                    let first = opened + refused;
+                    for seed in first..first + each {
+                        fs::write(&path, broken(&whole, seed)).unwrap();
+                        match wait(worker.open(path.clone(), [200, 200])) {
+                            Ok(file) => {
+                                opened += 1;
+                                if file.info.animated {
+                                    // It may end soon, but it ends.
+                                    let mut frames = worker.animate([200, 200]);
+                                    let more = || next_frame(&mut frames);
+                                    std::iter::from_fn(more).take(8).for_each(drop);
                                 }
-                                Err(error) => {
-                                    assert_ne!(
-                                        error.kind,
-                                        ErrorKind::Internal,
-                                        "{name} {seed}: {error}"
-                                    );
-                                    refused += 1;
-                                }
+                            }
+                            Err(error) => {
+                                assert_ne!(
+                                    error.kind,
+                                    ErrorKind::Internal,
+                                    "{name} {seed}: {error}"
+                                );
+                                refused += 1;
                             }
                         }
                     }
-                    // The same worker, or the one after the last crash, still opens a good one.
-                    open(&worker, "sample.png").unwrap();
-                    (opened, refused)
-                })
-            })
-            .collect();
-        threads
-            .into_iter()
-            .map(|thread| thread.join().unwrap())
-            .fold((0, 0), |sum, (opened, refused)| {
-                (sum.0 + opened, sum.1 + refused)
-            })
+                }
+                // The same worker, or the one after the last crash, still opens a good one.
+                open(&worker, "sample.png").unwrap();
+                println!(
+                    "{names:?}: {opened} opened and {refused} refused, {:?}",
+                    start.elapsed()
+                );
+                assert_eq!(opened + refused, each * names.len() as u64);
+                assert!(opened > 0 && refused > 0);
+            });
+        }
     });
     fs::remove_dir_all(folder).unwrap();
-    assert_eq!(tested.0 + tested.1, 2100);
-    assert!(tested.0 > 0 && tested.1 > 0, "{tested:?}");
+}
+
+/// P09/AC-2, with the real worker.
+#[test]
+fn the_worker_opens_a_file_of_the_user_from_its_sandbox() {
+    let worker = worker();
+    for name in [
+        "photo-12mp.jpg",
+        "sample.heic",
+        "sample.avif",
+        "sample.svg",
+        "text.svg",
+    ] {
+        open(&worker, name).unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    // The last one is a text in black, with a font of Windows.
+    let drawn = wait(worker.render([0, 0, 320, 120], [320, 120])).unwrap();
+    let pixels = drawn.bytes.as_chunks::<4>().0.iter();
+    let dark = pixels.filter(|pixel| pixel[0] < 64).count();
+    assert!(dark > 500, "{dark}");
+    let workers = process::children(std::process::id()).unwrap();
+    let confined = workers
+        .into_iter()
+        .filter(|id| is_confined(*id).is_ok_and(|is_confined| is_confined));
+    assert!(confined.count() > 0);
 }
 
 /// A cut, or some bytes changed, most of them near the beginning, where the structure is. The same `seed`

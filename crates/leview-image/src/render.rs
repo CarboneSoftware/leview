@@ -6,17 +6,29 @@ use leview_core::picture::{self, PIXEL_BYTES, Size};
 use leview_core::{Error, ErrorKind};
 
 use crate::colour::Colour;
+use crate::decode::Drawing;
 use crate::{Channels, failure};
+
+/// The picture of a file.
+pub struct Picture {
+    content: Content,
+    transparent: bool,
+}
+
+enum Content {
+    Pixels(Pixels),
+    /// It has no pixels until it is drawn.
+    Drawing(Box<Drawing>),
+}
 
 /// The pixels of a file, as it has them: neither turned nor in the colours of the screen yet, which is
 /// done only to what is seen.
-pub struct Picture {
+struct Pixels {
     size: Size,
     channels: Channels,
     pixels: Vec<u8>,
     colour: Colour,
     turn: Turn,
-    transparent: bool,
 }
 
 impl Picture {
@@ -39,18 +51,30 @@ impl Picture {
                 .any(|pixel| pixel[alpha] != 255)
         });
         Ok(Self {
-            size,
-            channels,
-            colour: Colour::new(channels, profile),
-            pixels,
-            turn: Turn::of(orientation),
+            content: Content::Pixels(Pixels {
+                size,
+                channels,
+                colour: Colour::new(channels, profile),
+                pixels,
+                turn: Turn::of(orientation),
+            }),
             transparent,
+        })
+    }
+
+    pub fn of_drawing(drawing: Drawing) -> Result<Self, Error> {
+        Ok(Self {
+            transparent: drawing.is_transparent()?,
+            content: Content::Drawing(Box::new(drawing)),
         })
     }
 
     /// The size of the upright picture.
     pub fn size(&self) -> Size {
-        self.turn.size(self.size)
+        match &self.content {
+            Content::Pixels(pixels) => pixels.upright(),
+            Content::Drawing(drawing) => drawing.size(),
+        }
     }
 
     /// Whether something can be seen through it.
@@ -73,7 +97,26 @@ impl Picture {
         {
             return Err(failure(ErrorKind::Internal, "that part does not exist"));
         }
-        let [left, top, width, height] = self.turn.region_in_file(region, self.size());
+        match &self.content {
+            Content::Pixels(pixels) => pixels.render(region, out, self.transparent, canvas),
+            Content::Drawing(drawing) => drawing.render(region, out, canvas),
+        }
+    }
+}
+
+impl Pixels {
+    fn upright(&self) -> Size {
+        self.turn.size(self.size)
+    }
+
+    fn render(
+        &self,
+        region: [u32; 4],
+        out: Size,
+        transparent: bool,
+        canvas: &mut [u8],
+    ) -> Result<(), Error> {
+        let [left, top, width, height] = self.turn.region_in_file(region, self.upright());
         // The size of the drawing before it is turned.
         let [out_width, out_height] = self.turn.size(out);
 
@@ -100,7 +143,7 @@ impl Picture {
                 width.into(),
                 height.into(),
             )
-            .use_alpha(self.transparent);
+            .use_alpha(transparent);
         Resizer::new()
             .resize(&source, &mut drawn, &options)
             .map_err(|error| failure(ErrorKind::Internal, error))?;

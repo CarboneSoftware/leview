@@ -17,11 +17,12 @@ The plan is in [`docs/summary.md`](docs/summary.md).
 
 ## Build
 
-You need Windows 11 x64, [Rust](https://rustup.rs), the Visual C++ build tools and the Windows SDK. From the
-root of the repository:
+You need Windows 11 x64, [Rust](https://rustup.rs), [Git](https://git-scm.com), the Visual C++ build tools and
+the Windows SDK. From the root of the repository:
 
 ```powershell
 cargo xtask doctor                 # says what is missing and how to install it
+cargo xtask fetch-native           # downloads mpv and FFmpeg, and builds libheif
 cargo run -p leview --release      # the first build takes several minutes
 ```
 
@@ -45,8 +46,8 @@ run.
 
 [GPL-3.0-or-later](LICENSE). © 2026 Servaltek.
 
-The installer includes mpv and FFmpeg. [`native/SOURCES.md`](native/SOURCES.md) says where their source code
-is.
+The installer includes mpv, FFmpeg and libheif. [`native/SOURCES.md`](native/SOURCES.md) says where their source
+code is.
 
 `vendor/gpui_renderer_d3d11` is part of [GPUI](https://github.com/zed-industries/gpui), under the
 [Apache License 2.0](vendor/gpui_renderer_d3d11/LICENSE-APACHE), with

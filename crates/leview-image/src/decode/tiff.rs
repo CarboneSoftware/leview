@@ -334,7 +334,8 @@ fn invert_gray(samples: &mut Samples, channels: Channels) {
     change(samples, |pixel| pixel[0] = !pixel[0], channels.count());
 }
 
-fn separate_alpha(samples: &mut Samples, channels: Channels) {
+/// Undoes the product of each colour with its alpha.
+pub fn separate_alpha(samples: &mut Samples, channels: Channels) {
     let separate = |pixel: &mut [u16]| {
         if let [colours @ .., alpha] = pixel
             && *alpha > 0
@@ -366,13 +367,13 @@ struct Structure {
 }
 
 #[derive(Clone, Copy)]
-enum ByteOrder {
+pub enum ByteOrder {
     Little,
     Big,
 }
 
 impl ByteOrder {
-    fn read(self, bytes: &[u8], place: usize, length: usize) -> Option<u64> {
+    pub fn read(self, bytes: &[u8], place: usize, length: usize) -> Option<u64> {
         let bytes = bytes.get(place..place.checked_add(length)?)?;
         let join = |number: u64, byte: &u8| (number << 8) | u64::from(*byte);
         Some(match self {

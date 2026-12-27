@@ -17,6 +17,7 @@ use leview_core::{Error, ErrorKind};
 use leview_win::folder;
 
 use crate::media_worker::{MediaWorker, News, Plays};
+use crate::preferences::sandbox;
 use crate::viewer::image::ImageSource;
 use crate::workers::{ImageWorker, Opened, Pending, Song, recognise};
 
@@ -73,7 +74,7 @@ impl Default for MusicTools {
                 let (worker, news) = MediaWorker::start(program(), Plays::Music);
                 (Box::new(worker), news)
             }),
-            tags: Rc::new(move || Rc::new(ImageWorker::start(program()))),
+            tags: Rc::new(move || Rc::new(ImageWorker::start(program(), sandbox()))),
         }
     }
 }
@@ -199,7 +200,7 @@ fn source(path: &Path, stage: Size, images: Option<Arc<dyn ImageSource>>) -> Res
     };
     match family {
         Family::Image => {
-            let worker = images.unwrap_or_else(|| Arc::new(ImageWorker::start(program)));
+            let worker = images.unwrap_or_else(|| Arc::new(ImageWorker::start(program, sandbox())));
             let opened = worker.open(path.to_owned(), stage);
             Ok(Source::Image(worker, opened))
         }

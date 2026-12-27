@@ -14,6 +14,7 @@ pub mod link;
 pub mod locale;
 pub mod process;
 pub mod registration;
+pub mod sandbox;
 pub mod shm;
 pub mod surface;
 pub mod window;

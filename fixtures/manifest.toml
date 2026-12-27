@@ -5,7 +5,8 @@
 # Every address of GitHub points to a fixed commit, and a file with another SHA-256 is refused.
 # "libtiff" is the licence of the same name: free use with its notice. "NASA" is not under copyright in the
 # United States and can be used with credit: NASA's Goddard Space Flight Center Scientific Visualization Studio.
-# That address has no commits; the SHA-256 is what fixes the file.
+# That address has no commits; the SHA-256 is what fixes the file. It is also so with the files of cameras, which
+# come from raw.pixls.us. The JPEG XL ones are of the JPEG XL Project Authors.
 
 [[file]]
 name = "image/lossy.webp"
@@ -144,3 +145,99 @@ name = "video/wmv3.wmv"
 url = "https://assets.science.nasa.gov/content/dam/science/cds/svs/a010000/a010700/a010787/eclipse_sunset_wmv.wmv"
 sha256 = "3ee79efe04f3d611ce53933e88239a142b25d3a7c0e822816c2b52398183d756"
 licence = "NASA"
+
+[[file]]
+name = "image/phone.heic"
+url = "https://raw.githubusercontent.com/strukturag/libheif/12a259a5882dd99d45ec5fc77e296a3b620d1e2e/examples/example.heic"
+sha256 = "7f8b363e4936c0666a25f64f3a92fda10bd8e5453be4592530b65a55dd98f3f2"
+licence = "MIT"
+
+[[file]]
+name = "image/photo.avif"
+url = "https://raw.githubusercontent.com/strukturag/libheif/12a259a5882dd99d45ec5fc77e296a3b620d1e2e/examples/example.avif"
+sha256 = "54a0dc31d02b6f5d9d4b66027d4787861b7af15ffd8fab8eab963d10c5411469"
+licence = "MIT"
+
+[[file]]
+name = "image/dice.jxl"
+url = "https://raw.githubusercontent.com/libjxl/jxl-rs/78c214928c2f68e7f443f1b793f0f01b9b050a33/jxl/resources/test/dice.jxl"
+sha256 = "cfaf3684efc2348c7886e60c400ad25249a49b9f52b85b163433402b9e95e34a"
+licence = "BSD-3-Clause"
+
+[[file]]
+name = "image/upright.jxl"
+url = "https://raw.githubusercontent.com/libjxl/jxl-rs/78c214928c2f68e7f443f1b793f0f01b9b050a33/jxl/resources/test/orientation1_identity.jxl"
+sha256 = "c15df202da4941c3a6157a94a6f80d071b0cea807160eaaa01b6220e85b8c590"
+licence = "BSD-3-Clause"
+
+[[file]]
+name = "image/rotated.jxl"
+url = "https://raw.githubusercontent.com/libjxl/jxl-rs/78c214928c2f68e7f443f1b793f0f01b9b050a33/jxl/resources/test/orientation6_rotate_90_cw.jxl"
+sha256 = "6709e3ec050ef8dc0c6644e1184f33cf126a4c4f11e362e302124b59c040ca99"
+licence = "BSD-3-Clause"
+
+[[file]]
+name = "image/straight-alpha.jxl"
+url = "https://raw.githubusercontent.com/libjxl/jxl-rs/78c214928c2f68e7f443f1b793f0f01b9b050a33/jxl/resources/test/conformance_test_images/alpha_nonpremultiplied.jxl"
+sha256 = "15acbe3edbfd5a75c7609726ae60526ffc812642b5dd6be8475f0b990ce9b1db"
+licence = "BSD-3-Clause"
+
+[[file]]
+name = "image/product-alpha.jxl"
+url = "https://raw.githubusercontent.com/libjxl/jxl-rs/78c214928c2f68e7f443f1b793f0f01b9b050a33/jxl/resources/test/conformance_test_images/alpha_premultiplied.jxl"
+sha256 = "5028e630dc358bf4031cbf06e8a80f2bfbfa21fd0d088af74d83b473d3dd540a"
+licence = "BSD-3-Clause"
+
+[[file]]
+name = "image/ink.jxl"
+url = "https://raw.githubusercontent.com/libjxl/jxl-rs/78c214928c2f68e7f443f1b793f0f01b9b050a33/jxl/resources/test/conformance_test_images/cmyk_layers.jxl"
+sha256 = "d732c8836bf1abeadf310d2e07387a32813ed4690d32650c1c25e541b80eed4a"
+licence = "BSD-3-Clause"
+
+[[file]]
+name = "image/adobe.dng"
+url = "https://raw.pixls.us/getfile.php/1033/nice/Adobe%20DNG%20Converter%20-%20Canon%20EOS%205D%20Mark%20III%20-%20Lossy%20JPEG%20compression%2C%20rgb%20%283:2%29.DNG"
+sha256 = "b22f1e36331f679abb8b13e433b9bbde3988723adf10fee7aa0dda6381016a98"
+licence = "CC0-1.0"
+
+[[file]]
+name = "image/canon.cr2"
+url = "https://raw.pixls.us/getfile.php/2102/nice/Canon%20-%20EOS%2040D%20-%20sRAW2%20%28sRAW%29%20%283:2%29.CR2"
+sha256 = "ba644e7dd2abe74eca260e67f0206ff113bf0f62e710f8130611e964d6be5bf1"
+licence = "CC0-1.0"
+
+[[file]]
+name = "image/canon.cr3"
+url = "https://raw.pixls.us/getfile.php/4659/nice/Canon%20-%20EOS%20R6%20-%203:2.CR3"
+sha256 = "74abb0a113d075ad9887a058082f40dd2a938c4813a08474d82356f11a027778"
+licence = "CC0-1.0"
+
+[[file]]
+name = "image/nikon.nef"
+url = "https://raw.pixls.us/getfile.php/1117/nice/Nikon%20-%20D70s%20-%2012bit%2012bit%20compressed%20%28Lossy%20%28type%201%29%29%20%283:2%29.NEF"
+sha256 = "6c46f9854033e7623ebbb5de8c951df6762ca44f05d45035ccc5cb7e9f4e5692"
+licence = "CC0-1.0"
+
+[[file]]
+name = "image/sony.arw"
+url = "https://raw.pixls.us/getfile.php/1582/nice/Sony%20-%20ILCE-7S%20-%2014bit%2014bit%20compressed%20%283:2%29.ARW"
+sha256 = "a35ebb2fbec929daa5beb20d1ce5c15a8aac7b1a7a231455387f3df8a7442e07"
+licence = "CC0-1.0"
+
+[[file]]
+name = "image/fujifilm.raf"
+url = "https://raw.pixls.us/getfile.php/2726/nice/Fujifilm%20-%20FinePix%20S5000%20-%204:3.RAF"
+sha256 = "dabd5e74521a6980156be9fd4b88d0c37b0fe4d0e0e6f5c12db8cffff1b76297"
+licence = "CC0-1.0"
+
+[[file]]
+name = "image/olympus.orf"
+url = "https://raw.pixls.us/getfile.php/5782/nice/Olympus%20-%20E-450%20-%2016bit%20%284:3%29.ORF"
+sha256 = "ce44576886d214d194896c32bdd05881f25a23053455decc3da18c46fee96fad"
+licence = "CC0-1.0"
+
+[[file]]
+name = "image/panasonic.rw2"
+url = "https://raw.pixls.us/getfile.php/7008/nice/Panasonic%20-%20DMC-LX7%20-%201:1.RW2"
+sha256 = "d142a23aca836053ed53e9ce3cb3ed2d434541d734d71a94a6eefadcd08bd31b"
+licence = "CC0-1.0"

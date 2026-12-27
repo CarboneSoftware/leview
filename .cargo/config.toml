@@ -2,6 +2,10 @@
 # Its own folder, because Windows does not let `check` rebuild an xtask.exe that is running.
 xtask = "run --quiet --package xtask --target-dir target/xtask --"
 
+[env]
+# Where `cargo xtask fetch-native` builds libheif, for the crate that links it.
+VCPKG_ROOT = { value = "native/cache/vcpkg/tree", relative = true, force = true }
+
 [target.x86_64-pc-windows-msvc]
 # A clean Windows may not have the Visual C++ runtime.
 rustflags = ["-C", "target-feature=+crt-static"]

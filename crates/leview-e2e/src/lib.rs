@@ -15,6 +15,7 @@ use std::{env, fs, io};
 
 use anyhow::{Context, anyhow, bail};
 use leview_win::process::children;
+use leview_win::sandbox::Trial;
 use leview_win::window::{front_program, main_screen};
 use serde_json::Value;
 use uiautomation::core::UICondition;
@@ -30,6 +31,8 @@ use uiautomation::{UIAutomation, UIElement};
 /// Longest wait for something that has to happen.
 const TIMEOUT: Duration = Duration::from_secs(20);
 const INTERVAL: Duration = Duration::from_millis(50);
+/// The variable with the program to test, if it is not the one of this source.
+const PROGRAM: &str = "LEVIEW_E2E_EXE";
 
 /// Settings with which Leview makes no sound and does not offer to be the default application, which it does if it
 /// is installed on this computer.
@@ -39,6 +42,8 @@ pub const SILENT: &str = r#"{"version":1,"volume":0,"default_app_offer_done":tru
 pub struct Leview {
     process: Child,
     exe: PathBuf,
+    /// Without one if it is an installed Leview.
+    _trial: Option<Trial>,
     folder: PathBuf,
     automation: UIAutomation,
 }
@@ -68,6 +73,14 @@ impl Leview {
         args: &[A],
         settings: &str,
     ) -> anyhow::Result<Self> {
+        // The first image changes the permissions of the program.
+        let trial = match env::var_os(PROGRAM) {
+            Some(_) => None,
+            None => Some(Trial::of(&exe)?),
+        };
+        let exe = trial
+            .as_ref()
+            .map_or(exe, |trial| trial.program().to_owned());
         let folder = new_folder()?;
         fs::create_dir_all(folder.join("data"))?;
         fs::write(folder.join("data/settings.json"), settings)?;
@@ -81,6 +94,7 @@ impl Leview {
         let leview = Self {
             process,
             exe,
+            _trial: trial,
             folder,
             automation,
         };
@@ -984,7 +998,7 @@ fn executable() -> anyhow::Result<PathBuf> {
     static EXECUTABLE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     EXECUTABLE
         .get_or_init(|| {
-            env::var_os("LEVIEW_E2E_EXE")
+            env::var_os(PROGRAM)
                 .map_or_else(|| build(&[]), |path| Ok(PathBuf::from(path)))
                 .map_err(|error| format!("{error:#}"))
         })
@@ -997,7 +1011,7 @@ fn optimised_executable() -> anyhow::Result<PathBuf> {
     static EXECUTABLE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     EXECUTABLE
         .get_or_init(|| {
-            env::var_os("LEVIEW_E2E_EXE")
+            env::var_os(PROGRAM)
                 .map_or_else(|| build(&["--release"]), |path| Ok(PathBuf::from(path)))
                 .map_err(|error| format!("{error:#}"))
         })

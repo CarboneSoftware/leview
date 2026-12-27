@@ -4,9 +4,9 @@
 //! (microseconds since 1970, so events of several processes can be compared), `process`, `pid` and
 //! `event`. A thread of its own writes them, so recording never waits for the disk.
 
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -79,20 +79,36 @@ fn write_lines(receiver: Receiver<Message>, mut output: impl Write) {
     }
 }
 
+fn open(path: &Path) -> io::Result<File> {
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
 fn write_to_file(receiver: Receiver<Message>, path: &Path) {
-    if let Ok(file) = OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(file) = open(path) {
         write_lines(receiver, file);
     }
 }
 
+fn path() -> Option<PathBuf> {
+    std::env::var_os("LEVIEW_TRACE")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The file of the events, if they are recorded, for a process that cannot open it.
+pub fn file() -> Option<File> {
+    open(&path()?).ok()
+}
+
+/// Starts recording in a file that another process opened with `file`.
+pub fn init_in(process: &'static str, file: File) {
+    TRACE.get_or_init(|| Trace::new(process, move |receiver| write_lines(receiver, file)));
+}
+
 /// Starts recording if `LEVIEW_TRACE` is set. `process` names this process in its events.
 pub fn init(process: &'static str) {
-    if let Some(path) = std::env::var_os("LEVIEW_TRACE").filter(|path| !path.is_empty()) {
-        TRACE.get_or_init(|| {
-            Trace::new(process, move |receiver| {
-                write_to_file(receiver, Path::new(&path))
-            })
-        });
+    if let Some(path) = path() {
+        TRACE.get_or_init(|| Trace::new(process, move |receiver| write_to_file(receiver, &path)));
     }
 }
 

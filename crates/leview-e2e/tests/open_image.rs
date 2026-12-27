@@ -12,6 +12,7 @@ use anyhow::{Context, bail, ensure};
 use common::expected;
 use leview_e2e::{Leview, Picture};
 use leview_win::process::{children, memory};
+use leview_win::sandbox::is_confined;
 use uiautomation::UIElement;
 use uiautomation::patterns::UITransformPattern;
 
@@ -237,9 +238,55 @@ fn each_format_shows_its_picture() {
     assert_shows(&leview, "animated.gif", [160, 100], &dots, 12).unwrap();
 }
 
+/// FR-05/AC-1 and P09/AC-1.
+#[test]
+fn each_format_that_came_later_shows_its_picture() {
+    for name in [
+        "sample.heic",
+        "deep.heic",
+        "tiles.heic",
+        "sample.avif",
+        "deep.avif",
+        "sample.jxl",
+        "sample.jp2",
+        "sample.tga",
+        "sample.dds",
+        "sample.exr",
+        "sample.hdr",
+        "sample.qoi",
+        "sample.ppm",
+        "small.dng",
+    ] {
+        let leview = Leview::start(&[fixture(name)]).unwrap();
+        assert_card(&leview, name).unwrap();
+    }
+}
+
+/// P09/AC-3 and P09/AC-2.
+#[test]
+fn a_drawing_is_shown_without_what_is_outside_and_its_worker_is_confined() {
+    let leview = Leview::start(&[fixture("outside.svg")]).unwrap();
+    let green = [40, 170, 70];
+    let points = [[0.1, 0.1], [0.75, 0.25], [0.75, 0.75], [0.5, 0.9]].map(|point| (point, green));
+    assert_shows(&leview, "outside.svg", [320, 200], &points, 2).unwrap();
+    let workers = children(leview.process()).unwrap();
+    assert!(!workers.is_empty());
+    for worker in workers {
+        assert!(is_confined(worker).unwrap(), "process {worker}");
+    }
+}
+
 #[test]
 fn a_photo_is_upright_with_the_colours_of_its_profile_and_its_real_format() {
-    for name in ["rotated-exif.jpg", "profile-adobe-rgb.jpg", "png-named.jpg"] {
+    for name in [
+        "rotated-exif.jpg",
+        "profile-adobe-rgb.jpg",
+        "png-named.jpg",
+        "rotated.heic",
+        "rotated.avif",
+        "profile-adobe-rgb.heic",
+        "profile-adobe-rgb.avif",
+    ] {
         let leview = Leview::start(&[fixture(name)]).unwrap();
         assert_card(&leview, name).unwrap();
     }
@@ -247,11 +294,80 @@ fn a_photo_is_upright_with_the_colours_of_its_profile_and_its_real_format() {
 
 #[test]
 fn the_grid_shows_through_a_transparent_image() {
-    let leview = Leview::start(&[fixture("transparent.png")]).unwrap();
+    for name in ["transparent.png", "transparent.heic", "transparent.avif"] {
+        assert_grid(name).unwrap();
+    }
+}
+
+/// P09/AC-1: the same through the formats without a promise.
+#[test]
+fn the_grid_shows_through_the_formats_that_came_later() {
+    for name in [
+        "transparent.jxl",
+        "transparent.jp2",
+        "transparent.tga",
+        "transparent.dds",
+        "transparent.qoi",
+        "transparent.pam",
+    ] {
+        assert_grid(name).unwrap();
+    }
+}
+
+/// The edge between two colours in the middle of the drawing, as it is on screen at 1600 %.
+#[test]
+fn a_drawing_is_sharp_when_it_is_enlarged() {
+    const LEFT: [u8; 3] = [220, 40, 40];
+    const RIGHT: [u8; 3] = [40, 170, 70];
+    let leview = Leview::start(&NO_ARGS).unwrap();
+    let file = leview.new_file("edge.svg").unwrap();
+    let drawing = r##"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400">
+        <rect width="640" height="400" fill="#28aa46"/><rect width="320" height="400" fill="#dc2828"/></svg>"##;
+    fs::write(&file, drawing).unwrap();
+    leview.start_later(&[file]).unwrap();
+    let halves = [([0.25, 0.5], LEFT), ([0.75, 0.5], RIGHT)];
+    assert_shows(&leview, "edge.svg", [640, 400], &halves, 2).unwrap();
+
+    leview.invoke("actual-size").unwrap();
+    let percentage = || {
+        let name = leview.find("zoom-level").ok()?.get_name().ok()?;
+        let digits: String = name.chars().filter(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    };
+    leview
+        .wait_for("1600 %", || {
+            if percentage()? >= 1600 {
+                return Some(());
+            }
+            leview.invoke("zoom-in").ok()?;
+            None
+        })
+        .unwrap();
+    let image = leview.find("image").unwrap();
+    let mut between = usize::MAX;
+    let sharp = leview.wait_for("a sharp edge", || {
+        let stage = Picture::of(&image).ok()?;
+        let [width, height] = stage.size();
+        let row: Vec<_> = (0..width).filter_map(|x| stage.at(x, height / 3)).collect();
+        let has = |colour| row.iter().any(|seen| is_like(*seen, colour, 2));
+        between = row
+            .iter()
+            .filter(|seen| !is_like(**seen, LEFT, 2) && !is_like(**seen, RIGHT, 2))
+            .count();
+        // Enlarged from its size at 100 %, there would be about 16 pixels of other colours.
+        (has(LEFT) && has(RIGHT) && between <= 2).then_some(())
+    });
+    if let Err(error) = sharp {
+        panic!("{between} pixels between the two colours\n{error}");
+    }
+}
+
+fn assert_grid(name: &str) -> anyhow::Result<()> {
+    let leview = Leview::start(&[fixture(name)])?;
     // The middle of the disc is opaque.
     let disc = [([0.5, 0.5], [240, 120, 30])];
-    assert_shows(&leview, "transparent.png", [640, 400], &disc, 4).unwrap();
-    let stage = Picture::of(&leview.find("image").unwrap()).unwrap();
+    assert_shows(&leview, name, [640, 400], &disc, 4)?;
+    let stage = Picture::of(&leview.find("image")?)?;
     let [left, top, ..] = place(&stage, [640, 400]).map(|side| side as u32);
     // A corner of the image, where nothing of the disc is.
     let corner: Vec<_> = (2..60)
@@ -260,10 +376,11 @@ fn the_grid_shows_through_a_transparent_image() {
         .collect();
     let share = |colour| corner.iter().filter(|seen| **seen == colour).count() * 100 / corner.len();
     let grid = GRIDS.map(|grid| grid.map(share));
-    assert!(
+    ensure!(
         grid.iter().any(|[a, b]| *a > 30 && *b > 30),
-        "percentages of the grid: {grid:?}"
+        "{name}, percentages of the grid: {grid:?}"
     );
+    Ok(())
 }
 
 #[test]

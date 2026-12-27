@@ -5,6 +5,7 @@ use std::time::Duration;
 use leview_core::Error;
 use leview_core::facts::{Details, Group, Location, Recording, SongTags};
 use leview_media::PROBE;
+use leview_win::sandbox::{Sandbox, Trial};
 use serde_json::{Map, Value};
 
 use super::*;
@@ -120,7 +121,8 @@ fn every_sample_says_what_was_written_in_it() {
     let programs = target.join("debug");
     let program = programs.join("leview.exe");
     assert!(program.exists(), "build the program first");
-    let worker = ImageWorker::start(program);
+    let trial = Trial::of(&program).unwrap();
+    let worker = ImageWorker::start(trial.program().to_owned(), Sandbox::new(false));
     let texts = Texts::new(Language::English);
 
     for (name, expected) in &expected {

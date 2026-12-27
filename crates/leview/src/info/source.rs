@@ -18,6 +18,7 @@ use leview_win::link;
 use leview_win::locale::{Regional, language_name};
 
 use crate::opening::Slow;
+use crate::preferences::sandbox;
 use crate::workers::{ImageWorker, Pending};
 
 /// What the disk says of a file, and how the user writes it.
@@ -66,7 +67,7 @@ impl FactSource for Files {
 
     fn photo(&self, path: PathBuf) -> Pending<PhotoFacts> {
         // Without a program there is no process, and that is told as any other failure of one.
-        let start = || ImageWorker::start(std::env::current_exe().unwrap_or_default());
+        let start = || ImageWorker::start(std::env::current_exe().unwrap_or_default(), sandbox());
         self.photos.get_or_init(start).metadata(path)
     }
 

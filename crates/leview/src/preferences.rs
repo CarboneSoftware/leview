@@ -10,6 +10,7 @@ use futures_channel::oneshot;
 use gpui::{App, Global};
 use leview_core::settings::{self, Read, Settings};
 use leview_core::trace;
+use leview_win::sandbox::Sandbox;
 
 use crate::appearance;
 
@@ -83,6 +84,11 @@ impl Reading {
 
 /// The variable with another data folder, which also makes another instance of the program.
 pub const DATA_FOLDER: &str = "LEVIEW_DATA_DIR";
+
+/// Where the image workers run. One with a data folder of its own, such as those of the tests, has another one.
+pub fn sandbox() -> Sandbox {
+    Sandbox::new(env::var_os(DATA_FOLDER).is_none())
+}
 
 /// Where Leview keeps its files.
 pub fn data_folder() -> Option<PathBuf> {

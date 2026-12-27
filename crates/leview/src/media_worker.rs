@@ -17,7 +17,7 @@ use futures_channel::mpsc::{Receiver as NewsReceiver, Sender as NewsSender, chan
 use leview_core::ipc::{Done, MediaCommand, MediaEvent, Reply, Request, write_message};
 use leview_core::limits::MEDIA_WORKER_BYTES;
 use leview_core::{Error, ErrorKind, trace};
-use leview_win::process::{Pipes, Worker};
+use leview_win::process::{Confinement, Pipes, Worker};
 use serde::Deserialize;
 
 use super::workers::{PATIENCE, WATCH, listen};
@@ -202,7 +202,11 @@ impl Supervisor {
                 mut requests,
                 replies,
             },
-        ) = Worker::start(program, plays.argument(), MEDIA_WORKER_BYTES)?;
+        ) = Worker::start(
+            program,
+            plays.argument(),
+            &Confinement::of_memory(MEDIA_WORKER_BYTES),
+        )?;
         {
             let mut process = lock(&self.process);
             if process.closed {

@@ -21,6 +21,18 @@ pub enum FormatId {
     Bmp,
     Tiff,
     Ico,
+    Heic,
+    Avif,
+    Svg,
+    Raw,
+    Jxl,
+    Jpeg2000,
+    Tga,
+    Dds,
+    Exr,
+    Hdr,
+    Qoi,
+    Pnm,
     Mp4,
     Mov,
     ThreeGp,
@@ -82,7 +94,7 @@ pub struct FormatInfo {
     pub level: Level,
 }
 
-pub static FORMATS: [FormatInfo; 33] = [
+pub static FORMATS: [FormatInfo; 45] = [
     FormatInfo {
         id: FormatId::Jpeg,
         family: Family::Image,
@@ -157,6 +169,132 @@ pub static FORMATS: [FormatInfo; 33] = [
         signature: is_ico,
         writable: false,
         level: Level::Required,
+    },
+    FormatInfo {
+        id: FormatId::Heic,
+        family: Family::Image,
+        name: "HEIC",
+        extensions: &["heic", "heif", "hif"],
+        demuxers: &[],
+        signature: is_heic,
+        writable: false,
+        level: Level::Required,
+    },
+    FormatInfo {
+        id: FormatId::Avif,
+        family: Family::Image,
+        name: "AVIF",
+        extensions: &["avif"],
+        demuxers: &[],
+        signature: is_avif,
+        writable: false,
+        level: Level::Required,
+    },
+    FormatInfo {
+        id: FormatId::Svg,
+        family: Family::Image,
+        name: "SVG",
+        extensions: &["svg"],
+        demuxers: &[],
+        signature: is_svg,
+        writable: false,
+        level: Level::Required,
+    },
+    FormatInfo {
+        id: FormatId::Raw,
+        family: Family::Image,
+        name: "RAW",
+        extensions: &["dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2"],
+        demuxers: &[],
+        signature: is_raw,
+        writable: false,
+        level: Level::BestEffort,
+    },
+    FormatInfo {
+        id: FormatId::Jxl,
+        family: Family::Image,
+        name: "JPEG XL",
+        extensions: &["jxl"],
+        demuxers: &[],
+        signature: |head| {
+            // The picture alone, or inside a container.
+            head.starts_with(&[0xFF, 0x0A]) || head.starts_with(b"\0\0\0\x0CJXL \r\n\x87\n")
+        },
+        writable: false,
+        level: Level::BestEffort,
+    },
+    FormatInfo {
+        id: FormatId::Jpeg2000,
+        family: Family::Image,
+        name: "JPEG 2000",
+        extensions: &["jp2", "j2k"],
+        demuxers: &[],
+        signature: |head| {
+            head.starts_with(b"\0\0\0\x0CjP  \r\n\x87\n")
+                || head.starts_with(&[0xFF, 0x4F, 0xFF, 0x51])
+        },
+        writable: false,
+        level: Level::BestEffort,
+    },
+    FormatInfo {
+        id: FormatId::Tga,
+        family: Family::Image,
+        name: "TGA",
+        extensions: &["tga"],
+        demuxers: &[],
+        signature: is_tga,
+        writable: false,
+        level: Level::BestEffort,
+    },
+    FormatInfo {
+        id: FormatId::Dds,
+        family: Family::Image,
+        name: "DDS",
+        extensions: &["dds"],
+        demuxers: &[],
+        signature: |head| head.starts_with(b"DDS \x7C\0\0\0"),
+        writable: false,
+        level: Level::BestEffort,
+    },
+    FormatInfo {
+        id: FormatId::Exr,
+        family: Family::Image,
+        name: "EXR",
+        extensions: &["exr"],
+        demuxers: &[],
+        signature: |head| head.starts_with(b"\x76\x2F\x31\x01"),
+        writable: false,
+        level: Level::BestEffort,
+    },
+    FormatInfo {
+        id: FormatId::Hdr,
+        family: Family::Image,
+        name: "HDR",
+        extensions: &["hdr"],
+        demuxers: &[],
+        signature: |head| head.starts_with(b"#?RADIANCE") || head.starts_with(b"#?RGBE"),
+        writable: false,
+        level: Level::BestEffort,
+    },
+    FormatInfo {
+        id: FormatId::Qoi,
+        family: Family::Image,
+        name: "QOI",
+        extensions: &["qoi"],
+        demuxers: &[],
+        signature: |head| head.starts_with(b"qoif"),
+        writable: false,
+        level: Level::BestEffort,
+    },
+    FormatInfo {
+        id: FormatId::Pnm,
+        family: Family::Image,
+        name: "PNM",
+        extensions: &["ppm", "pgm", "pbm", "pnm", "pam"],
+        demuxers: &[],
+        signature: is_pnm,
+        writable: false,
+        level: Level::BestEffort,
     },
     FormatInfo {
         id: FormatId::Mp4,
@@ -452,13 +590,157 @@ fn brand(head: &[u8]) -> Option<&[u8]> {
         .flatten()
 }
 
+/// All of them: the first one, and those that a program needs to know one of.
+fn brands(head: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let length = head
+        .first_chunk()
+        .map_or(0, |size| u32::from_be_bytes(*size));
+    let others = head.get(16..(length as usize).min(head.len()));
+    let others = others.unwrap_or_default().as_chunks::<4>().0;
+    let others = others.iter().map(<[u8; 4]>::as_slice);
+    brand(head).into_iter().chain(others)
+}
+
+/// The brands of the pictures made of one or several pieces of HEVC.
+const HEVC_PICTURES: [&[u8]; 6] = [b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx"];
+
+/// Any picture of this container that is not AVIF. Some only say that they are a picture.
+fn is_heic(head: &[u8]) -> bool {
+    brand(head).is_some_and(|brand| {
+        HEVC_PICTURES.contains(&brand) || (matches!(brand, b"mif1" | b"msf1") && !is_avif(head))
+    })
+}
+
+fn is_avif(head: &[u8]) -> bool {
+    let is_picture = |brand: &[u8]| matches!(brand, b"avif" | b"avis");
+    match brand(head) {
+        Some(b"mif1" | b"msf1") => {
+            brands(head).any(is_picture)
+                && !brands(head).any(|brand| HEVC_PICTURES.contains(&brand))
+        }
+        brand => brand.is_some_and(is_picture),
+    }
+}
+
+/// XML whose first element is a drawing. What can come before it does not count.
+fn is_svg(head: &[u8]) -> bool {
+    let mut rest = head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(head);
+    loop {
+        rest = rest.trim_ascii_start();
+        let end: &[u8] = if rest.starts_with(b"<?") {
+            b"?>"
+        } else if rest.starts_with(b"<!--") {
+            b"-->"
+        } else if rest.starts_with(b"<!DOCTYPE") {
+            let marks = rest.iter().position(|byte| matches!(byte, b'[' | b'>'));
+            // With names of its own, it ends after them.
+            if marks.is_some_and(|place| rest[place] == b'[') {
+                b"]>"
+            } else {
+                b">"
+            }
+        } else {
+            break;
+        };
+        match rest.windows(end.len()).position(|part| part == end) {
+            Some(place) => rest = &rest[place + end.len()..],
+            None => return false,
+        }
+    }
+    let Some(element) = rest.strip_prefix(b"<") else {
+        return false;
+    };
+    let length = element
+        .iter()
+        .position(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'));
+    // Its name can have a prefix.
+    length
+        .is_some_and(|length| element[..length].rsplit(|byte| *byte == b':').next() == Some(b"svg"))
+}
+
+/// The files of a camera. Most have the content of a TIFF, and then their name says it.
+fn is_raw(head: &[u8]) -> bool {
+    const MARKS: [&[u8]; 7] = [
+        b"II\x2A\0",
+        b"MM\0\x2A",
+        // Olympus.
+        b"IIRO",
+        b"IIRS",
+        b"MMOR",
+        // Panasonic.
+        b"IIU\0",
+        b"FUJIFILMCCD-RAW",
+    ];
+    brand(head) == Some(b"crx ") || MARKS.iter().any(|mark| head.starts_with(mark))
+}
+
+/// It has no mark, so all that its header says has to make sense.
+fn is_tga(head: &[u8]) -> bool {
+    let Some(
+        &[
+            _,
+            table,
+            kind,
+            first,
+            first_high,
+            length,
+            length_high,
+            entry,
+            _,
+            _,
+            _,
+            _,
+            width,
+            width_high,
+            height,
+            height_high,
+            bits,
+            flags,
+        ],
+    ) = head.first_chunk::<18>()
+    else {
+        return false;
+    };
+    let table_is_right = match table {
+        0 => [first, first_high, length, length_high, entry] == [0; 5],
+        1 => [length, length_high] != [0; 2] && matches!(entry, 15 | 16 | 24 | 32),
+        _ => false,
+    };
+    let bits_are_right = match kind {
+        1 | 9 => table == 1 && bits == 8,
+        2 | 10 => matches!(bits, 15 | 16 | 24 | 32),
+        3 | 11 => matches!(bits, 8 | 16),
+        _ => false,
+    };
+    table_is_right
+        && bits_are_right
+        && [width, width_high] != [0; 2]
+        && [height, height_high] != [0; 2]
+        // Bits of transparency, and two that are always zero.
+        && flags & 0xF <= 8
+        && flags & 0xC0 == 0
+}
+
+/// A letter and a number, and then a size, a comment or, in the last kind, its fields.
+fn is_pnm(head: &[u8]) -> bool {
+    match head {
+        [b'P', b'1'..=b'6', space, next, ..] => {
+            space.is_ascii_whitespace()
+                && (next.is_ascii_digit() || next.is_ascii_whitespace() || *next == b'#')
+        }
+        _ => head.starts_with(b"P7\n"),
+    }
+}
+
 /// Any file of its family that is not one of the others: a photo, a song, a MOV or a 3GP.
 fn is_mp4(head: &[u8]) -> bool {
-    const OTHERS: [&[u8]; 16] = [
-        b"qt  ", b"3gp", b"3g2", b"M4A ", b"M4B ", b"M4P ", b"heic", b"heix", b"heim", b"heis",
-        b"hevc", b"hevx", b"mif1", b"msf1", b"avi", b"crx ",
+    const OTHERS: [&[u8]; 9] = [
+        b"qt  ", b"3gp", b"3g2", b"M4A ", b"M4B ", b"M4P ", b"mif1", b"msf1", b"crx ",
     ];
-    brand(head).is_some_and(|brand| !OTHERS.iter().any(|other| brand.starts_with(other)))
+    let is_other = |brand: &[u8]| OTHERS.iter().any(|other| brand.starts_with(other));
+    brand(head).is_some_and(|brand| {
+        !is_other(brand) && !HEVC_PICTURES.contains(&brand) && !brand.starts_with(b"avi")
+    })
 }
 
 /// The old ones start with any of their parts, without saying what they are.
@@ -746,12 +1028,63 @@ mod tests {
             (b"MM\0\x2A\0\0\0\x08", FormatId::Tiff),
             (b"II\x2B\0\x08\0\0\0", FormatId::Tiff),
             (b"\0\0\x01\0\x01\0\x10\x10\0\0\x01\0", FormatId::Ico),
+            (b"\0\0\0\x18ftypheic\0\0\0\0mif1heic", FormatId::Heic),
+            (b"\0\0\0\x18ftypmif1\0\0\0\0mif1heic", FormatId::Heic),
+            (b"\0\0\0\x14ftypmsf1\0\0\0\0msf1", FormatId::Heic),
+            (b"\0\0\0\x18ftypavif\0\0\0\0mif1miaf", FormatId::Avif),
+            (b"\0\0\0\x18ftypmif1\0\0\0\0mif1avif", FormatId::Avif),
+            (b"\0\0\0\x18ftypcrx \0\0\0\x01crx isom", FormatId::Raw),
+            (b"IIRO\x08\0\0\0", FormatId::Raw),
+            (b"IIU\0\x18\0\0\0", FormatId::Raw),
+            (b"FUJIFILMCCD-RAW 0201", FormatId::Raw),
+            (b"\xFF\x0A\x7A\x1F", FormatId::Jxl),
+            (b"\0\0\0\x0CJXL \r\n\x87\n\0\0", FormatId::Jxl),
+            (b"\0\0\0\x0CjP  \r\n\x87\n\0\0", FormatId::Jpeg2000),
+            (b"\xFF\x4F\xFF\x51\0\x2F", FormatId::Jpeg2000),
+            (
+                b"\0\0\x02\0\0\0\0\0\0\0\0\0\x40\0\x40\0\x18\0",
+                FormatId::Tga,
+            ),
+            (
+                b"\0\x01\x01\0\0\0\x01\x18\0\0\0\0\x40\0\x40\0\x08\x20",
+                FormatId::Tga,
+            ),
+            (b"DDS \x7C\0\0\0\x07\x10", FormatId::Dds),
+            (b"\x76\x2F\x31\x01\x02\0\0\0", FormatId::Exr),
+            (b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n", FormatId::Hdr),
+            (b"qoif\0\0\0\x01", FormatId::Qoi),
+            (b"P6\n640 400\n255\n", FormatId::Pnm),
+            (b"P7\nWIDTH 640\n", FormatId::Pnm),
         ] {
             assert_eq!(id(head, "jpg"), Ok(format));
             assert_eq!(id(head, ""), Ok(format));
         }
         bmp[14] = 41;
         assert_eq!(id(&bmp, "bmp"), Err(ErrorKind::Unsupported));
+    }
+
+    #[test]
+    fn a_drawing_is_recognised_after_what_comes_before_it() {
+        for head in [
+            &b"<svg xmlns=\"http://www.w3.org/2000/svg\">"[..],
+            b"\xEF\xBB\xBF\n<?xml version=\"1.0\"?>\r\n<!-- A > B --><svg>",
+            b"<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"svg11.dtd\"><svg/>",
+            b"<!DOCTYPE svg [ <!ENTITY ns \"http://www.w3.org/2000/svg\"> ]>\n<s:svg xmlns:s=\"&ns;\">",
+        ] {
+            assert_eq!(id(head, "svg"), Ok(FormatId::Svg));
+            for end in 0..head.len() {
+                // It only has to end.
+                let _ = id(&head[..end], "svg");
+            }
+        }
+    }
+
+    #[test]
+    fn the_name_tells_the_file_of_a_camera_from_a_tiff() {
+        let head = b"II\x2A\0\x08\0\0\0";
+        assert_eq!(id(head, "nef"), Ok(FormatId::Raw));
+        assert_eq!(id(head, "tif"), Ok(FormatId::Tiff));
+        assert_eq!(id(head, ""), Ok(FormatId::Tiff));
     }
 
     #[test]
@@ -909,9 +1242,7 @@ mod tests {
     #[test]
     fn what_looks_like_a_video_is_not_one() {
         for head in [
-            &b"\0\0\0\x18ftypheic\0\0\0\0"[..],
-            b"\0\0\0\x18ftypavif\0\0\0\0",
-            b"OggS\0\x02\0\0\0\0fishead\0",
+            &b"OggS\0\x02\0\0\0\0fishead\0"[..],
             b"#EXTM3U\nhttp://example.com/video.ts\n",
             &[0x47; HEAD_BYTES],
         ] {
@@ -930,6 +1261,13 @@ mod tests {
             b"ID3 is a kind of tag",
             b"\x0B\x77 are two bytes",
             b"\0\0\x01\0\0\0",
+            // A pointer of the mouse, which starts like a TGA.
+            b"\0\0\x02\0\x01\0\x20\x20\0\0\0\0\x30\x01\0\0\x16\0\0\0",
+            b"P6 is a kind of picture",
+            b"P\n",
+            b"8BPS\0\x01\0\0\0\0\0\0\0\x03",
+            b"<html><svg></svg></html>",
+            b"<?xml version=\"1.0\"?><!-- <svg -->",
         ] {
             assert_eq!(id(head, "jpg"), Err(ErrorKind::Unsupported));
             assert_eq!(id(head, "prproj"), Err(ErrorKind::Unsupported));

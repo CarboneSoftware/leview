@@ -30,6 +30,12 @@ pub fn run() -> anyhow::Result<()> {
             install: "Leview is built and tested only on Windows 11 x64",
         },
         Tool {
+            name: "Git",
+            // vcpkg comes with it.
+            version: output("git", &["--version"]),
+            install: "winget install Git.Git",
+        },
+        Tool {
             name: "Rust",
             // The version that rust-toolchain.toml asks for.
             version: output("rustc", &["--version"]),

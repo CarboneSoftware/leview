@@ -31,6 +31,7 @@ use leview_media::Plays;
 use leview_win::activation::EMBEDDING_ARGUMENT;
 use leview_win::instance::{self, Instance};
 use leview_win::process::{self, WORKER_ARGUMENT};
+use leview_win::sandbox::Sandbox;
 use leview_win::window::main_screen;
 use leview_win::{locale, registration};
 
@@ -52,9 +53,9 @@ fn main() -> anyhow::Result<()> {
     process::restrict_libraries()?;
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
-        [first, kind] if first == WORKER_ARGUMENT => work(kind),
+        [first, kind, trace @ ..] if first == WORKER_ARGUMENT => work(kind, trace.first()),
         [only] if only == REGISTER_ARGUMENT => register(),
-        [only] if only == UNREGISTER_ARGUMENT => Ok(registration::unregister()?),
+        [only] if only == UNREGISTER_ARGUMENT => unregister(),
         [only] if only.eq_ignore_ascii_case(EMBEDDING_ARGUMENT) => embedded(),
         _ => show(args.into_iter().map(PathBuf::from).collect(), None),
     };
@@ -62,11 +63,15 @@ fn main() -> anyhow::Result<()> {
     result
 }
 
-/// A worker process, which has no window.
-fn work(kind: &OsString) -> anyhow::Result<()> {
+/// A worker process, which has no window. The one of images gets the file of its events already open, by the number
+/// `trace`, because in its sandbox it opens nothing.
+fn work(kind: &OsString, trace: Option<&OsString>) -> anyhow::Result<()> {
     let outcome = match kind.to_str() {
         Some("image") => {
-            trace::init("image");
+            let trace = trace.and_then(|number| number.to_str()?.parse().ok());
+            if let Some(file) = trace.and_then(|number| process::receive_file(number).ok()) {
+                trace::init_in("image", file);
+            }
             trace::event("process_start");
             leview_image::run().map_err(Error::from)
         }
@@ -98,6 +103,13 @@ fn register() -> anyhow::Result<()> {
     let description = texts.text("application-description");
     registration::register(&env::current_exe()?, &description)?;
     Ok(())
+}
+
+/// Undoes what the installer and the first image left in Windows. A failure of one does not stop the other.
+fn unregister() -> anyhow::Result<()> {
+    let sandbox = Sandbox::new(true).remove();
+    registration::unregister()?;
+    Ok(sandbox?)
 }
 
 /// COM starts the program because the user opens files in File Explorer, and gives them once it is ready.

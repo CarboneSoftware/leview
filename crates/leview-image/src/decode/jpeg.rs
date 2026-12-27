@@ -13,6 +13,11 @@ use super::{Decoded, Samples, finish, reserve};
 use crate::{Channels, failure};
 
 pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
+    decode_turned(bytes, None)
+}
+
+/// The same for a picture inside another file, which can say how to turn it.
+pub fn decode_turned(bytes: &[u8], turn: Option<u16>) -> Result<Decoded, Error> {
     // The size has its own limits, which are checked before anything is reserved.
     let options = DecoderOptions::default()
         .set_strict_mode(false)
@@ -61,7 +66,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
         channels,
         Samples::Bytes(pixels),
         decoder.icc_profile(),
-        orientation.into(),
+        turn.unwrap_or(orientation.into()),
         8,
     )
 }

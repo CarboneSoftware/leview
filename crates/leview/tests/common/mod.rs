@@ -8,6 +8,7 @@ pub mod workers;
 pub mod media_worker;
 
 use std::future::Future;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use leview_core::Error;
 
 use futures_channel::mpsc::Receiver;
 use leview_core::ipc::{MediaCommand, MediaEvent, WidePath};
+use leview_win::sandbox::{Sandbox, Trial};
 use media_worker::{MediaWorker, News, Plays};
 use workers::{Frame, Frames, ImageWorker, Opened, Pending};
 
@@ -26,8 +28,26 @@ pub const STAGE: [u32; 2] = [1280, 756];
 /// More than any request can take, also without optimisation and with every processor busy.
 const LIMIT: Duration = Duration::from_secs(60);
 
-pub fn worker() -> ImageWorker {
-    ImageWorker::start(env!("CARGO_BIN_EXE_leview").into())
+/// An image worker in the sandbox of the tests. The worker goes away before its sandbox.
+pub struct Confined {
+    worker: ImageWorker,
+    _trial: Trial,
+}
+
+impl Deref for Confined {
+    type Target = ImageWorker;
+
+    fn deref(&self) -> &ImageWorker {
+        &self.worker
+    }
+}
+
+pub fn worker() -> Confined {
+    let trial = Trial::of(Path::new(env!("CARGO_BIN_EXE_leview"))).unwrap();
+    Confined {
+        worker: ImageWorker::start(trial.program().to_owned(), Sandbox::new(false)),
+        _trial: trial,
+    }
 }
 
 pub fn fixture(name: &str) -> PathBuf {

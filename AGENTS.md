@@ -15,7 +15,7 @@ Run them from the repository root. Phase 01 creates them unless another phase is
 | Purpose | Command |
 | --- | --- |
 | Check that the tools are installed | `cargo xtask doctor` |
-| Download mpv and FFmpeg, prepare libheif | `cargo xtask fetch-native` (libheif in phase 09) |
+| Download mpv and FFmpeg, build libheif | `cargo xtask fetch-native` (needed before building Leview) |
 | Create the sample files for tests | `cargo xtask fixtures` |
 | Run | `cargo run -p leview --release -- <file>` |
 | Format | `cargo fmt --all` |

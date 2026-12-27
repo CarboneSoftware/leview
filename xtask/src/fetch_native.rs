@@ -1,5 +1,5 @@
 //! `cargo xtask fetch-native`: libmpv and FFmpeg, as `native/manifest.toml` says, beside the program that
-//! cargo builds.
+//! cargo builds, and libheif for the program to be built with it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ use anyhow::{Context, ensure};
 use serde::Deserialize;
 
 use crate::download::download;
+use crate::vcpkg::{Library, Vcpkg};
 
 /// More than any archive needs.
 const ARCHIVE_BYTES: u64 = 512 << 20;
@@ -16,6 +17,8 @@ const ARCHIVE_BYTES: u64 = 512 << 20;
 #[derive(Deserialize)]
 struct Manifest {
     archive: Vec<Archive>,
+    vcpkg: Vcpkg,
+    library: Vec<Library>,
 }
 
 #[derive(Deserialize)]
@@ -56,11 +59,18 @@ pub fn installed() -> anyhow::Result<Vec<String>> {
     Ok(archives.flat_map(|archive| archive.installed).collect())
 }
 
-/// Where each archive comes from.
+/// The libraries that go inside the program.
+pub fn libraries() -> anyhow::Result<Vec<Library>> {
+    Ok(manifest()?.library)
+}
+
+/// Where each archive and each library comes from.
 #[cfg(test)]
 pub fn addresses() -> anyhow::Result<Vec<String>> {
-    let archives = manifest()?.archive.into_iter();
-    Ok(archives.map(|archive| archive.url).collect())
+    let manifest = manifest()?;
+    let archives = manifest.archive.into_iter().map(|archive| archive.url);
+    let libraries = manifest.library.into_iter().map(|library| library.source);
+    Ok(archives.chain(libraries).collect())
 }
 
 pub fn run() -> anyhow::Result<()> {
@@ -79,7 +89,10 @@ pub fn run() -> anyhow::Result<()> {
             }
         }
     }
-    println!("libmpv and FFmpeg are beside the program, in target/debug and target/release");
+    manifest.vcpkg.build(&cache(), &manifest.library)?;
+    println!(
+        "libheif is built. libmpv and FFmpeg are beside the program, in target/debug and target/release"
+    );
     Ok(())
 }
 

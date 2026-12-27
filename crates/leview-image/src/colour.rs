@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use moxcms::{ColorProfile, DataColorSpace, Layout, Transform8BitExecutor, TransformOptions};
+use moxcms::{
+    CicpColorPrimaries, CicpProfile, ColorProfile, DataColorSpace, Layout, MatrixCoefficients,
+    ToneReprCurve, TransferCharacteristics, Transform8BitExecutor, TransformOptions,
+};
 
 use crate::Channels;
 
@@ -108,6 +111,89 @@ pub fn convert_deep(channels: Channels, profile: Option<&[u8]>, pixels: &mut [u8
     })
 }
 
+/// The profile of numbers that are the amount of light, with the colours of sRGB: what the formats with floating
+/// point have.
+pub fn linear_profile() -> Option<Vec<u8>> {
+    const LINEAR: u8 = 8;
+    profile_of_numbers(1, LINEAR)
+}
+
+/// A profile for the numbers with which videos, HEIC and AVIF say their colours (ITU-T H.273). Nothing if they are
+/// those of sRGB, or are not known.
+pub fn profile_of_numbers(primaries: u8, transfer: u8) -> Option<Vec<u8>> {
+    const UNSPECIFIED: u8 = 2;
+    const BT709: u8 = 1;
+    const SRGB: u8 = 13;
+    const PQ: u8 = 16;
+    const HLG: u8 = 18;
+    let primaries = if primaries == UNSPECIFIED {
+        BT709
+    } else {
+        primaries
+    };
+    let transfer = match transfer {
+        // A screen shows these like sRGB.
+        1 | UNSPECIFIED | 6 | 14 | 15 => SRGB,
+        other => other,
+    };
+    if (primaries, transfer) == (BT709, SRGB) {
+        return None;
+    }
+    let light: Option<fn(f64) -> f64> = match transfer {
+        PQ => Some(light_of_pq),
+        HLG => Some(light_of_hlg),
+        _ => None,
+    };
+    let mut profile = ColorProfile::new_srgb();
+    let numbers = CicpProfile {
+        color_primaries: CicpColorPrimaries::try_from(primaries).ok()?,
+        transfer_characteristics: TransferCharacteristics::try_from(match light {
+            Some(_) => SRGB,
+            None => transfer,
+        })
+        .ok()?,
+        matrix_coefficients: MatrixCoefficients::Identity,
+        full_range: true,
+    };
+    ToneReprCurve::try_from(numbers.transfer_characteristics).ok()?;
+    // What it returns is not whether it could: it keeps the numbers if it knows their colours.
+    profile.cicp = None;
+    profile.update_rgb_colorimetry_from_cicp(numbers);
+    profile.cicp.take()?;
+    if let Some(light) = light {
+        const STEPS: u16 = 4095;
+        let curve = (0..=STEPS).map(|step| {
+            let light = light(f64::from(step) / f64::from(STEPS)) / WHITE;
+            (light.clamp(0.0, 1.0) * 65_535.0).round() as u16
+        });
+        let curve = ToneReprCurve::Lut(curve.collect());
+        profile.red_trc = Some(curve.clone());
+        profile.green_trc = Some(curve.clone());
+        profile.blue_trc = Some(curve);
+    }
+    profile.encode().ok()
+}
+
+/// The light of the white of a page in a picture with more light than a screen, in candelas per square metre (ITU-R
+/// BT.2408). What has more is white.
+const WHITE: f64 = 203.0;
+
+fn light_of_pq(value: f64) -> f64 {
+    let power = value.powf(32.0 / 2523.0);
+    let part = (power - 0.835_937_5).max(0.0) / (18.851_562_5 - 18.6875 * power);
+    10_000.0 * part.powf(16_384.0 / 2610.0)
+}
+
+/// On a screen of 1000 candelas.
+fn light_of_hlg(value: f64) -> f64 {
+    let scene = if value <= 0.5 {
+        value * value / 3.0
+    } else {
+        (((value - 0.559_910_73) / 0.178_832_77).exp() + 0.284_668_92) / 12.0
+    };
+    1000.0 * scene.powf(1.2)
+}
+
 fn read(profile: &[u8], channels: Channels) -> Option<ColorProfile> {
     let expected = match channels {
         Channels::Gray | Channels::GrayAlpha => DataColorSpace::Gray,
@@ -163,6 +249,42 @@ mod tests {
             converted(Channels::Rgba, None, &[1, 2, 3, 4, 5, 6, 7, 8]),
             [1, 2, 3, 4, 5, 6, 7, 8]
         );
+    }
+
+    #[test]
+    fn numbers_can_be_a_profile() {
+        let seen = |primaries, transfer, sample: u8| {
+            let profile = profile_of_numbers(primaries, transfer).unwrap();
+            let mut pixels = [sample; 6].map(|value| u16::from(value) * 257);
+            let mut bytes: Vec<u8> = pixels
+                .iter()
+                .flat_map(|value| value.to_ne_bytes())
+                .collect();
+            assert!(convert_deep(Channels::Rgb, Some(&profile), &mut bytes));
+            for (pixel, bytes) in pixels.iter_mut().zip(bytes.as_chunks::<2>().0) {
+                *pixel = u16::from_ne_bytes(*bytes) >> 8;
+            }
+            assert!(pixels.iter().all(|value| value.abs_diff(pixels[0]) <= 1));
+            pixels[0]
+        };
+        // Half of the light.
+        assert!(seen(1, 8, 128).abs_diff(188) <= 1);
+        // The white of a page in pictures with more light than a screen, and what has more.
+        assert!(seen(9, 16, 148) >= 250);
+        assert_eq!(seen(9, 16, 255), 255);
+        assert!(seen(9, 18, 191) >= 250);
+        assert!(seen(9, 16, 77) < 120);
+        // Those of sRGB, and those that nobody knows.
+        assert_eq!(profile_of_numbers(1, 13), None);
+        assert_eq!(profile_of_numbers(2, 2), None);
+        assert_eq!(profile_of_numbers(200, 13), None);
+        assert_eq!(profile_of_numbers(9, 200), None);
+        // The green of a phone is more vivid than any of sRGB.
+        let phone = profile_of_numbers(12, 13).unwrap();
+        let phone = Colour::new(Channels::Rgb, Some(&phone));
+        let mut pixel = [0; 4];
+        phone.convert(&[100, 180, 90], &mut pixel);
+        assert!(pixel[0] < 90 && pixel[1] > 180, "{pixel:?}");
     }
 
     #[test]

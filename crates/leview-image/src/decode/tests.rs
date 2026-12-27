@@ -8,7 +8,7 @@ use leview_core::picture::byte_length;
 
 use super::*;
 
-fn fixture(name: &str) -> PathBuf {
+pub fn fixture(name: &str) -> PathBuf {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/fixtures")
         .join(name);
@@ -19,13 +19,13 @@ fn fixture(name: &str) -> PathBuf {
     path
 }
 
-fn open(name: &str) -> Result<Decoded, Error> {
+pub fn open(name: &str) -> Result<Decoded, Error> {
     let bytes = std::fs::read(fixture(&format!("image/{name}"))).unwrap();
     decode(&bytes, name.rsplit('.').next().unwrap())
 }
 
 /// The picture as the user sees it, whole and at 100 %.
-fn seen(name: &str) -> (Decoded, RgbaImage) {
+pub fn seen(name: &str) -> (Decoded, RgbaImage) {
     let decoded = open(name).unwrap_or_else(|error| panic!("{name}: {error}"));
     let size = decoded.picture.size();
     let mut pixels = vec![0; byte_length(size)];
@@ -40,7 +40,7 @@ fn seen(name: &str) -> (Decoded, RgbaImage) {
     (decoded, picture)
 }
 
-fn reference(name: &str) -> RgbaImage {
+pub fn reference(name: &str) -> RgbaImage {
     let bytes = std::fs::read(fixture(name)).unwrap();
     image::load_from_memory(&bytes).unwrap().to_rgba8()
 }
@@ -60,7 +60,7 @@ fn difference(one: &RgbaImage, other: &RgbaImage) -> f64 {
     sum as f64 / f64::from(one.width() * one.height() * 4)
 }
 
-fn assert_like(name: &str, expected: &RgbaImage, tolerance: f64) -> Decoded {
+pub fn assert_like(name: &str, expected: &RgbaImage, tolerance: f64) -> Decoded {
     let (decoded, picture) = seen(name);
     let found = difference(&picture, expected);
     assert!(found <= tolerance, "{name} differs by {found:.2}");

@@ -23,7 +23,8 @@ use leview_core::picture::{self, Size};
 use leview_core::text::cleaned;
 use leview_core::{Error, ErrorKind, trace};
 use leview_win::file;
-use leview_win::process::{Pipes, Worker};
+use leview_win::process::{Confinement, Pipes, Worker};
+use leview_win::sandbox::Sandbox;
 use leview_win::shm::Section;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -169,11 +170,12 @@ pub struct ImageWorker {
 }
 
 impl ImageWorker {
-    /// Starts `program` as an image worker. It waits for nothing: errors come with the first request.
-    pub fn start(program: PathBuf) -> Self {
+    /// Starts `program` as an image worker in that sandbox. It waits for nothing: errors come with the first request.
+    pub fn start(program: PathBuf, sandbox: Sandbox) -> Self {
         let (events, received) = mpsc::channel();
         let supervisor = Supervisor {
             program,
+            sandbox,
             events: events.clone(),
             received,
             waiting: VecDeque::new(),
@@ -253,6 +255,7 @@ impl Drop for ImageWorker {
 /// The thread that owns the process. It answers one request at a time, in order.
 struct Supervisor {
     program: PathBuf,
+    sandbox: Sandbox,
     events: Sender<Event>,
     received: Receiver<Event>,
     /// Requests that arrived while another was in progress.
@@ -465,8 +468,14 @@ impl Supervisor {
     }
 
     fn start(&mut self) -> Result<&mut Process, Error> {
+        let trace = trace::file();
+        let confinement = Confinement {
+            memory: IMAGE_WORKER_BYTES,
+            sandbox: Some(self.sandbox),
+            trace: trace.as_ref(),
+        };
         let (worker, Pipes { requests, replies }) =
-            Worker::start(&self.program, "image", IMAGE_WORKER_BYTES)?;
+            Worker::start(&self.program, "image", &confinement)?;
         let (process, events) = (worker.id(), self.events.clone());
         listen(replies, move |line| {
             events.send(Event::Said(process, line)).is_ok()

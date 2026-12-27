@@ -14,7 +14,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 06 Settings | done | self | pass | review: only by its author, no separate reviewer. Whole end-to-end suite once: 69 of 69 in 1166 s. Not checked: FR-39/AC-2 and the accent of Windows changing while Leview is open |
 | 07 Installer and Windows integration | done | pass | pass | review: general, security; 1 review round, 2 test rounds (1 fix). Really installed and uninstalled, in Spanish and English, from File Explorer. Installer 112.5 MB; a 12-megapixel JPEG from File Explorer with Leview closed in about 0.5 s. Whole end-to-end suite 69 of 69 in 1162 s, before the fix of the installer |
 | 08 Information panel | done | pass | pass | review: general, security; 1 review round, 2 test rounds (no criterion failed; 3 review findings fixed in between, without a new review). Panel visible in 19 to 33 ms. Whole end-to-end suite 75 of 75 in 1142 s; after the fixes only information, play_video and browse, 31 of 31 |
-| 09 Remaining formats and sandbox | pending | — | — | |
+| 09 Remaining formats and sandbox | done | pass | pass | review: general, security; 2 review rounds (1 fix), 1 test round. FR-05/AC-1 not checked on a clean Windows: the user has none. Bench medians: image 377 ms closed, 343 ms with a window open, 159 MB. Installer 115.6 MB. Whole end-to-end suite 78 of 78; two tests added later passed apart |
 | 10 File actions | pending | — | — | |
 | 11 Save, convert and resize | pending | — | — | |
 | 12 Image editor | pending | — | — | |
@@ -39,7 +39,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 01: tooltips appear with the pointer only, not with keyboard focus.
 - 01: `AGENTS.md` has a row for `cargo xtask icon`; the end-to-end harness accepts `LEVIEW_E2E_EXE`.
 - 02: `moxcms` is 0.8.2 instead of 0.9, to share the version `image` uses; added `fast_image_resize`, `futures-channel`, `serde`, `gif`, `tiff`, `zune-jpeg`, and in xtask `sha2`, `toml`, `ureq`.
-- 02: unusual TIFF files are shown as unsupported: CCITT compression 2 and 3, old-style JPEG, ZSTD and WebP compression, Lab, subsampled YCbCr without JPEG, 16-bit floating point, 12-bit, colour with fewer than 8 bits per channel, and extra channels that are not shown combined with a predictor. Decision pending: whether phase 09 covers them.
+- 02: unusual TIFF files are shown as unsupported: CCITT compression 2 and 3, old-style JPEG, ZSTD and WebP compression, Lab, subsampled YCbCr without JPEG, 16-bit floating point, 12-bit, colour with fewer than 8 bits per channel, and extra channels that are not shown combined with a predictor. The user decided in phase 09 to leave them out.
 - 02: a worker that uses 60 s of processor time on one request, or sends a reply that makes no sense, is ended and its file reported as damaged (architecture 5.3 names only a closed pipe).
 - 02: the error screen has a generic text for other failures (`error-failed-*`).
 - 02: windows are brought forward with an own function, because GPUI's `activate_window` injects an Alt key press.
@@ -117,6 +117,14 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 08: XMP split over several JPEG segments is not read.
 - 08: when the file changes, the old details stay up to 200 ms so that nothing blinks.
 - 08: no worker has a console window any more (`DETACHED_PROCESS`).
+- 09: PSD is not included, and an own reader takes the preview of RAW files instead of `rawler`; both accepted by the user (decisions 0015 and 0005).
+- 09: vcpkg stays at tag 2026.10.16, with overlay ports from its commit cc45850c for libheif 1.23.7 with libde265 1.1.3 and dav1d 1.5.5. `vcpkg.exe` is downloaded by SHA-256. `cargo xtask fetch-native` is needed before the first build and needs Git.
+- 09: the AppContainer gets read and execute permission only on `leview.exe`, when the first image is opened, not on the installation folder. If the sandbox cannot be prepared, the image worker does not start.
+- 09: the sandboxed worker also has process mitigations, user-interface limits and no access to what all packaged applications may read.
+- 09: the image worker gets its trace file as an open handle, because it cannot open it from the sandbox.
+- 09: new crates `dds`, `jpeg2k`, `jxl-oxide` (with `moxcms`), `jxl-grid`, `libheif-rs`, `memchr` and `resvg`, and in xtask `zune-core` and `zune-jpegxl`. `alloc-stdlib` and `openjp2-ctypes` publish no licence text, so that of a sibling crate is used.
+- 09: tests, benches and end-to-end tests run a copy of Leview in `target/<profile>/trial` with a test profile, unless `LEVIEW_E2E_EXE` is set.
+- 09: a JPEG XL animation shows only its first picture; an SVG cannot use fonts installed only for the current user; the information panel does not read extra metadata of the new formats.
 
 ## Non-blocking review notes
 
@@ -160,4 +168,9 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 08 (test): a long folder path wraps right after "C:"; a right click between a name and its value opens no menu; Tab to "All metadata" at the bottom edge does not scroll it fully into view.
 - 08 (test): once, "All metadata" still showed as open after the Space that should close it; it did not come back in 240 more toggles.
 - 08 (test): not checked: the marker on the map by eye, a Windows region with a decimal comma, the sound while the panel opens, an oversized PNG text (only the unit test), and the button for a file that is not there.
+- 09: `crates/leview-win/src/process.rs:190` — two attribute values live only because Rust promotes borrowed constants to static memory; bind them to variables or give `Attributes` a lifetime.
+- 09 (test): after installing over Leview the permission of the AppContainer on `leview.exe` is not set again, because the worker starts without it. Images open, but the comment in `process.rs` does not match, and it is unknown whether every Windows allows it.
+- 09 (test): Windows lists Leview under "Open with" for `.psd`, which it does not open. Cause unknown.
+- 09 (test): the first image ever took 1818 ms in one bench and 428 ms in another; after a real installation, 301 ms.
+- 09 (test): not checked: a clean Windows without codecs, the "Open with" menu by hand for the new formats (the list was asked to Windows), the pages of the installer again, an update to a different version, and the network with the real worker (only with a test program).
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.
