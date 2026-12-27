@@ -24,7 +24,7 @@ use crate::download::{digest, download};
 use crate::{fetch_native, folders, info, pictures, songs, videos};
 
 /// Change it when this file makes other samples, so that the old ones are made again.
-const VERSION: u32 = 15;
+const VERSION: u32 = 16;
 /// More than any sample needs.
 const DOWNLOAD_BYTES: u64 = 32 << 20;
 
@@ -127,6 +127,7 @@ fn make_images(folder: &Path) -> anyhow::Result<()> {
     icons_with_other_png(folder, &card)?;
     pages(&folder.join("pages.tif"), &card)?;
 
+    chart(1200, 900).save(folder.join("chart.png"))?;
     transparent(640, 400).save(folder.join("transparent.png"))?;
     DynamicImage::from(rgb.to_rgb16()).save(folder.join("deep.png"))?;
     // Lies down in the file and says that it must be turned.
@@ -188,6 +189,17 @@ pub fn card(width: u32, height: u32) -> RgbImage {
             }
         })
     })
+}
+
+/// The card with a line every 100 pixels, so that an angle shows too.
+fn chart(width: u32, height: u32) -> RgbImage {
+    let mut chart = card(width, height);
+    for (x, y, pixel) in chart.enumerate_pixels_mut() {
+        if x % 100 == 0 || y % 100 == 0 {
+            *pixel = Rgb([20, 20, 20]);
+        }
+    }
+    chart
 }
 
 /// A disc that fades towards its edge, on nothing.

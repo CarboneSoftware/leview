@@ -2,3 +2,4 @@
 
 pub mod file_error;
 pub mod image;
+pub mod paint;

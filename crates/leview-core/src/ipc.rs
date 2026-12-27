@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::edit::EditDoc;
 use crate::formats::FormatId;
 use crate::limits::MESSAGE_BYTES;
 use crate::picture::Size;
@@ -287,7 +288,7 @@ mod hexadecimal {
 }
 
 /// What an export worker can do. It does it once and ends.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ExportCommand {
     /// Encodes a picture and writes it in a file. Without one, it only says how large it would be.
@@ -295,6 +296,8 @@ pub enum ExportCommand {
         /// The section with the picture, which has `size`. The worker only reads it.
         pixels: HandleValue,
         size: Size,
+        /// What the user has done to it. `options` has the size of what comes out of here, or another one.
+        edit: EditDoc,
         options: ExportOptions,
         metadata: ExportMetadata,
         file: Option<HandleValue>,
@@ -664,6 +667,7 @@ mod tests {
             command: ExportCommand::Export {
                 pixels: 12,
                 size: [4032, 3024],
+                edit: EditDoc::default(),
                 options: ExportOptions {
                     format: FormatId::Jpeg,
                     quality: 90,
@@ -681,7 +685,7 @@ mod tests {
         let text = serde_json::to_string(&request).unwrap();
         assert_eq!(
             text,
-            r#"{"id":1,"cmd":"export","pixels":12,"size":[4032,3024],"options":{"format":"jpeg","quality":90,"width":1600,"height":1200},"metadata":{"exif":"4d0aff","xmp":"","iptc":"","texts":[["Author","Ana"]],"is_partial":false},"file":null}"#
+            r#"{"id":1,"cmd":"export","pixels":12,"size":[4032,3024],"edit":{"geometry":{"mirrored":false,"turns":0,"tilt":0,"crop":null},"adjust":{"brightness":0,"contrast":0,"saturation":0}},"options":{"format":"jpeg","quality":90,"width":1600,"height":1200},"metadata":{"exif":"4d0aff","xmp":"","iptc":"","texts":[["Author","Ana"]],"is_partial":false},"file":null}"#
         );
         let read: Request<ExportCommand> = serde_json::from_str(&text).unwrap();
         assert_eq!(read, request);

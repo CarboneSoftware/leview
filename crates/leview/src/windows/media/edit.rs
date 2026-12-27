@@ -1,0 +1,227 @@
+//! The image of the window is edited in it, and nobody leaves its edits behind without being asked (FR-11).
+
+use gpui::{App, AppContext, ClickEvent, Context, Entity, FocusHandle, Subscription, Window};
+
+use super::{EditFile, MediaWindow, View};
+use crate::editor::{EditorEvent, ImageEditor, Start};
+use crate::file_actions::Reason;
+use crate::i18n::{t, t_with};
+use crate::ui::button::{Button, IconButton};
+use crate::ui::dialog::Dialog;
+use crate::ui::icon::Icon;
+use crate::viewer::file_error::file_name;
+use crate::windows::file_notice::{Action, Said};
+
+/// Why the user leaves the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Intent {
+    /// To see the image as it is.
+    Leave,
+    /// To close the window.
+    Close,
+    /// To go so many files further on, or back.
+    Browse(isize),
+}
+
+pub(super) struct Editing {
+    pub(super) editor: Entity<ImageEditor>,
+    /// The user is being asked what to do with the edits before this.
+    question: Option<(Intent, FocusHandle)>,
+    _events: Subscription,
+}
+
+impl Editing {
+    pub(super) fn focus(&self, cx: &App) -> FocusHandle {
+        self.editor.read(cx).focus().clone()
+    }
+
+    pub(super) fn question_focus(&self) -> Option<&FocusHandle> {
+        self.question.as_ref().map(|(_, focus)| focus)
+    }
+}
+
+impl MediaWindow {
+    /// The button of the title bar. An image that moves cannot be edited, and it says so.
+    pub(super) fn edit_button(&self, cx: &App) -> Option<IconButton> {
+        let file = self.file.as_ref()?;
+        let button = IconButton::new("edit", Icon::Edit, t(cx, "edit-name"));
+        let is_late = file.change.as_ref().is_some_and(|change| change.late);
+        let button = match &file.view {
+            View::Image(image) if image.read(cx).info().animated => {
+                return Some(button.impossible(t(cx, "edit-animated")));
+            }
+            View::Image(_) => button,
+            View::Opening => button.disabled(is_late),
+            View::Player { .. } | View::Music { .. } | View::Failed(_) => return None,
+        };
+        let view = self.focus.clone();
+        Some(button.shortcut(t(cx, "shortcut-edit")).on_click(
+            move |event: &ClickEvent, window, cx| {
+                // The pointer does not leave the focus on it, so that the keys go on being those of the view.
+                if !event.is_keyboard() {
+                    window.focus(&view, cx);
+                }
+                window.dispatch_action(Box::new(EditFile), cx);
+            },
+        ))
+    }
+
+    pub(super) fn edit_file(&mut self, _: &EditFile, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), Some(image), Some(images), None) = (
+            self.file_at_hand(cx),
+            self.image().cloned(),
+            self.images.clone(),
+            &self.editing,
+        ) else {
+            return;
+        };
+        let image = image.read(cx);
+        if image.info().animated {
+            return self.say(Some(Said::NotEditable), cx);
+        }
+        let (pixels, drawing) = image.whole();
+        let start = Start {
+            name: file_name(&path),
+            info: image.info().clone(),
+            images,
+            pixels,
+            drawing,
+            notice: self.notice.clone(),
+        };
+        self.say(None, cx);
+        // Its tools are in the bars.
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        let editor = cx.new(|cx| ImageEditor::new(start, window, cx));
+        let events = cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
+            EditorEvent::Leave => this.finish_editing(Intent::Leave, window, cx),
+            EditorEvent::Save => this.save_edits(None, window, cx),
+            EditorEvent::Failed(error) => {
+                let Some(file) = &this.file else {
+                    return;
+                };
+                let said = Said::Failed {
+                    what: Action::Edit,
+                    name: file_name(&file.path),
+                    reason: Reason::from(error.clone()),
+                };
+                this.carry_out(Intent::Leave, window, cx);
+                this.say(Some(said), cx);
+            }
+        });
+        let editing = Editing {
+            editor,
+            question: None,
+            _events: events,
+        };
+        window.focus(&editing.focus(cx), cx);
+        self.editing = Some(editing);
+        cx.notify();
+    }
+
+    /// Whether there are edits that nobody has saved.
+    pub(super) fn has_edits(&self, cx: &App) -> bool {
+        let editing = self.editing.as_ref();
+        editing.is_some_and(|editing| editing.editor.read(cx).is_edited())
+    }
+
+    /// Whether there is a file on that side.
+    pub(super) fn can_browse(&self, steps: isize) -> bool {
+        let [has_previous, has_next] = self.can_go();
+        if steps < 0 { has_previous } else { has_next }
+    }
+
+    /// Leaves the editor. If it has edits, the user is asked first.
+    pub(super) fn finish_editing(
+        &mut self,
+        intent: Intent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // There is nothing to ask if there is nowhere to go.
+        if matches!(intent, Intent::Browse(steps) if !self.can_browse(steps)) {
+            return;
+        }
+        if !self.has_edits(cx) {
+            return self.carry_out(intent, window, cx);
+        }
+        let focus = cx.focus_handle();
+        self.held_files = None;
+        if let Some(editing) = &mut self.editing {
+            editing.question = Some((intent, focus));
+        }
+        // Another question may be waiting for its answer.
+        let focus = self.right_focus(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Leaves the editor and its edits.
+    pub(super) fn carry_out(
+        &mut self,
+        intent: Intent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing = None;
+        let focus = self.right_focus(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+        match intent {
+            Intent::Leave => {}
+            Intent::Close => window.remove_window(),
+            Intent::Browse(steps) => self.browse(steps, window, cx),
+        }
+    }
+
+    /// What to do with the edits. Design: `image-editor-leave-*`.
+    pub(super) fn leaving_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
+        let editing = self.editing.as_ref()?;
+        let (_, focus) = editing.question.as_ref()?;
+        let can_save = editing.editor.read(cx).can_save();
+        let name = file_name(&self.file.as_ref()?.path).to_string();
+        let on = |act: fn(&mut Self, Intent, &mut Window, &mut Context<Self>)| {
+            let this = cx.weak_entity();
+            move |window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| {
+                    let editing = this.editing.as_mut();
+                    let question = editing.and_then(|editing| editing.question.take());
+                    if let Some((intent, _)) = question {
+                        act(this, intent, window, cx);
+                    }
+                });
+            }
+        };
+        let stay = |this: &mut Self, _, window: &mut Window, cx: &mut Context<Self>| {
+            let focus = this.right_focus(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+        };
+        let press = on(stay);
+        let dialog = Dialog::new(
+            focus.clone(),
+            t(cx, "edit-leave-title"),
+            t_with(cx, "edit-leave-text", "name", name),
+            t(cx, "edit-leave-save"),
+            on(|this, intent, window, cx| {
+                // To leave is only to see what was saved, which is what happens anyway.
+                let after = Some(intent).filter(|intent| *intent != Intent::Leave);
+                this.save_edits(after, window, cx);
+            }),
+            on(stay),
+            cx,
+        );
+        Some(
+            dialog
+                // Not until the pixels of the image are there.
+                .waiting(!can_save)
+                .other(t(cx, "edit-leave-discard"), on(Self::carry_out))
+                .aside(
+                    Button::new("edit-stay", t(cx, "edit-leave-stay"))
+                        .shortcut(t(cx, "shortcut-cancel"))
+                        .on_click(move |_, window, cx| press(window, cx)),
+                ),
+        )
+    }
+}

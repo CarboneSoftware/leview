@@ -213,6 +213,7 @@ impl RenderOnce for Button {
 enum Face {
     Icon(Icon),
     Text(SharedString),
+    Both(Icon, SharedString),
 }
 
 /// A button with only an icon, or a word. Its name is in the tooltip and in the accessibility tree.
@@ -230,6 +231,8 @@ pub struct IconButton {
     pressed: Option<bool>,
     expanded: Option<bool>,
     disabled: bool,
+    /// Why it is disabled.
+    reason: Option<SharedString>,
     unseen: bool,
     on_click: Option<ClickHandler>,
 }
@@ -245,6 +248,11 @@ impl IconButton {
         Self::with(id, Face::Text(text), label)
     }
 
+    /// One whose name is also seen.
+    pub fn named(id: &'static str, icon: Icon, label: SharedString) -> Self {
+        Self::with(id, Face::Both(icon, label.clone()), label)
+    }
+
     fn with(id: &'static str, face: Face, label: SharedString) -> Self {
         Self {
             id,
@@ -258,6 +266,7 @@ impl IconButton {
             pressed: None,
             expanded: None,
             disabled: false,
+            reason: None,
             unseen: false,
             on_click: None,
         }
@@ -316,6 +325,12 @@ impl IconButton {
         self
     }
 
+    /// Disables it and says why, in the place of its name and its keys.
+    pub fn impossible(mut self, reason: SharedString) -> Self {
+        self.reason = Some(reason);
+        self.disabled(true)
+    }
+
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -357,12 +372,23 @@ impl RenderOnce for IconButton {
         } else {
             (radius::CONTROL, 0.0)
         };
+        let leading = match &self.face {
+            Face::Both(name, _) => Some(*name),
+            Face::Icon(_) | Face::Text(_) => None,
+        };
+        let (tip, keys) = match self.reason.clone() {
+            Some(reason) => (reason, None),
+            None => (self.label.clone(), self.shortcut.clone()),
+        };
         let button = div()
             .id(self.id)
             .debug_selector(|| self.id.to_owned())
             .role(Role::Button)
             .accessibility_id(self.id)
-            .aria_label(self.label.clone())
+            .aria_label(self.label)
+            .when_some(self.reason, |button, reason| {
+                button.aria_description(reason)
+            })
             .relative()
             .flex()
             .flex_none()
@@ -370,12 +396,14 @@ impl RenderOnce for IconButton {
             .justify_center()
             .map(|button| match self.face {
                 Face::Icon(name) => button.size(px(side)).child(icon(name, image, look.text)),
-                Face::Text(text) => button
+                Face::Text(text) | Face::Both(_, text) => button
                     .h(px(side))
                     .px(px(space::S8))
+                    .gap(px(space::S8))
                     .text(BODY)
                     .text_color(look.text)
                     .whitespace_nowrap()
+                    .children(leading.map(|name| icon(name, image, look.text)))
                     .child(text),
             })
             .rounded(px(corner))
@@ -383,7 +411,7 @@ impl RenderOnce for IconButton {
             .border_color(look.border)
             .when_some(look.fill, |button, fill| button.bg(fill))
             .when(!self.unseen, |button| {
-                button.tooltip(Tooltip::builder(self.label, self.shortcut.clone()))
+                button.tooltip(Tooltip::builder(tip, keys))
             })
             .when_some(self.shortcut, |button, keys| button.aria_keyshortcuts(keys))
             .when_some(self.pressed, |button, pressed| {

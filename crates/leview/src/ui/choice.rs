@@ -27,6 +27,11 @@ const SWATCH_RING: f32 = MARK + 3.0;
 /// How much of the colours is seen while something else decides.
 const UNUSED: f32 = 0.45;
 
+/// Those of a tile, of the drawing in it and of the line of the drawing.
+const TILE_HEIGHT: f32 = 64.0;
+const SHAPE_HEIGHT: f32 = 20.0;
+const SHAPE_LINE: f32 = 1.5;
+
 type ChooseHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// The options of a group, and which one is chosen.
@@ -223,6 +228,123 @@ impl RenderOnce for Segments {
             .border_color(colours.line_strong)
             .rounded(px(radius::CONTROL))
             .bg(colours.raised)
+            .children(all.collect::<Vec<_>>())
+    }
+}
+
+/// A tile with a small drawing of a rectangle and a word.
+pub struct Tile {
+    pub id: &'static str,
+    pub label: SharedString,
+    /// Width and height of the drawing, in design pixels.
+    pub shape: [f32; 2],
+    pub is_dashed: bool,
+}
+
+/// Proportions to choose from, in rows.
+#[derive(IntoElement)]
+pub struct Tiles {
+    id: &'static str,
+    label: SharedString,
+    shapes: Vec<([f32; 2], bool)>,
+    columns: u16,
+    group: Group,
+}
+
+impl Tiles {
+    /// `columns` is how many there are in each row.
+    pub fn new(
+        id: &'static str,
+        label: SharedString,
+        tiles: Vec<Tile>,
+        columns: u16,
+        chosen: usize,
+        on_choose: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let shape = |tile: &Tile| (tile.shape, tile.is_dashed);
+        Self {
+            id,
+            label,
+            shapes: tiles.iter().map(shape).collect(),
+            columns,
+            group: Group {
+                options: tiles
+                    .into_iter()
+                    .map(|tile| (tile.id, tile.label))
+                    .collect(),
+                chosen: Some(chosen),
+                disabled: false,
+                on_choose: Rc::new(on_choose),
+            },
+        }
+    }
+}
+
+impl RenderOnce for Tiles {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Theme {
+            colours, accent, ..
+        } = Theme::of(cx);
+        let focus = focus_handle(self.id, TabOrder::Content, window, cx);
+        let options = self.group;
+        let all = self.shapes.into_iter().enumerate().map(|(place, shape)| {
+            let ([width, height], is_dashed) = shape;
+            let is_chosen = options.chosen == Some(place);
+            let (edge, text) = if is_chosen {
+                (accent.ui, accent.on_fill)
+            } else {
+                (colours.line_strong, colours.text)
+            };
+            let drawing = div()
+                .w(px(width))
+                .h(px(height))
+                .border(px(SHAPE_LINE))
+                .border_color(text)
+                .when(is_dashed, |shape| shape.border_dashed());
+            options
+                .option(place, &focus)
+                .flex_col()
+                .gap(px(space::S4))
+                .min_w_0()
+                .h(px(TILE_HEIGHT))
+                .border_1()
+                .border_color(edge)
+                .rounded(px(radius::CONTROL))
+                .whitespace_nowrap()
+                .text_color(text)
+                .text(if is_chosen { STRONG } else { BODY })
+                .map(|tile| {
+                    let [fill, hover, pressed] = if is_chosen {
+                        [accent.fill, accent.fill_hover, accent.fill_pressed]
+                    } else {
+                        [colours.raised, colours.hover, colours.pressed]
+                    };
+                    tile.bg(fill)
+                        .hover(|style| style.bg(hover))
+                        .active(|style| style.bg(pressed))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(SHAPE_HEIGHT))
+                        .child(drawing),
+                )
+                .child(options.options[place].1.clone())
+                .children(
+                    (place == options.stop())
+                        .then(|| {
+                            let ring = 1.0 + space::S4;
+                            let corner = radius::CONTROL + space::S4;
+                            focus_ring(&focus, ring, corner, window, cx)
+                        })
+                        .flatten(),
+                )
+        });
+        group(self.id, self.label)
+            .grid()
+            .grid_cols(self.columns)
+            .gap(px(space::S8))
             .children(all.collect::<Vec<_>>())
     }
 }

@@ -17,3 +17,6 @@ anyhow.workspace = true
 leview-win.workspace = true
 serde_json.workspace = true
 uiautomation = { workspace = true, features = ["screenshot"] }
+
+[dev-dependencies]
+image = { workspace = true, features = ["png"] }

@@ -9,6 +9,7 @@ use gpui::{
 use leview_core::viewport::{MAX_ZOOM, ZOOM_STEP};
 
 use super::media::MediaWindow;
+use super::more::separator;
 use crate::i18n::{t, t_with};
 use crate::ui::button::IconButton;
 use crate::ui::icon::Icon;
@@ -18,7 +19,6 @@ use crate::viewer::image::ImageView;
 
 const ZOOM_WIDTH: f32 = 140.0;
 const PERCENTAGE_WIDTH: f32 = 52.0;
-const SEPARATOR_HEIGHT: f32 = 20.0;
 /// In a narrower window, the zoom has only its buttons.
 const NARROW: f32 = 640.0;
 /// In one still narrower, there is no space between them.
@@ -134,15 +134,6 @@ pub fn bar(
                     .on_click(press(cx, |_, window, _| window.toggle_fullscreen())),
             )
         })
-}
-
-fn separator(cx: &App) -> impl IntoElement + use<> {
-    div()
-        .flex_none()
-        .w(px(1.0))
-        .h(px(SEPARATOR_HEIGHT))
-        .mx(px(space::S4))
-        .bg(Theme::of(cx).colours.line)
 }
 
 fn zoom(image: &Entity<ImageView>, cx: &App) -> impl IntoElement + use<> {

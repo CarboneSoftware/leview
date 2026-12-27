@@ -1,6 +1,7 @@
 //! The logic of Leview that needs neither Windows nor GPUI.
 
 pub mod colour;
+pub mod edit;
 mod error;
 pub mod facts;
 pub mod formats;

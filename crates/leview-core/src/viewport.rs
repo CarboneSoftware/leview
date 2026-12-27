@@ -46,6 +46,8 @@ impl Drawing {
 pub struct Viewport {
     picture: Size,
     stage: Size,
+    /// What is left free around the picture when all of it is seen.
+    margin: u32,
     mode: Mode,
     zoom: f64,
     /// Where the top left corner of the picture is.
@@ -58,6 +60,7 @@ impl Viewport {
         let mut this = Self {
             picture: picture.map(|side| side.max(1)),
             stage: stage.map(|side| side.max(1)),
+            margin: 0,
             mode: Mode::Whole,
             zoom: 1.0,
             origin: [0.0; 2],
@@ -66,8 +69,51 @@ impl Viewport {
         this
     }
 
+    /// The same with some room around it, for what is drawn over its edges.
+    pub fn with_margin(picture: Size, stage: Size, margin: u32) -> Self {
+        let mut this = Self {
+            margin,
+            ..Self::new(picture, stage)
+        };
+        this.show_whole();
+        this
+    }
+
     pub fn stage(&self) -> Size {
         self.stage
+    }
+
+    pub fn picture(&self) -> Size {
+        self.picture
+    }
+
+    /// The picture has another size, because it was edited. Its middle, or the part of it that is seen, stays where it is.
+    pub fn set_picture(&mut self, picture: Size) {
+        let picture = picture.map(|side| side.max(1));
+        if picture == self.picture {
+            return;
+        }
+        let middle = self.middle();
+        let seen = [0, 1].map(|axis| {
+            (middle[axis] - self.origin[axis]) / (f64::from(self.picture[axis]) * self.zoom)
+        });
+        self.picture = picture;
+        match self.mode {
+            Mode::Whole => self.show_whole(),
+            Mode::Fit => self.fit(),
+            Mode::Free => {
+                self.zoom = self.zoom.clamp(self.min_zoom(), MAX_ZOOM);
+                self.origin = [0, 1].map(|axis| {
+                    middle[axis] - seen[axis] * f64::from(self.picture[axis]) * self.zoom
+                });
+                self.limit();
+            }
+        }
+    }
+
+    /// Where a point of the picture is on the stage. The edges of the pixels are where [`Self::place`] draws them.
+    pub fn on_stage(&self, point: [f64; 2]) -> [f64; 2] {
+        [0, 1].map(|axis| (self.origin[axis] + 0.001).floor() + point[axis] * self.zoom)
     }
 
     /// 1 is 100 %.
@@ -110,7 +156,20 @@ impl Viewport {
         }
     }
 
-    fn show_whole(&mut self) {
+    /// Leaves another margin around the picture when all of it is seen.
+    pub fn set_margin(&mut self, margin: u32) {
+        if margin != self.margin {
+            self.margin = margin;
+            match self.mode {
+                Mode::Whole => self.show_whole(),
+                Mode::Fit => self.fit(),
+                Mode::Free => self.limit(),
+            }
+        }
+    }
+
+    /// All of it, and never larger than it is, as when it was opened.
+    pub fn show_whole(&mut self) {
         self.mode = Mode::Whole;
         self.zoom = self.whole_zoom();
         self.centre();
@@ -162,9 +221,10 @@ impl Viewport {
         let before = self.origin;
         for axis in 0..2 {
             let room = self.room(axis);
+            let margin = f64::from(self.margin);
             // Without a part out of the stage there is nowhere to go, except towards the middle.
             let (first, last) = if room < 0.0 {
-                (room, 0.0)
+                (room - margin, margin)
             } else {
                 (room / 2.0, room / 2.0)
             };
@@ -189,19 +249,49 @@ impl Viewport {
         self.scaled(self.seen(MARGIN))
     }
 
+    /// Only what is seen, for a picture that changes so fast that there is no time for the rest.
+    pub fn visible_drawing(&self) -> Drawing {
+        if self.is_cut() {
+            self.scaled(self.seen(0.0))
+        } else {
+            self.drawing()
+        }
+    }
+
+    /// The same with fewer pixels, if it has more than `most`. The graphics card stretches it.
+    pub fn rough_drawing(&self, most: f64) -> Drawing {
+        let drawing = self.visible_drawing();
+        let [width, height] = drawing.out.map(f64::from);
+        let times = (most / (width * height)).sqrt().min(1.0);
+        Drawing {
+            out: drawing.out.map(|side| scale(side, times)),
+            ..drawing
+        }
+    }
+
+    /// Whether a drawing has all that is seen now, and at least as many pixels for it as the other one.
+    pub fn is_shown_by(&self, drawing: Drawing, least: Drawing) -> bool {
+        let times = |drawing: Drawing| f64::from(drawing.out[0]) / f64::from(drawing.region[2]);
+        // Half a pixel is lost in each size.
+        contains(drawing.region, self.seen(0.0)) && times(drawing) >= times(least) * 0.99
+    }
+
+    /// Whether a drawing has the size it should have and all that is seen now.
+    pub fn is_covered_by(&self, drawing: Drawing) -> bool {
+        self.has(drawing, 0.0)
+    }
+
     /// Whether a drawing is still good: it has the size it should have, and what is around it is not about to
     /// be seen.
     pub fn is_served_by(&self, drawing: Drawing) -> bool {
+        self.has(drawing, MARGIN / 2.0)
+    }
+
+    fn has(&self, drawing: Drawing, margin: f64) -> bool {
         if drawing.region == Drawing::whole(self.picture, self.stage).region {
             return drawing.out == self.size();
         }
-        let [left, top, width, height] = self.seen(MARGIN / 2.0);
-        let [have_left, have_top, have_width, have_height] = drawing.region;
-        self.scaled(drawing.region) == drawing
-            && have_left <= left
-            && have_top <= top
-            && have_left + have_width >= left + width
-            && have_top + have_height >= top + height
+        self.scaled(drawing.region) == drawing && contains(drawing.region, self.seen(margin))
     }
 
     /// Where a drawing goes: left, top, width and height. One that still has the size of another zoom is
@@ -228,7 +318,7 @@ impl Viewport {
     fn size(&self) -> Size {
         if is_same(self.zoom, self.whole_zoom()) {
             // Exactly what the worker draws when it opens it.
-            return fitted(self.picture, self.stage);
+            return fitted(self.picture, self.room_inside());
         }
         self.picture.map(|side| scale(side, self.zoom))
     }
@@ -259,9 +349,16 @@ impl Viewport {
     }
 
     fn fit_zoom(&self) -> f64 {
+        let room = self.room_inside();
         let [across, down] =
-            [0, 1].map(|axis| f64::from(self.stage[axis]) / f64::from(self.picture[axis]));
+            [0, 1].map(|axis| f64::from(room[axis]) / f64::from(self.picture[axis]));
         across.min(down).min(MAX_ZOOM)
+    }
+
+    /// The stage without its margin.
+    fn room_inside(&self) -> Size {
+        self.stage
+            .map(|side| side.saturating_sub(2 * self.margin).max(1))
     }
 
     fn centre(&mut self) {
@@ -284,6 +381,14 @@ impl Viewport {
             self.origin[axis] = self.origin[axis].clamp(edge.min(other), edge.max(other));
         }
     }
+}
+
+/// Whether all of a part of the picture is in another one.
+fn contains(one: [u32; 4], [left, top, width, height]: [u32; 4]) -> bool {
+    one[0] <= left
+        && one[1] <= top
+        && one[0] + one[2] >= left + width
+        && one[1] + one[3] >= top + height
 }
 
 fn scale(side: u32, zoom: f64) -> u32 {
@@ -476,5 +581,67 @@ mod tests {
                 assert!(view.is_served_by(view.drawing()), "{view:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_margin_stays_free_around_the_whole_picture() {
+        let mut view = Viewport::with_margin(PHOTO, STAGE, 24);
+        assert_eq!(view.drawing().out, [875, 656]);
+        assert_eq!(view.place(view.drawing())[1], 24.0);
+        assert!(view.is_fitted() && !view.is_cut());
+        assert_near(
+            view.on_stage([0.0, 3000.0]),
+            [202.0, 680.0],
+            "the bottom left corner",
+        );
+        // Its corners can also be seen with some room around them when it is larger than the stage.
+        view.zoom_to(1.0, view.middle());
+        view.pan([9e9, 9e9]);
+        assert_eq!(view.origin, [24.0, 24.0]);
+        view.pan([-9e9, -9e9]);
+        assert_eq!(view.on_stage([4000.0, 3000.0]), [1256.0, 680.0]);
+        view.show_whole();
+        assert_eq!(view.drawing().out, [875, 656]);
+        view.set_margin(0);
+        assert_eq!(view, Viewport::new(PHOTO, STAGE));
+    }
+
+    #[test]
+    fn a_picture_that_changes_fast_is_drawn_without_its_margin() {
+        let mut view = Viewport::new(PHOTO, STAGE);
+        assert_eq!(view.visible_drawing(), view.drawing());
+        view.zoom_to(1.0, view.middle());
+        let visible = view.visible_drawing();
+        assert_eq!(visible.out, STAGE);
+        assert!(view.is_covered_by(visible) && !view.is_served_by(visible));
+        assert!(view.is_covered_by(view.drawing()) && view.is_served_by(view.drawing()));
+        let rough = view.rough_drawing(90_112.0);
+        assert_eq!(rough.region, visible.region);
+        assert_eq!(rough.out, [405, 223]);
+        assert!(view.is_shown_by(rough, rough) && !view.is_covered_by(rough));
+        assert!(view.is_shown_by(visible, rough) && !view.is_shown_by(rough, visible));
+        assert_eq!(view.rough_drawing(9e9), visible);
+        view.pan([-10.0, 0.0]);
+        assert!(!view.is_covered_by(visible) && !view.is_shown_by(rough, rough));
+    }
+
+    #[test]
+    fn another_picture_takes_the_place_of_the_one_before() {
+        let mut view = Viewport::new(PHOTO, STAGE);
+        view.set_picture([3000, 4000]);
+        assert_eq!(view, Viewport::new([3000, 4000], STAGE));
+        view.fit();
+        view.set_picture([100, 100]);
+        assert!(view.is_fitted());
+
+        // What was seen of it stays in the middle.
+        let mut view = Viewport::new(PHOTO, STAGE);
+        view.zoom_to(1.0, [300.0, 200.0]);
+        let before = point(&view, view.middle());
+        view.set_picture([3800, 2850]);
+        assert_eq!(view.zoom(), 1.0);
+        assert_near(point(&view, view.middle()), before, "the middle");
+        view.set_picture([10, 10]);
+        assert!(!view.is_cut());
     }
 }

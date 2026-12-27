@@ -16,6 +16,7 @@ use std::sync::Arc;
 use common::saving::{Order, Saved, Saver, Target, follow};
 use common::{Confined, STAGE, fixture, mark, names, next_frame, sample, wait, worker};
 use leview_core::ErrorKind;
+use leview_core::edit::EditDoc;
 use leview_core::formats::FormatId;
 use leview_core::ipc::{Attached, Unseen};
 use leview_core::picture::Size;
@@ -49,6 +50,7 @@ impl Original {
     fn order(&self, format: FormatId, size: Size) -> Order {
         Order {
             picture: Arc::new(wait(self.worker.picture(None)).unwrap()),
+            edit: EditDoc::default(),
             options: options(format, size),
             metadata: wait(self.worker.export_metadata(size)).unwrap(),
         }

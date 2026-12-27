@@ -47,9 +47,11 @@ use crate::viewer::file_error::{file_error, file_name};
 use crate::viewer::image::{ImageSource, ImageView, LOADING_DELAY, loading, whole_stage};
 use crate::workers::{Opened, Pending};
 
+mod edit;
 mod files;
 mod save;
 
+use edit::{Editing, Intent};
 use files::Deletion;
 use save::Saving;
 
@@ -67,7 +69,8 @@ gpui::actions!(
         CopyFile,
         DeleteFile,
         ShowInFolder,
-        SaveAs
+        SaveAs,
+        EditFile
     ]
 );
 
@@ -90,6 +93,7 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("pageup", Previous, Some(FILE)),
         KeyBinding::new("pagedown", Next, Some(FILE)),
         KeyBinding::new("i", ShowInformation, Some(FILE)),
+        KeyBinding::new("e", EditFile, view),
         KeyBinding::new("ctrl-c", CopyFile, Some(&copy)),
         KeyBinding::new("ctrl-s", SaveAs, Some(&delete)),
         KeyBinding::new("delete", DeleteFile, Some(&delete)),
@@ -220,6 +224,8 @@ pub struct MediaWindow {
     question: Option<Question>,
     deletion: Option<Deletion>,
     saving: Option<Saving>,
+    /// The image is being edited, over its view.
+    editing: Option<Editing>,
     offer: Option<Offer>,
     /// What happened with a file that the user did something with.
     notice: Entity<FileNotice>,
@@ -314,7 +320,8 @@ impl MediaWindow {
             if let Some(focus) = this.dialog_focus().cloned() {
                 window.focus(&focus, cx);
             } else if this.player().is_none() && this.music().is_none() {
-                window.focus(&this.focus, cx);
+                let focus = this.view_focus(cx);
+                window.focus(&focus, cx);
             }
         })
         .detach();
@@ -333,6 +340,7 @@ impl MediaWindow {
             question: None,
             deletion: None,
             saving: None,
+            editing: None,
             offer: None,
             notice: cx.new(|_| FileNotice::default()),
             copying: None,
@@ -525,6 +533,9 @@ impl MediaWindow {
             if let Some(saving) = &self.saving {
                 return Some(saving.dialog.clone().into_any_element());
             }
+            if let Some(leaving) = self.leaving_dialog(cx) {
+                return Some(leaving.into_any_element());
+            }
             let deletion = self.deletion_dialog(cx);
             let dialog = deletion.or_else(|| self.offer(window, cx));
             return dialog.map(IntoElement::into_any_element);
@@ -557,6 +568,7 @@ impl MediaWindow {
     /// Shows a file in this window, instead of the start screen.
     pub fn show(&mut self, file: Opening, window: &mut Window, cx: &mut Context<Self>) {
         let Opening { path, early, songs } = file;
+        self.editing = None;
         self.say(None, cx);
         // The control that had the focus is gone.
         window.focus(&self.focus, cx);
@@ -930,7 +942,7 @@ impl MediaWindow {
 
     fn turn_info(&mut self, _: &ShowInformation, window: &mut Window, cx: &mut Context<Self>) {
         // It would open where nobody sees it.
-        if !info::is_seen(window) {
+        if !info::is_seen(window) || self.editing.is_some() {
             return;
         }
         if self.info.is_some() {
@@ -959,6 +971,9 @@ impl MediaWindow {
 
     /// The focus of what is on screen.
     fn view_focus(&self, cx: &App) -> FocusHandle {
+        if let Some(editing) = &self.editing {
+            return editing.focus(cx);
+        }
         match self.file.as_ref().map(|file| &file.view) {
             Some(View::Player { view, .. }) => view.read(cx).focus().clone(),
             Some(View::Music { view, .. }) => view.read(cx).focus().clone(),
@@ -970,6 +985,9 @@ impl MediaWindow {
     pub fn browse(&mut self, steps: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving.is_some() || self.deletion.as_ref().is_some_and(Deletion::is_working) {
             return;
+        }
+        if self.editing.is_some() {
+            return self.finish_editing(Intent::Browse(steps), window, cx);
         }
         // Nobody asks about a file that is not on screen any more.
         self.deletion = None;
@@ -1132,8 +1150,8 @@ impl MediaWindow {
     }
 
     fn full_screen(&mut self, _: &FullScreen, window: &mut Window, _: &mut Context<Self>) {
-        // Out of it, an error would have no bars.
-        if window.is_fullscreen() || self.image().is_some() {
+        // Out of it, an error would have no bars. An editor needs its own.
+        if self.editing.is_none() && (window.is_fullscreen() || self.image().is_some()) {
             window.toggle_fullscreen();
         }
     }
@@ -1212,6 +1230,9 @@ impl Render for MediaWindow {
             let frame = WindowFrame::new(bar, body);
             return self.whole(frame, window, cx);
         };
+        if let Some(editing) = &self.editing {
+            return self.whole(editing.editor.clone(), window, cx);
+        }
         let is_late = file.change.as_ref().is_some_and(|change| change.late);
         let view: AnyElement = match &file.view {
             View::Player { view, .. } => return self.whole(view.clone(), window, cx),
@@ -1260,6 +1281,7 @@ impl Render for MediaWindow {
         let info = info::button(&self.focus, is_open, cx).disabled(!self.has_info() && !is_open);
         let acts = Acts {
             view: &self.focus,
+            edit: self.edit_button(cx),
             info,
             more: &self.more,
             edits,
@@ -1280,6 +1302,8 @@ impl MediaWindow {
     /// What every window answers to, around what it shows.
     fn whole(&self, content: impl IntoElement, window: &Window, cx: &mut Context<Self>) -> Div {
         let context = match self.file.as_ref().map(|file| &file.view) {
+            // It has its own keys.
+            _ if self.editing.is_some() => None,
             None => None,
             Some(View::Player { .. } | View::Music { .. }) => Some(FILE.to_owned()),
             Some(_) => Some(format!("{FILE} {VIEWER}")),
@@ -1329,6 +1353,7 @@ impl MediaWindow {
                     .on_action(cx.listener(Self::copy_file))
                     .on_action(cx.listener(Self::delete_file))
                     .on_action(cx.listener(Self::save_as))
+                    .on_action(cx.listener(Self::edit_file))
                     .on_action(cx.listener(Self::show_in_folder))
             })
             .on_action(cx.listener(Self::leave_full_screen))
@@ -1367,6 +1392,8 @@ fn held_files_end(cx: &mut Context<MediaWindow>) -> impl IntoElement {
     .absolute()
 }
 
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 mod file_tests;
 #[cfg(test)]

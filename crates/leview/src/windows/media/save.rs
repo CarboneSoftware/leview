@@ -1,7 +1,11 @@
 //! "Save as": the image of the window is saved from it, and the window then shows what was saved (FR-18).
 
-use gpui::{App, AppContext, Context, Entity, FocusHandle, Subscription, Window};
+use std::path::Path;
 
+use gpui::{App, AppContext, Context, Entity, FocusHandle, SharedString, Subscription, Window};
+use leview_core::ipc::ImageInfo;
+
+use super::edit::Intent;
 use super::{MediaWindow, SaveAs};
 use crate::editor::save_dialog::{SaveDialog, SaveEvent, Subject};
 use crate::opening::Opening;
@@ -14,6 +18,8 @@ pub(super) struct Saving {
     pub(super) focus: FocusHandle,
     /// The animation was playing, and goes on if nothing is saved.
     was_playing: bool,
+    /// What the user wanted to do when asked about the edits.
+    after: Option<Intent>,
     _events: Subscription,
 }
 
@@ -26,8 +32,10 @@ impl MediaWindow {
         ) else {
             return;
         };
-        self.say(None, cx);
-        self.held_files = None;
+        // The editor says itself what there is to save.
+        if self.editing.is_some() {
+            return;
+        }
         // The frame that is saved is the one that the user goes on seeing.
         let was_playing = image.read(cx).is_playing() == Some(true);
         if was_playing {
@@ -40,10 +48,59 @@ impl MediaWindow {
             file: image.file(),
             size: [info.width, info.height],
             info,
-            is_edited: false,
+            edited: None,
             frame: image.frame(),
             images,
         };
+        self.open_saving(subject, was_playing, None, window, cx);
+    }
+
+    /// Saves what the editor has. `after` is what the user wanted to do when asked about the edits.
+    pub(super) fn save_edits(
+        &mut self,
+        after: Option<Intent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(path), Some(image), Some(images), Some(editing)) = (
+            self.file_at_hand(cx),
+            self.image().cloned(),
+            self.images.clone(),
+            &self.editing,
+        ) else {
+            return;
+        };
+        let editor = editing.editor.clone();
+        let Some((edited, size)) = editor.update(cx, |editor, cx| editor.take_edits(cx)) else {
+            return;
+        };
+        let image = image.read(cx);
+        let info = ImageInfo {
+            has_alpha: edited.picture.has_alpha,
+            ..image.info().clone()
+        };
+        let subject = Subject {
+            path,
+            file: image.file(),
+            size,
+            info,
+            edited: Some(edited),
+            frame: None,
+            images,
+        };
+        self.open_saving(subject, false, after, window, cx);
+    }
+
+    fn open_saving(
+        &mut self,
+        subject: Subject,
+        was_playing: bool,
+        after: Option<Intent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.say(None, cx);
+        self.held_files = None;
         let dialog = cx.new(|cx| SaveDialog::new(subject, window, cx));
         let events = cx.subscribe_in(&dialog, window, |this, _, event, window, cx| match event {
             SaveEvent::Closed => this.leave_saving(window, cx),
@@ -53,24 +110,50 @@ impl MediaWindow {
                 is_copy,
                 leftover,
             } => {
-                this.saving = None;
-                this.show(Opening::from(path.clone()), window, cx);
+                let after = this.saving.take().and_then(|saving| saving.after);
                 let leftover = leftover.as_deref().map(file_name);
-                let said = if *is_copy {
-                    Said::Saved(leftover)
-                } else {
-                    Said::Replaced(file_name(path), leftover)
-                };
-                this.say(Some(said), cx);
+                this.go_on_after_saving(path, *is_copy, leftover, after, window, cx);
             }
         });
         self.saving = Some(Saving {
             focus: dialog.read(cx).focus().clone(),
             dialog,
             was_playing,
+            after,
             _events: events,
         });
         cx.notify();
+    }
+
+    /// Does what the user wanted before being asked about the edits or, if it was nothing else, shows what was saved.
+    fn go_on_after_saving(
+        &mut self,
+        path: &Path,
+        is_copy: bool,
+        leftover: Option<SharedString>,
+        after: Option<Intent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let said = |copy: fn(Option<SharedString>) -> Said| {
+            if is_copy {
+                copy(leftover.clone())
+            } else {
+                Said::Replaced(file_name(path), leftover.clone())
+            }
+        };
+        match after {
+            // Nobody would see what has to be said of the old file.
+            Some(Intent::Close) if leftover.is_none() => window.remove_window(),
+            Some(Intent::Browse(steps)) if self.can_browse(steps) => {
+                self.carry_out(Intent::Browse(steps), window, cx);
+                self.say(Some(said(Said::SavedBefore)), cx);
+            }
+            _ => {
+                self.show(Opening::from(path.to_owned()), window, cx);
+                self.say(Some(said(Said::Saved)), cx);
+            }
+        }
     }
 
     fn leave_saving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -87,13 +170,21 @@ impl MediaWindow {
         cx.notify();
     }
 
-    /// Whether the window can close now. If it is saving, the user is asked first (BR-08).
+    /// Whether the window can close now. If it is saving, or has edits that are not saved, the user is asked first (BR-08).
     pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(saving) = &self.saving else {
+        if let Some(saving) = &self.saving {
+            let dialog = saving.dialog.clone();
+            if !dialog.update(cx, |dialog, cx| dialog.may_close(window, cx)) {
+                return false;
+            }
+        }
+        if !self.has_edits(cx) {
             return true;
-        };
-        let dialog = saving.dialog.clone();
-        dialog.update(cx, |dialog, cx| dialog.may_close(window, cx))
+        }
+        // The question takes the place of the dialog that was saving them.
+        self.saving = None;
+        self.finish_editing(Intent::Close, window, cx);
+        false
     }
 
     /// Asks before the window closes, however the user closes it.

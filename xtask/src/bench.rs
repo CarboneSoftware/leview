@@ -10,10 +10,12 @@ use anyhow::{Context, bail};
 use leview_win::process::{children, memory};
 use leview_win::sandbox::Trial;
 use serde::Deserialize;
-use uiautomation::UIAutomation;
-use uiautomation::patterns::UIInvokePattern;
-use uiautomation::types::{TreeScope, UIProperty};
+use uiautomation::patterns::{
+    UIInvokePattern, UIRangeValuePattern, UITogglePattern, UIWindowPattern,
+};
+use uiautomation::types::{TreeScope, UIProperty, WindowVisualState};
 use uiautomation::variants::Variant;
+use uiautomation::{UIAutomation, UIElement};
 
 use crate::{fixtures, folders, songs, videos};
 
@@ -36,6 +38,12 @@ const FIRST_SOUND_MS: f64 = 1000.0;
 const AUDIO_MEMORY_MB: f64 = 100.0;
 /// P04/AC-1.
 const CHANGE_MS: f64 = 200.0;
+/// P12/AC-1.
+const FOLLOW_MS: f64 = 100.0;
+/// Between two changes of a slider.
+const STILL: Duration = Duration::from_millis(200);
+/// Changes of a slider while a hand moves it.
+const MANY: usize = 120;
 /// From here on, a video uses all the memory that it is going to use.
 const STEADY: Duration = Duration::from_secs(10);
 
@@ -273,6 +281,71 @@ pub fn browse() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Time from each change of a slider of the editor until the image of 12 megapixels on screen has it, or a later one: with
+/// the first size of the window and with all the screen, with the whole image and with its own size, one change after
+/// another and as many as a hand makes. The sliders are moved as a screen reader does, without the pointer. Nothing is
+/// saved.
+pub fn edit() -> anyhow::Result<()> {
+    fixtures::run()?;
+    let _trial = build()?;
+    println!("\nThis opens a window of Leview, for a minute and a half. Do not use the computer.");
+
+    let leview = Leview::start(&fixtures::folder().join("image/photo-12mp.jpg"))?;
+    leview.wait_for_images(1)?;
+    thread::sleep(SETTLE);
+    let asked = now_us();
+    leview.press("edit")?;
+    let ready = (leview.wait_for("edit_ready", 1)?.t_us - asked) as f64 / 1000.0;
+
+    println!("\nImage of 12 megapixels, {RUNS} changes one by one and {MANY} together.");
+    let mut is_met = true;
+    let mut memory = Vec::new();
+    for state in [WindowVisualState::Normal, WindowVisualState::Maximized] {
+        let window: UIWindowPattern = leview.window(&UIAutomation::new()?)?.get_pattern()?;
+        window.set_window_visual_state(state)?;
+        thread::sleep(SETTLE);
+        leview.press("fit")?;
+        for is_whole in [true, false] {
+            while !is_whole && leview.zoom()? < 100 {
+                leview.press("zoom-in")?;
+                thread::sleep(STILL);
+            }
+            thread::sleep(SETTLE);
+            let [width, height] = ["edit_stage_width", "edit_stage_height"]
+                .map(|side| leview.last(side).unwrap_or_default());
+            println!(
+                "\nStage of {width} x {height} pixels, image at {} %",
+                leview.zoom()?
+            );
+            for (name, tool, slider, most) in [
+                ("Colours", "tool-adjust", "adjust-contrast", 80.0),
+                ("Angle", "tool-rotate", "edit-tilt", 200.0),
+            ] {
+                leview
+                    .control(tool)?
+                    .get_pattern::<UITogglePattern>()?
+                    .toggle()?;
+                thread::sleep(SETTLE);
+                for (way, count, pause) in [
+                    ("one by one", RUNS, STILL),
+                    ("together", MANY, Duration::from_millis(1)),
+                ] {
+                    let times = leview.follow(slider, most, count, pause)?;
+                    is_met &= report_all(&format!("{name}, {way}"), times, FOLLOW_MS);
+                }
+            }
+        }
+        memory.push(leview.private_memory()? >> 20);
+    }
+    println!(
+        "\nReady to be edited in {ready:.0} ms. Private memory of all its processes, with each window: {memory:?} MB (no target)"
+    );
+    if !is_met {
+        bail!("a target is not met");
+    }
+    Ok(())
+}
+
 fn program() -> PathBuf {
     crate::root().join("target/release/leview.exe")
 }
@@ -301,6 +374,19 @@ fn report(name: &str, mut values: Vec<f64>, target: f64, unit: &str) -> bool {
         values[values.len() - 1]
     );
     median < target
+}
+
+/// Prints the median, what almost all of them are under, and the slowest one. It says whether the first two are under the
+/// target.
+fn report_all(name: &str, mut values: Vec<f64>, target: f64) -> bool {
+    values.sort_by(f64::total_cmp);
+    let at = |part: f64| values[((values.len() - 1) as f64 * part).round() as usize];
+    let (median, most) = (at(0.5), at(0.95));
+    println!(
+        "  {name:22} median {median:4.0} ms, 95 % under {most:4.0} ms, slowest {:4.0} ms (target: less than {target:.0})",
+        at(1.0)
+    );
+    median < target && most < target
 }
 
 /// A temporary folder, which ends with this value.
@@ -397,31 +483,102 @@ impl Leview {
         bail!("{name} did not happen")
     }
 
-    /// The button that goes to the next file. The window makes what UI Automation sees when it is first asked
-    /// for it.
+    /// The last number that was said with this name.
+    fn last(&self, name: &str) -> Option<u64> {
+        let mut events = self.events().into_iter();
+        let last = events.rfind(|event| event.event == name)?;
+        last.detail.parse().ok()
+    }
+
+    /// Presses a button as a screen reader does.
+    fn press(&self, id: &str) -> anyhow::Result<()> {
+        Ok(self
+            .control(id)?
+            .get_pattern::<UIInvokePattern>()?
+            .invoke()?)
+    }
+
+    /// The zoom of the image that is edited, as it is written.
+    fn zoom(&self) -> anyhow::Result<u32> {
+        let text = self.control("zoom-level")?.get_name()?;
+        let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+        digits.parse().with_context(|| format!("the zoom {text}"))
+    }
+
+    /// Moves a slider of the editor so many times, up to `most`, and says how long each change took to be on screen, in
+    /// milliseconds. If a later one was there first, that is what counts.
+    fn follow(
+        &self,
+        slider: &str,
+        most: f64,
+        count: usize,
+        pause: Duration,
+    ) -> anyhow::Result<Vec<f64>> {
+        let before = self.last("edit_input").unwrap_or_default();
+        let slider: UIRangeValuePattern = self.control(slider)?.get_pattern()?;
+        for step in 1..=count {
+            // From a side to the other one, so that all of them change something.
+            let side = if step % 2 == 0 { 1.0 } else { -1.0 };
+            slider.set_value((side * most * step as f64 / count as f64).round())?;
+            thread::sleep(pause);
+        }
+        let start = Instant::now();
+        while self.last("edit_response") < self.last("edit_input") {
+            if start.elapsed() > PATIENCE {
+                bail!("the image does not follow the slider");
+            }
+            thread::sleep(STILL);
+        }
+        let events = self.events();
+        let of = |name: &str| -> Vec<(u64, u64)> {
+            let events = events.iter().filter(|event| event.event == name);
+            let number = |event: &Event| Some((event.detail.parse().ok()?, event.t_us));
+            events.filter_map(number).collect()
+        };
+        let responses = of("edit_response");
+        let mut times = Vec::new();
+        for (number, asked) in of("edit_input") {
+            let shown = responses.iter().find(|(shown, _)| *shown >= number);
+            if let Some((_, shown)) = shown.filter(|_| number > before) {
+                times.push((shown - asked) as f64 / 1000.0);
+            }
+        }
+        if times.len() < count / 2 {
+            bail!("only {} of {count} changes were heard", times.len());
+        }
+        Ok(times)
+    }
+
+    /// The button that goes to the next file.
     fn next_button(&self) -> anyhow::Result<UIInvokePattern> {
+        Ok(self.control("next")?.get_pattern()?)
+    }
+
+    /// A control. The window makes what UI Automation sees when it is first asked for it.
+    fn control(&self, id: &str) -> anyhow::Result<UIElement> {
         let automation = UIAutomation::new()?;
         let start = Instant::now();
         loop {
-            match self.find_next_button(&automation) {
+            match self.find_control(&automation, id) {
                 Err(_) if start.elapsed() < PATIENCE => thread::sleep(Duration::from_millis(50)),
-                found => return found.context("the button Next"),
+                found => return found.with_context(|| format!("the control {id}")),
             }
         }
     }
 
-    fn find_next_button(&self, automation: &UIAutomation) -> anyhow::Result<UIInvokePattern> {
-        let is = |property, value| automation.create_property_condition(property, value, None);
-        let process = i32::try_from(self.first.id())?;
-        let window = automation.get_root_element()?.find_first(
-            TreeScope::Children,
-            &is(UIProperty::ProcessId, Variant::from(process))?,
-        )?;
-        let button = window.find_first(
-            TreeScope::Descendants,
-            &is(UIProperty::AutomationId, Variant::from("next"))?,
-        )?;
-        Ok(button.get_pattern()?)
+    fn window(&self, automation: &UIAutomation) -> anyhow::Result<UIElement> {
+        let process = Variant::from(i32::try_from(self.first.id())?);
+        let is = automation.create_property_condition(UIProperty::ProcessId, process, None)?;
+        Ok(automation
+            .get_root_element()?
+            .find_first(TreeScope::Children, &is)?)
+    }
+
+    fn find_control(&self, automation: &UIAutomation, id: &str) -> anyhow::Result<UIElement> {
+        let id = Variant::from(id);
+        let id = automation.create_property_condition(UIProperty::AutomationId, id, None)?;
+        let window = self.window(automation)?;
+        Ok(window.find_first(TreeScope::Descendants, &id)?)
     }
 
     /// That of the first process and of all those that it started and that Windows says are running.

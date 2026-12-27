@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use futures_channel::oneshot;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, HitboxBehavior,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollDelta, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas, checkerboard, div,
-    fill, point, px, relative, rgb, size, text,
+    App, Context, CursorStyle, DispatchPhase, HitboxBehavior, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PinchEvent, Pixels,
+    Point, Render, RenderImage, Role, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, canvas, div, point, px, relative, rgb, size,
+    text,
 };
 use image::{Frame, RgbaImage};
 use leview_core::ipc::{ExportMetadata, ImageInfo};
@@ -24,6 +24,7 @@ use leview_win::file::FileId;
 use crate::i18n::t;
 use crate::opening::received;
 use crate::ui::tokens::{Theme, radius, size as sizes, space};
+use crate::viewer::paint::{Drawn, Painted};
 use crate::workers::{self, Frames, ImageWorker, Opened, Pending, Whole};
 
 /// A file that takes less than this shows nothing in the meantime, so that the text does not blink.
@@ -32,8 +33,6 @@ const LOADING_WIDTH: f32 = 240.0;
 /// The line under the text and the thicker part of it.
 const RAIL: f32 = 2.0;
 const RAIL_MARK: f32 = 4.0;
-/// Side of a cell of the grid behind a transparent image, in design pixels.
-const GRID_CELL: f32 = 12.0;
 /// Behind an image in full screen there is black in both themes.
 const BLACK: u32 = 0x000000;
 
@@ -42,7 +41,7 @@ const NOTCH_LINES: f32 = 3.0;
 /// The movement of two fingers over a touchpad that is worth a line, in design pixels.
 const LINE: f32 = 20.0;
 /// Part of the stage that Ctrl and an arrow move.
-const PAN: f64 = 0.125;
+pub const PAN: f64 = 0.125;
 /// The largest frames of an animation, in real pixels: they are not drawn again for each zoom.
 const FRAME: Size = [2560, 1440];
 
@@ -335,6 +334,11 @@ impl ImageView {
         &self.info
     }
 
+    /// All of it, as it is on screen.
+    pub fn whole(&self) -> (Arc<RenderImage>, Drawing) {
+        (self.base.pixels.clone(), self.base.drawing)
+    }
+
     pub fn file(&self) -> FileId {
         self.file
     }
@@ -389,10 +393,7 @@ impl ImageView {
     }
 
     fn turn_wheel(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
-        let notches = match event.delta {
-            ScrollDelta::Lines(lines) => lines.y / NOTCH_LINES,
-            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / LINE / NOTCH_LINES,
-        };
+        let notches = notches(event);
         // Two fingers can also move only to one side.
         if notches != 0.0 {
             self.zoom_over(ZOOM_STEP.powf(notches.into()), event.position, window, cx);
@@ -439,7 +440,11 @@ impl ImageView {
     fn paint(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let layer = |layer: &Layer| {
             let place = self.viewport.place(layer.drawing);
-            (layer.pixels.clone(), place, layer.drawing.out)
+            Painted {
+                pixels: layer.pixels.clone(),
+                place,
+                out: layer.drawing.out,
+            }
         };
         let base = layer(&self.base);
         let detail = self.detail.as_ref().map(layer);
@@ -449,32 +454,12 @@ impl ImageView {
         canvas(
             |stage, window, _| window.insert_hitbox(stage, HitboxBehavior::Normal),
             move |stage, over, window, _| {
-                let scale = window.scale_factor();
-                let on_screen = |[left, top, width, height]: [f64; 4]| {
-                    let start = |stage: Pixels, side: f64| {
-                        px(((f32::from(stage) * scale).round() + side as f32) / scale)
-                    };
-                    Bounds::new(
-                        point(start(stage.origin.x, left), start(stage.origin.y, top)),
-                        size(px(width as f32 / scale), px(height as f32 / scale)),
-                    )
+                let drawn = Drawn {
+                    base: Some(base),
+                    detail,
+                    is_transparent: transparent,
                 };
-                let place = on_screen(base.1).intersect(&stage);
-                if transparent {
-                    window.paint_quad(fill(place, colours.check_a));
-                    let cell = GRID_CELL * scale;
-                    window.paint_quad(fill(place, checkerboard(colours.check_b, cell)));
-                }
-                // One over another, what is transparent in both would be seen twice.
-                let covered = detail
-                    .as_ref()
-                    .map(|(_, place, _)| on_screen(*place).intersect(&stage));
-                for part in around(place, covered) {
-                    paint_layer(&base, &on_screen, part, window);
-                }
-                if let Some((detail, covered)) = detail.as_ref().zip(covered) {
-                    paint_layer(detail, &on_screen, covered, window);
-                }
+                drawn.paint(stage, colours, window);
 
                 // As the wheel. `on_pinch` does nothing after a key, until the pointer moves.
                 let pinched = this.clone();
@@ -510,51 +495,12 @@ fn next_time(due: Instant, now: Instant, delay: Duration) -> Instant {
     (if is_late { now } else { due }) + delay
 }
 
-fn paint_layer(
-    (pixels, place, out): &(Arc<RenderImage>, [f64; 4], Size),
-    on_screen: &impl Fn([f64; 4]) -> Bounds<Pixels>,
-    part: Bounds<Pixels>,
-    window: &mut Window,
-) {
-    // The border of the pixels goes out of the place of the image.
-    let [left, top, width, height] = *place;
-    let [across, down] = [width / f64::from(out[0]), height / f64::from(out[1])];
-    let whole = on_screen([
-        left - across,
-        top - down,
-        width + 2.0 * across,
-        height + 2.0 * down,
-    ]);
-    let mask = Some(ContentMask { bounds: part });
-    let painted = window.with_content_mask(mask, |window| {
-        window.paint_image(whole, whole, Corners::default(), pixels.clone(), 0, false)
-    });
-    if let Err(error) = painted {
-        trace::failure("paint_failed", &error);
+/// How many notches a wheel has turned, or two fingers are worth.
+pub fn notches(event: &ScrollEvent) -> f32 {
+    match event.delta {
+        ScrollDelta::Lines(lines) => lines.y / NOTCH_LINES,
+        ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / LINE / NOTCH_LINES,
     }
-}
-
-/// The parts of `whole` that `covered` leaves in sight: above, below, at the left and at the right.
-fn around(
-    whole: Bounds<Pixels>,
-    covered: Option<Bounds<Pixels>>,
-) -> impl Iterator<Item = Bounds<Pixels>> {
-    let parts = match covered.map(|covered| covered.intersect(&whole)) {
-        Some(hole) if hole.size.width > px(0.0) && hole.size.height > px(0.0) => {
-            let (left, top) = (whole.left(), whole.top());
-            let (right, bottom) = (whole.right(), whole.bottom());
-            vec![
-                Bounds::from_corners(point(left, top), point(right, hole.top())),
-                Bounds::from_corners(point(left, hole.bottom()), point(right, bottom)),
-                Bounds::from_corners(point(left, hole.top()), point(hole.left(), hole.bottom())),
-                Bounds::from_corners(point(hole.right(), hole.top()), point(right, hole.bottom())),
-            ]
-        }
-        _ => vec![whole],
-    };
-    parts
-        .into_iter()
-        .filter(|part| part.size.width > px(0.0) && part.size.height > px(0.0))
 }
 
 /// Pixels for GPUI, which takes blue, green and red in the place of red, green and blue. It copies nothing.
@@ -696,6 +642,8 @@ pub mod testing {
         pub picture_failure: Option<ErrorKind>,
         /// Whether something can be seen through the picture that is saved, if it is not as in the file.
         pub picture_alpha: Option<bool>,
+        /// The size of the pictures, if they are not a single pixel.
+        pub picture_size: Option<Size>,
         /// The pictures do not arrive until this is empty.
         pub hold_pictures: bool,
         pub waiting_pictures: Vec<oneshot::Sender<Result<workers::Picture, Error>>>,
@@ -742,7 +690,9 @@ pub mod testing {
             let kind = serde_json::from_value(serde_json::Value::from(name)).unwrap();
             return Err(Error::new(kind, "a test"));
         };
-        let [width, height] = [width, height].map(|side| side.parse().unwrap());
+        // Those of a copy have something after them.
+        let number = |side: &str| side.split(' ').next().unwrap().parse().unwrap();
+        let [width, height] = [width, height].map(number);
         let rendered = fitted([width, height], fit);
         Ok(Opened {
             info: ImageInfo {
@@ -857,10 +807,11 @@ pub mod testing {
 
     fn picture_for_saving(asked: &Asked) -> workers::Picture {
         let of_file = asked.info.as_ref().is_some_and(|info| info.has_alpha);
+        let size = asked.picture_size.unwrap_or([1, 1]);
         workers::Picture {
-            size: [1, 1],
+            size,
             has_alpha: asked.picture_alpha.unwrap_or(of_file),
-            section: Section::new(4).unwrap(),
+            section: Section::new(byte_length(size)).unwrap(),
         }
     }
 
@@ -896,35 +847,6 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_parts_around_a_drawing_leave_nothing_out_and_repeat_nothing() {
-        let area = |left: f32, top: f32, right: f32, bottom: f32| {
-            Bounds::from_corners(point(px(left), px(top)), point(px(right), px(bottom)))
-        };
-        let whole = area(10.0, 10.0, 110.0, 60.0);
-        let surface = |parts: Vec<Bounds<Pixels>>| -> f32 {
-            let sides =
-                |part: Bounds<Pixels>| f32::from(part.size.width) * f32::from(part.size.height);
-            parts.into_iter().map(sides).sum()
-        };
-        for (hole, left) in [
-            (None, 5000.0),
-            (Some(area(20.0, 20.0, 30.0, 30.0)), 4900.0),
-            (Some(area(0.0, 0.0, 200.0, 200.0)), 0.0),
-            (Some(area(60.0, 0.0, 200.0, 200.0)), 2500.0),
-            (Some(area(300.0, 0.0, 400.0, 60.0)), 5000.0),
-        ] {
-            let parts: Vec<_> = around(whole, hole).collect();
-            for part in &parts {
-                assert!(hole.is_none_or(|hole| {
-                    let both = part.intersect(&hole);
-                    both.size.width <= px(0.0) || both.size.height <= px(0.0)
-                }));
-            }
-            assert_eq!(surface(parts), left, "{hole:?}");
-        }
-    }
 
     #[test]
     fn frames_keep_their_time_when_the_clock_is_a_little_late() {

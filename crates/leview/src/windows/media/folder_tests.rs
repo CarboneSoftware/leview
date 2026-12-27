@@ -184,6 +184,7 @@ fn the_keys_go_through_the_folder(cx: &mut TestAppContext) {
     }
     // While a control has the focus, the arrows are its own.
     for control in [
+        "Edit",
         "Save as",
         "Copy",
         "Delete",

@@ -5,6 +5,7 @@ pub mod activation;
 pub mod appearance;
 pub mod clipboard;
 pub mod default_app;
+pub mod drawing;
 pub mod file;
 pub mod folder;
 pub mod graphics;

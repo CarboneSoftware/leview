@@ -7,6 +7,7 @@ use gpui::{App, AppContext, Context, FocusHandle, Task, Window};
 use leview_core::ErrorKind;
 use leview_core::sequence;
 
+use super::edit::Editing;
 use super::{APP_NAME, CopyFile, DeleteFile, MediaWindow, ShowInFolder, View};
 use crate::app::Underway;
 use crate::file_actions::{Fate, FileTools, Judged, Outcome, Reason};
@@ -65,7 +66,7 @@ impl MediaWindow {
     }
 
     pub(super) fn copy_file(&mut self, _: &CopyFile, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.file_at_hand(cx) else {
+        let Some(path) = self.file_at_hand(cx).filter(|_| self.editing.is_none()) else {
             return;
         };
         // It is asked for now, because the user may go to another image.
@@ -156,7 +157,7 @@ impl MediaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(path) = self.file_at_hand(cx) else {
+        let Some(path) = self.file_at_hand(cx).filter(|_| self.editing.is_none()) else {
             return;
         };
         self.say(None, cx);
@@ -426,8 +427,13 @@ impl MediaWindow {
     pub(super) fn dialog_focus(&self) -> Option<&FocusHandle> {
         let question = self.question.as_ref().map(|question| &question.focus);
         let saving = || self.saving.as_ref().map(|saving| &saving.focus);
+        let leaving = || self.editing.as_ref().and_then(Editing::question_focus);
         let deletion = || self.deletion.as_ref().and_then(Deletion::focus);
         let offer = || self.offer.as_ref().map(|offer| &offer.focus);
-        question.or_else(saving).or_else(deletion).or_else(offer)
+        question
+            .or_else(saving)
+            .or_else(leaving)
+            .or_else(deletion)
+            .or_else(offer)
     }
 }

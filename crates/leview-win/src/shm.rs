@@ -62,6 +62,21 @@ impl Section {
         Ok(bytes)
     }
 
+    /// The same in other memory, which no worker has ever had, so that nobody changes it: this process sees it, and can lend
+    /// it to a worker that only reads.
+    pub fn keep(&self, size: Size) -> io::Result<(Self, Lent)> {
+        let length = picture::byte_length(size);
+        let from = self.view(length)?;
+        let kept = Self::new(length)?;
+        let to = View::new(kept.handle.as_handle(), FILE_MAP_WRITE, length)?;
+        // SAFETY: both views have that many bytes, and they are of different sections. If the worker writes meanwhile in
+        // the first one, the bytes are other ones, and any byte is valid.
+        unsafe { ptr::copy_nonoverlapping(from.start(), to.start(), length) };
+        drop(to);
+        let view = kept.view(length)?;
+        Ok((kept, Lent { view, length }))
+    }
+
     fn view(&self, length: usize) -> io::Result<View> {
         if length > self.length {
             return Err(io::Error::new(
@@ -130,7 +145,7 @@ impl Canvas {
     }
 }
 
-/// In a worker, a picture that it can only read.
+/// A picture that is only read: in a worker the one that it was lent, and in the UI process its own.
 pub struct Lent {
     view: View,
     length: usize,
@@ -146,8 +161,15 @@ impl Lent {
 
     pub fn bytes(&self) -> &[u8] {
         // SAFETY: the view has `length` bytes and lives as long as the slice. Whoever wrote them has finished: the UI
-        // process lends a picture only after the answer of the worker that drew it.
+        // process lends a picture only after the answer of the worker that drew it, and one that it keeps was written
+        // before this value existed.
         unsafe { slice::from_raw_parts(self.view.start(), self.length) }
+    }
+}
+
+impl AsRef<[u8]> for Lent {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
     }
 }
 
@@ -156,6 +178,8 @@ struct View(MEMORY_MAPPED_VIEW_ADDRESS);
 
 // SAFETY: the memory belongs to the process, and any of its threads can use it and return it.
 unsafe impl Send for View {}
+// SAFETY: the view itself only gives its address. Each owner of one says who can write there.
+unsafe impl Sync for View {}
 
 impl View {
     fn new(section: BorrowedHandle, access: FILE_MAP, length: usize) -> io::Result<Self> {
@@ -217,6 +241,21 @@ mod tests {
         let lent = Lent::receive(lend(&section), 8).unwrap();
         drop((canvas, section));
         assert_eq!(lent.bytes(), [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn a_picture_that_is_kept_is_out_of_reach_of_who_wrote_it() {
+        let section = Section::new(8).unwrap();
+        let mut canvas = Canvas::receive(lend(&section), 8).unwrap();
+        canvas.bytes().copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let (kept, view) = section.keep([2, 1]).unwrap();
+        canvas.bytes().fill(9);
+        assert_eq!(view.bytes(), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(kept.copy([2, 1]).unwrap(), view.as_ref());
+        // It stays while someone sees it.
+        drop((section, canvas, kept));
+        assert_eq!(view.bytes()[7], 8);
+        assert!(Section::new(8).unwrap().keep([3, 1]).is_err());
     }
 
     #[test]

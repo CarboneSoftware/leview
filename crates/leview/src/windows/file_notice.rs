@@ -16,9 +16,15 @@ pub enum Said {
         is_picture: bool,
     },
     Deleted(SharedString, Fate),
+    /// The picture of the editor could not be drawn with the last change.
+    NotDrawn,
+    /// An animation cannot be edited.
+    NotEditable,
     /// The copy is the file of the window now. With the name of the file that it has replaced, if Windows did not let it
     /// be deleted.
     Saved(Option<SharedString>),
+    /// The same, when the window has gone to another file since then.
+    SavedBefore(Option<SharedString>),
     /// The original has the new picture. The same with the old one.
     Replaced(SharedString, Option<SharedString>),
     Failed {
@@ -33,6 +39,7 @@ pub enum Action {
     Copy,
     Show,
     Delete,
+    Edit,
 }
 
 #[derive(Default)]
@@ -44,6 +51,13 @@ impl FileNotice {
         if self.0 != said {
             self.0 = said;
             cx.notify();
+        }
+    }
+
+    /// Says no more something that is not so any more. If it says something else, that stays.
+    pub fn take_back(&mut self, said: &Said, cx: &mut Context<Self>) {
+        if self.0.as_ref() == Some(said) {
+            self.say(None, cx);
         }
     }
 
@@ -59,7 +73,7 @@ impl FileNotice {
                 };
                 Notice::success(t(cx, text), dismiss, cx)
             }
-            Said::Saved(Some(old)) => {
+            Said::Saved(Some(old)) | Said::SavedBefore(Some(old)) => {
                 Notice::warning(with_name("copy-saved-leftover", old, cx), dismiss, cx)
             }
             Said::Replaced(name, Some(old)) => {
@@ -72,6 +86,8 @@ impl FileNotice {
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowInFolder), cx));
                 Notice::success(t(cx, "copy-saved"), dismiss, cx).action(show)
             }
+            // The button would show the file that the window has now.
+            Said::SavedBefore(None) => Notice::success(t(cx, "copy-saved"), dismiss, cx),
             Said::Replaced(name, None) => {
                 Notice::success(with_name("original-replaced", name, cx), dismiss, cx)
             }
@@ -82,11 +98,14 @@ impl FileNotice {
                 };
                 Notice::plain(Icon::Trash, with_name(text, name, cx), dismiss, cx)
             }
+            Said::NotDrawn => Notice::warning(t(cx, "edit-not-drawn"), dismiss, cx),
+            Said::NotEditable => Notice::plain(Icon::Info, t(cx, "edit-animated"), dismiss, cx),
             Said::Failed { what, name, reason } => {
                 let text = match what {
                     Action::Copy => "copy-failed",
                     Action::Show => "show-failed",
                     Action::Delete => "delete-failed",
+                    Action::Edit => "edit-failed",
                 };
                 let text = format!("{} {}", with_name(text, name, cx), t(cx, reason.text()));
                 Notice::warning(text.into(), dismiss, cx)

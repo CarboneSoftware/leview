@@ -25,7 +25,7 @@ use leview_core::{Error, ErrorKind, trace};
 use leview_win::file::{self, FileId};
 use leview_win::process::{Confinement, Pipes, Worker};
 use leview_win::sandbox::Sandbox;
-use leview_win::shm::Section;
+use leview_win::shm::{Lent, Section};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -69,12 +69,20 @@ pub struct Whole {
     pub bytes: Vec<u8>,
 }
 
-/// The same, in memory that another process can read. This one never looks at it.
+/// The same, in memory that another process can read. This one does not look at it, except for one that it keeps.
 pub struct Picture {
     pub size: Size,
     /// Whether something can be seen through it.
     pub has_alpha: bool,
     pub section: Section,
+}
+
+impl Picture {
+    /// The same picture in memory that no worker has written, which this process can look at while it is edited.
+    pub fn keep(self) -> Result<(Self, Lent), Error> {
+        let (section, view) = self.section.keep(self.size)?;
+        Ok((Self { section, ..self }, view))
+    }
 }
 
 /// A picture that the worker has open, already drawn to fit the stage.

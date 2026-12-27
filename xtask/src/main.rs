@@ -31,6 +31,7 @@ Commands:
   cargo xtask bench video       First frame, dropped frames and memory of a 1080p video. Opens windows
   cargo xtask bench audio       First sound of a song, and memory while it plays. Opens windows
   cargo xtask bench browse      Time to go to the next image of 12 megapixels. Opens windows
+  cargo xtask bench edit        Time until an image of 12 megapixels follows a slider. Opens windows
   cargo xtask fetch-native      Download libmpv and FFmpeg, place them beside the program, and build libheif
   cargo xtask fixtures          Make and download the sample files of the tests
   cargo xtask icon              Make the .ico of the application from its SVG
@@ -51,6 +52,7 @@ fn main() -> ExitCode {
         ["bench", "video"] => bench::video(),
         ["bench", "audio"] => bench::audio(),
         ["bench", "browse"] => bench::browse(),
+        ["bench", "edit"] => bench::edit(),
         ["fetch-native"] => fetch_native::run(),
         ["fixtures"] => fixtures::run(),
         ["icon"] => icon::run(),

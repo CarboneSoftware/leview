@@ -788,6 +788,7 @@ impl Render for MusicView {
             .children(self.file_notice.clone());
         let acts = Acts {
             view: &self.focus,
+            edit: None,
             info: info::button(&self.focus, self.info.is_some(), cx),
             more: &self.more,
             edits: Edits::Allowed,

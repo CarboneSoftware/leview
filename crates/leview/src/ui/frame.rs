@@ -13,7 +13,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use super::button::IconButton;
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
 use super::icon::{Icon, icon};
-use super::tokens::{BODY, STRONG, StyledText, Theme, size, space};
+use super::tokens::{BODY, CAPTION, STRONG, StyledText, Theme, size, space};
 use crate::i18n::t;
 
 /// Width of the minimise, maximise and close buttons, in design pixels.
@@ -70,6 +70,7 @@ impl RenderOnce for WindowFrame {
 #[derive(IntoElement)]
 pub struct TitleBar {
     title: SharedString,
+    note: Option<SharedString>,
     back: Option<IconButton>,
     actions: Option<AnyElement>,
 }
@@ -78,6 +79,7 @@ impl TitleBar {
     pub fn new(title: SharedString) -> Self {
         Self {
             title,
+            note: None,
             back: None,
             actions: None,
         }
@@ -86,6 +88,12 @@ impl TitleBar {
     /// A button before the name, to leave what is on screen.
     pub fn back(mut self, button: IconButton) -> Self {
         self.back = Some(button);
+        self
+    }
+
+    /// Something about the file, after its name.
+    pub fn note(mut self, note: SharedString) -> Self {
+        self.note = Some(note);
         self
     }
 
@@ -118,14 +126,22 @@ impl RenderOnce for TitleBar {
                     .items_center()
                     .when(!has_back, |bar| bar.pl(px(space::S16)))
                     .window_control_area(WindowControlArea::Drag)
+                    .gap(px(space::S12))
                     .child(
                         div()
-                            .flex_1()
+                            .when(self.note.is_none(), |name| name.flex_1())
                             .min_w_0()
                             .truncate()
                             .text(STRONG)
                             .child(text!(self.title)),
-                    ),
+                    )
+                    .children(self.note.map(|note| {
+                        div()
+                            .flex_none()
+                            .text(CAPTION)
+                            .text_color(Theme::of(cx).colours.text_2)
+                            .child(text!(note))
+                    })),
             )
             .children(self.actions)
             .child(div().flex().flex_none().ml(px(space::S4)).children(

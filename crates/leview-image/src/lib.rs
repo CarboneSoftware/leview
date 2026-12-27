@@ -1,7 +1,9 @@
-//! Reads, edits and writes images. Runs in the image and export workers, never in the UI process.
+//! Reads, edits and writes images. It runs in the image and export workers. Only [`compose`], which reads no file, is
+//! also for the UI process.
 
 mod animate;
 mod colour;
+pub mod compose;
 mod decode;
 mod encode;
 mod export;

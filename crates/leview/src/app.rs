@@ -18,7 +18,7 @@ use leview_win::instance::Listener;
 use crate::activation::Activation;
 use crate::appearance::{Accents, System};
 use crate::default_app::{DefaultApp, Tools};
-use crate::editor::save_dialog::SaveTools;
+use crate::editor::{self, save_dialog::SaveTools};
 use crate::file_actions::FileTools;
 use crate::i18n::{Language, Texts};
 use crate::info::source::InfoTools;
@@ -242,6 +242,7 @@ pub fn init(language: Language, cx: &mut App) {
     ]);
     cx.bind_keys(player::keys());
     cx.bind_keys(media::keys());
+    cx.bind_keys(editor::keys());
     cx.bind_keys(dialog::keys());
     cx.bind_keys(menu::keys());
 }

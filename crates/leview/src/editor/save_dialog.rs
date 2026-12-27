@@ -8,10 +8,11 @@ use std::time::Duration;
 use futures_channel::oneshot;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, FocusHandle, Global, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, px, text,
+    App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Global, InteractiveElement,
+    IntoElement, ParentElement, PathPromptOptions, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px, text,
 };
+use leview_core::edit::EditDoc;
 use leview_core::formats::FormatId;
 use leview_core::ipc::{Attached, ExportMetadata, ImageInfo, Unseen};
 use leview_core::limits::IMAGE_PIXELS;
@@ -108,11 +109,19 @@ pub struct Subject {
     pub info: ImageInfo,
     /// The size of the picture now.
     pub size: Size,
-    pub is_edited: bool,
+    /// What the user has done to it, if it was opened to be edited.
+    pub edited: Option<Edited>,
     /// The number of the frame on screen, if it moves.
     pub frame: Option<u32>,
     /// Who has it open.
     pub images: Arc<dyn ImageSource>,
+}
+
+/// An image with edits. Its pixels are already here.
+#[derive(Clone)]
+pub struct Edited {
+    pub picture: Arc<Picture>,
+    pub doc: EditDoc,
 }
 
 pub enum SaveEvent {
@@ -198,6 +207,8 @@ pub struct SaveDialog {
     picture: Option<Known>,
     /// What goes with them, once it is known. Nothing in it if it cannot be.
     metadata: Option<ExportMetadata>,
+    /// It cannot be asked for any more, and the user has been told that some of it is lost.
+    is_metadata_lost: bool,
     /// They take long enough to say so.
     is_slow: bool,
     /// Who waits for them.
@@ -265,6 +276,12 @@ impl SaveDialog {
                 NumberEvent::Entered => this.save_copy(window, cx),
             }),
         ];
+        cx.on_release(|this, cx| {
+            // Freeing the pixels of a large image is too long for the UI thread.
+            let pixels = (this.picture.take(), this.subject.edited.take());
+            cx.background_spawn(async move { drop(pixels) }).detach();
+        })
+        .detach();
         let mut this = Self {
             focus: cx.focus_handle(),
             name,
@@ -281,6 +298,7 @@ impl SaveDialog {
             regional: None,
             picture: None,
             metadata: None,
+            is_metadata_lost: false,
             is_slow: false,
             waiting: Vec::new(),
             estimate: Estimate::Unknown,
@@ -300,8 +318,8 @@ impl SaveDialog {
         &self.focus
     }
 
-    /// Asks for what has to be known only once.
-    fn load(&self, cx: &mut Context<Self>) {
+    /// Asks for the pixels.
+    fn load_picture(&self, cx: &mut Context<Self>) {
         let picture = self.subject.images.picture(self.subject.frame);
         cx.spawn(async move |this, cx| {
             let picture = received(picture.await).map(Arc::new);
@@ -329,19 +347,24 @@ impl SaveDialog {
             });
         })
         .detach();
+    }
+
+    /// Asks for what has to be known only once.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        match &self.subject.edited {
+            Some(edited) => self.picture = Some(Ok(edited.picture.clone())),
+            None => self.load_picture(cx),
+        }
         // Its size hardly changes with that of the picture, so what is lost is known from now on.
         let metadata = self.subject.images.export_metadata(self.subject.size);
         cx.spawn(async move |this, cx| {
-            let metadata = received(metadata.await)
-                .inspect_err(|error| trace::failure("metadata_failed", error))
-                // Nobody knows what is lost, so it is said that something is.
-                .unwrap_or_else(|_| ExportMetadata {
-                    is_partial: true,
-                    ..ExportMetadata::default()
-                });
-            let _ = this.update(cx, |this, cx| {
-                this.metadata = Some(metadata);
-                cx.notify();
+            let metadata = received(metadata.await);
+            let _ = this.update(cx, |this, cx| match metadata {
+                Ok(metadata) => {
+                    this.metadata = Some(metadata);
+                    cx.notify();
+                }
+                Err(error) => this.lose_metadata(&error, cx),
             });
         })
         .detach();
@@ -375,6 +398,38 @@ impl SaveDialog {
             None => self.waiting.push(sender),
         }
         pending
+    }
+
+    /// Nobody knows what is lost, so it is said that something is.
+    fn lose_metadata(&mut self, error: &Error, cx: &mut Context<Self>) {
+        trace::failure("metadata_failed", error);
+        self.is_metadata_lost = true;
+        self.metadata = Some(ExportMetadata {
+            is_partial: true,
+            ..ExportMetadata::default()
+        });
+        cx.notify();
+    }
+
+    /// Where what goes with the picture comes from. The edits have to be saved also when the original is gone or is another
+    /// file, and nobody can read it again.
+    fn carried(&self, options: &ExportOptions) -> Carried {
+        let is_edited = self.subject.edited.is_some();
+        let known = self.metadata.as_ref().filter(|_| is_edited).cloned();
+        match known {
+            Some(known) if self.is_metadata_lost => Carried::Known(known),
+            // With another size, some of it is not true.
+            known => Carried::Asked(
+                known.filter(|_| options.size() == self.subject.size),
+                is_edited,
+            ),
+        }
+    }
+
+    /// What was done to the picture. Nothing if it was only opened.
+    fn edit(&self) -> EditDoc {
+        let edited = self.subject.edited.as_ref();
+        edited.map_or_else(EditDoc::default, |edited| edited.doc.clone())
     }
 
     /// Whether everything that the user has to be told before saving is known.
@@ -464,7 +519,8 @@ impl SaveDialog {
         let extension = self.extension();
         if !self.is_own_name {
             let saved = self.sides.size().unwrap_or(self.subject.size);
-            let difference = Difference::new(self.subject.is_edited, self.subject.size, saved);
+            let difference =
+                Difference::new(self.subject.edited.is_some(), self.subject.size, saved);
             let mark = match difference {
                 Difference::Edited => t(cx, "save-mark-edited"),
                 Difference::Resized(width) => width.to_string().into(),
@@ -504,16 +560,25 @@ impl SaveDialog {
         self.estimate = Estimate::Pending;
         let picture = self.picture();
         let images = self.subject.images.clone();
+        let edit = self.edit();
+        let carried = self.carried(&options);
         let saver = cx.global::<SaveTools>().0.clone();
         self.estimating = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REST).await;
             let size = async {
-                let order = order(picture, &*images, options).await?;
-                received(saver.estimate(order).await)
+                let order = order(picture, edit, carried, &*images, options).await?;
+                Ok(received(saver.estimate(order).await)?)
             };
             let estimate = match size.await {
                 Ok(bytes) => Estimate::Known(bytes),
-                Err(error) => {
+                Err(NoOrder::Metadata(error)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.lose_metadata(&error, cx);
+                        this.estimate_soon(cx);
+                    });
+                    return;
+                }
+                Err(NoOrder::Other(error)) => {
                     trace::failure("estimate_failed", &error);
                     Estimate::Unknown
                 }
@@ -696,16 +761,29 @@ impl SaveDialog {
         })
         .detach();
         let images = self.subject.images.clone();
+        let edit = self.edit();
+        let carried = self.carried(&options);
         let saver = cx.global::<SaveTools>().0.clone();
         // Even if the window closes, the program stays until nothing is left of a save that is cancelled.
         let underway = Underway::new(cx);
         cx.spawn_in(window, async move |this, cx| {
             let saving = async {
-                let order = order(picture, &*images, options).await?;
-                received(saver.save(order, target.clone(), followed).await)
+                let order = order(picture, edit, carried, &*images, options).await?;
+                Ok(received(saver.save(order, target.clone(), followed).await)?)
             };
             let saved = saving.await;
-            let _ = this.update_in(cx, |this, window, cx| this.ended(saved, target, window, cx));
+            let _ = this.update_in(cx, |this, window, cx| {
+                let saved = match saved {
+                    Ok(saved) => Ok(saved),
+                    // The user has to know it first.
+                    Err(NoOrder::Metadata(error)) => {
+                        this.lose_metadata(&error, cx);
+                        Ok(Saved::Cancelled)
+                    }
+                    Err(NoOrder::Other(error)) => Err(error),
+                };
+                this.ended(saved, target, window, cx);
+            });
             drop(underway);
         })
         .detach();
@@ -859,15 +937,48 @@ fn is_of_folder(kind: ErrorKind, target: &Target) -> bool {
     }
 }
 
+/// Where what goes with a picture comes from.
+enum Carried {
+    Known(ExportMetadata),
+    /// The worker that has the image gives it. If it cannot, this is used, and whether the picture is edited.
+    Asked(Option<ExportMetadata>, bool),
+}
+
+/// Why there is nothing to save.
+enum NoOrder {
+    /// The rest of an edited picture can be saved without it.
+    Metadata(Error),
+    Other(Error),
+}
+
+impl From<Error> for NoOrder {
+    fn from(error: Error) -> Self {
+        Self::Other(error)
+    }
+}
+
 async fn order(
     picture: Pending<Arc<Picture>>,
+    edit: EditDoc,
+    carried: Carried,
     images: &dyn ImageSource,
     options: ExportOptions,
-) -> Result<Order, Error> {
+) -> Result<Order, NoOrder> {
     let picture = received(picture.await)?;
-    let metadata = received(images.export_metadata(options.size()).await)?;
+    let metadata = match carried {
+        Carried::Known(metadata) => metadata,
+        Carried::Asked(known, is_edited) => {
+            let asked = received(images.export_metadata(options.size()).await);
+            match (asked, known) {
+                (Ok(metadata), _) | (Err(_), Some(metadata)) => metadata,
+                (Err(error), None) if is_edited => return Err(NoOrder::Metadata(error)),
+                (Err(error), None) => return Err(error.into()),
+            }
+        }
+    };
     Ok(Order {
         picture,
+        edit,
         options,
         metadata,
     })
@@ -932,7 +1043,7 @@ impl SaveDialog {
         cx: &mut Context<Self>,
     ) -> Dialog {
         let name = file_name(&target.path).to_string();
-        let text = if self.subject.is_edited {
+        let text = if self.subject.edited.is_some() {
             "save-replace-edited"
         } else {
             "save-replace-text"
@@ -979,7 +1090,7 @@ impl SaveDialog {
                 t(cx, "save-failed-unknown")
             }
         };
-        let [stays, back] = if self.subject.is_edited {
+        let [stays, back] = if self.subject.edited.is_some() {
             ["save-failed-edits", "save-failed-editing"]
         } else {
             ["save-failed-original", "save-failed-close"]
@@ -1026,7 +1137,9 @@ impl SaveDialog {
     }
 
     fn closing_question(&self, target: &Target, cx: &mut Context<Self>) -> Dialog {
-        let text = if target.original.is_some() {
+        let text = if self.subject.edited.is_some() {
+            "save-closing-edits"
+        } else if target.original.is_some() {
             "save-closing-text"
         } else {
             "save-closing-replace"
@@ -1218,11 +1331,11 @@ impl SaveDialog {
         let is_other = self.sides.size() != Some(self.subject.size);
         let original = self.regional.as_ref().filter(|_| is_other).map(|regional| {
             let [width, height] = self.subject.size.map(|side| regional.whole(side.into()));
-            let text = t_with_all(
-                cx,
-                "save-original-size",
-                [("width", width), ("height", height)],
-            );
+            let text = match self.subject.edited {
+                Some(_) => "save-edited-size",
+                None => "save-original-size",
+            };
+            let text = t_with_all(cx, text, [("width", width), ("height", height)]);
             caption(text, cx).tabular().pb(px(space::S8))
         });
         let wrong = self.options().is_none().then(|| {
@@ -1400,6 +1513,8 @@ pub mod testing {
     pub struct FakeSaver {
         /// In order: `a.jpg jpeg 90 40x30 free`, or `over` instead of `free`, and `replace` if it is the original.
         pub saved: Vec<String>,
+        /// The edits of each save.
+        pub edits: Vec<EditDoc>,
         /// The options of each size that was asked for.
         pub estimated: Vec<ExportOptions>,
         /// The files that are there, by their names.
@@ -1451,6 +1566,7 @@ pub mod testing {
 
         fn save(&self, order: Order, target: Target, followed: Followed) -> Pending<Saved> {
             let mut saver = self.0.lock().unwrap();
+            saver.edits.push(order.edit);
             let ExportOptions {
                 format,
                 quality,

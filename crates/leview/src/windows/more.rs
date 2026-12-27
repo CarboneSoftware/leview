@@ -75,6 +75,23 @@ pub fn more_menu(view: &FocusHandle, window: &mut Window, cx: &mut App) -> Entit
     MenuButton::new("more", Icon::More, "menu-more", &ENTRIES, view, window, cx)
 }
 
+/// The one of the editor, where nothing is done to the file until its edits are saved.
+pub fn edit_menu(view: &FocusHandle, window: &mut Window, cx: &mut App) -> Entity<MenuButton> {
+    let menu = more_menu(view, window, cx);
+    menu.update(cx, |menu, _| menu.leave_out(vec![SAVE, COPY, DELETE]));
+    menu
+}
+
+/// The line between the buttons of a bar.
+pub fn separator(cx: &App) -> impl IntoElement + use<> {
+    div()
+        .flex_none()
+        .w(px(1.0))
+        .h(px(SEPARATOR_HEIGHT))
+        .mx(px(space::S4))
+        .bg(Theme::of(cx).colours.line)
+}
+
 /// Whether the file can be copied and deleted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edits {
@@ -89,6 +106,8 @@ pub enum Edits {
 pub struct Acts<'a> {
     /// The focus of the view.
     pub view: &'a FocusHandle,
+    /// The one that edits the file, if it can be.
+    pub edit: Option<IconButton>,
     pub info: IconButton,
     pub more: &'a Entity<MenuButton>,
     pub edits: Edits,
@@ -152,18 +171,15 @@ impl Acts<'_> {
             ];
             save.into_iter().chain(others).collect::<Vec<_>>()
         });
-        let line = div()
-            .flex_none()
-            .w(px(1.0))
-            .h(px(SEPARATOR_HEIGHT))
-            .mx(px(space::S4))
-            .bg(Theme::of(cx).colours.line);
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(space::S4))
-            .when_some(buttons, |bar, buttons| bar.children(buttons).child(line))
+            .children(self.edit)
+            .when_some(buttons, |bar, buttons| {
+                bar.children(buttons).child(separator(cx))
+            })
             .child(self.info)
             .child(self.more.clone())
     }

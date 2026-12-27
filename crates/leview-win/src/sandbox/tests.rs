@@ -17,6 +17,33 @@ use super::*;
 use crate::instance::{self, Instance};
 use crate::process::{Confinement, Worker};
 
+/// Direct2D draws in the sandbox, without the graphics card and without making instructions, the same bytes as outside
+/// (decision 0006). It is slower there.
+#[test]
+fn a_picture_is_drawn_in_the_sandbox_as_outside() {
+    const MARK: &str = "leview drawing";
+    let name = "sandbox::tests::a_picture_is_drawn_in_the_sandbox_as_outside";
+    let drawn = || {
+        let marks = crate::drawing::testing::marks();
+        let sum = |bytes: &[u8]| {
+            let add = |sum: u64, byte: &u8| sum.wrapping_mul(31).wrapping_add((*byte).into());
+            bytes.iter().fold(7, add)
+        };
+        format!(
+            "marks {:?}",
+            marks.iter().map(|bytes| sum(bytes)).collect::<Vec<_>>()
+        )
+    };
+    if std::env::args().any(|text| text == MARK) {
+        println!("{}", drawn());
+        return;
+    }
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let copy = Copy::new("drawing");
+    let text = inside(&copy, &["--exact", name, "--nocapture", "--", MARK]);
+    assert!(text.contains(&drawn()), "{text}");
+}
+
 /// There is one profile for all the tests.
 static ONE: Mutex<()> = Mutex::new(());
 

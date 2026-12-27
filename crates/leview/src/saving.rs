@@ -12,6 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use futures_channel::{mpsc as stream, oneshot};
+use leview_core::edit::EditDoc;
 use leview_core::ipc::{
     ExportCommand, ExportEvent, ExportMetadata, Exported, Reply, Request, write_message,
 };
@@ -33,10 +34,13 @@ const PATIENCE: Duration = Duration::from_secs(120);
 /// How often it is looked at whether somebody still waits.
 const STEP: Duration = Duration::from_millis(50);
 
-/// What is saved, and how. Whatever was done to the picture is already in it.
+/// What is saved, and how.
 #[derive(Clone)]
 pub struct Order {
+    /// As it was opened.
     pub picture: Arc<Picture>,
+    /// What the user has done to it.
+    pub edit: EditDoc,
     pub options: ExportOptions,
     pub metadata: ExportMetadata,
 }
@@ -278,6 +282,7 @@ fn export(
         command: ExportCommand::Export {
             pixels: worker.lend_section(&order.picture.section)?,
             size: order.picture.size,
+            edit: order.edit.clone(),
             options: order.options,
             metadata: order.metadata.clone(),
             file: file.map(|file| worker.give_output(file)).transpose()?,

@@ -1,4 +1,4 @@
-//! A rail with a knob: the timeline, the volume and the zoom.
+//! A rail with a knob: the timeline, the volume, the zoom and the adjustments.
 
 use std::rc::Rc;
 
@@ -25,7 +25,7 @@ const KNOB: f32 = 14.0;
 const KNOB_BORDER: f32 = 2.0;
 /// From the inner edge of the border of the knob to the outer edge of its ring.
 const RING: f32 = KNOB_BORDER + 1.0 + space::S2;
-/// The mark under the pointer, and where it is.
+/// The mark under the pointer or in the middle, and where it is.
 const MARK: [f32; 2] = [2.0, 12.0];
 const MARK_TOP: f32 = 4.0;
 /// The rail of the hues and its knob, which are thicker.
@@ -49,6 +49,8 @@ pub enum Move {
 enum Scale {
     /// From 0 to `max`, which the keyboard changes in steps of `step`.
     Even { max: f64, step: f64 },
+    /// From `-most` to `most`, with nothing in the middle.
+    Centred { most: f64, step: f64 },
     /// From `min` to `max`, where the same distance is always the same proportion. The keyboard multiplies by
     /// `times`.
     Proportional { min: f64, max: f64, times: f64 },
@@ -58,13 +60,16 @@ impl Scale {
     fn min(self) -> f64 {
         match self {
             Self::Even { .. } => 0.0,
+            Self::Centred { most, .. } => -most,
             Self::Proportional { min, .. } => min,
         }
     }
 
     fn max(self) -> f64 {
         match self {
-            Self::Even { max, .. } | Self::Proportional { max, .. } => max,
+            Self::Even { max, .. }
+            | Self::Centred { most: max, .. }
+            | Self::Proportional { max, .. } => max,
         }
     }
 
@@ -76,6 +81,7 @@ impl Scale {
     fn value(self, part: f64) -> f64 {
         match self {
             Self::Even { max, .. } => part * max,
+            Self::Centred { most, .. } => (part * 2.0 - 1.0) * most,
             Self::Proportional { min, max, .. } => min * (max / min).powf(part),
         }
     }
@@ -84,26 +90,28 @@ impl Scale {
         match self {
             Self::Even { max, .. } if max <= 0.0 => 0.0,
             Self::Even { max, .. } => value / max,
+            Self::Centred { most, .. } => f64::midpoint(value / most, 1.0),
             Self::Proportional { min, max, .. } => (value / min).ln() / (max / min).ln(),
         }
     }
 
     fn after(self, value: f64) -> f64 {
         match self {
-            Self::Even { step, .. } => value + step,
+            Self::Even { step, .. } | Self::Centred { step, .. } => value + step,
             Self::Proportional { times, .. } => value * times,
         }
     }
 
     fn before(self, value: f64) -> f64 {
         match self {
-            Self::Even { step, .. } => value - step,
+            Self::Even { step, .. } | Self::Centred { step, .. } => value - step,
             Self::Proportional { times, .. } => value / times,
         }
     }
 }
 
 type ChangeHandler = Rc<dyn Fn(f64, Move, &mut Window, &mut App)>;
+type BeginHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type HoverText = Rc<dyn Fn(f64) -> SharedString>;
 
 #[derive(IntoElement)]
@@ -119,6 +127,7 @@ pub struct Slider {
     /// The colour of the knob, if the rail is that of the hues.
     rainbow: Option<Rgba>,
     disabled: bool,
+    on_begin: Option<BeginHandler>,
     on_change: ChangeHandler,
 }
 
@@ -156,6 +165,18 @@ impl Slider {
         Self::with(id, label, value, scale, text, on_change)
     }
 
+    /// A value from `-most` to `most`. What is filled goes from the middle, which is where nothing changes.
+    pub fn centred(
+        id: &'static str,
+        label: SharedString,
+        [value, most, step]: [f64; 3],
+        text: SharedString,
+        on_change: impl Fn(f64, Move, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let scale = Scale::Centred { most, step };
+        Self::with(id, label, value, scale, text, on_change)
+    }
+
     fn with(
         id: &'static str,
         label: SharedString,
@@ -173,6 +194,7 @@ impl Slider {
             hover: None,
             rainbow: None,
             disabled: false,
+            on_begin: None,
             on_change: Rc::new(on_change),
         }
     }
@@ -180,6 +202,13 @@ impl Slider {
     /// Makes it the rail of the hues, whose knob has this colour.
     pub fn rainbow(mut self, knob: Rgba) -> Self {
         self.rainbow = Some(knob);
+        self
+    }
+
+    /// Something else happens before the first change of a drag, of a key that goes down or of what a screen reader asks
+    /// for. The rest of the drag, and the same key while it is held down, are the same movement.
+    pub fn on_begin(mut self, begin: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_begin = Some(Rc::new(begin));
         self
     }
 
@@ -225,6 +254,17 @@ fn line(thickness: f32) -> gpui::Div {
         .rounded(px(radius::FULL))
 }
 
+/// A short line across the rail.
+fn mark(at: f32) -> gpui::Div {
+    div()
+        .absolute()
+        .left(relative(at))
+        .ml(px(-MARK[0] / 2.0))
+        .top(px(MARK_TOP))
+        .w(px(MARK[0]))
+        .h(px(MARK[1]))
+}
+
 /// A rail with every hue.
 fn hues() -> impl IntoElement {
     let last = HUES.len() - 2;
@@ -257,11 +297,19 @@ impl RenderOnce for Slider {
             hover,
             rainbow,
             disabled: is_disabled,
+            on_begin,
             on_change,
         } = self;
+        let begin = move |window: &mut Window, cx: &mut App| {
+            if let Some(begin) = &on_begin {
+                begin(window, cx);
+            }
+        };
         let state = window.use_keyed_state((id, 1_usize), cx, |_, _| State::default());
         let focus = focus_handle(id, TabOrder::Content, window, cx);
         let filled = scale.part(value) as f32;
+        let is_centred = matches!(scale, Scale::Centred { .. });
+        let start = if is_centred { 0.5 } else { 0.0 };
         let (before, after) = (scale.before(value), scale.after(value));
         let hovered = state.read(cx).hover.filter(|_| hover.is_some());
 
@@ -272,13 +320,14 @@ impl RenderOnce for Slider {
             }
         };
         let accessible = |change: Option<f64>| {
-            let set = set.clone();
+            let (set, begin) = (set.clone(), begin.clone());
             move |data: Option<&ActionData>, window: &mut Window, cx: &mut App| {
                 let value = match (change, data) {
                     (Some(value), _) => value,
                     (None, Some(ActionData::NumericValue(value))) => *value,
                     _ => return,
                 };
+                begin(window, cx);
                 set(value, window, cx);
             }
         };
@@ -295,7 +344,7 @@ impl RenderOnce for Slider {
             .aria_numeric_value_step(after - value)
             .aria_value(text)
             .when(!is_disabled, |slider| {
-                let set = set.clone();
+                let (set, begin) = (set.clone(), begin.clone());
                 slider
                     .on_a11y_action(AccessibleAction::SetValue, accessible(None))
                     .on_a11y_action(AccessibleAction::Increment, accessible(Some(after)))
@@ -314,6 +363,9 @@ impl RenderOnce for Slider {
                             _ => return,
                         };
                         cx.stop_propagation();
+                        if !event.is_held {
+                            begin(window, cx);
+                        }
                         set(value, window, cx);
                     })
             })
@@ -324,18 +376,20 @@ impl RenderOnce for Slider {
                 Some(_) => rail.child(hues()),
                 None => rail
                     .child(line(TRACK).w_full().bg(colours.line_strong))
-                    .child(line(FILL).left_0().w(relative(filled)).bg(accent.ui)),
+                    .when(is_centred, |rail| {
+                        rail.child(mark(0.5).bg(colours.line_strong))
+                    })
+                    .child(
+                        line(FILL)
+                            .left(relative(filled.min(start)))
+                            .w(relative((filled - start).abs()))
+                            .bg(accent.ui),
+                    ),
             })
             .when_some(hovered, |rail, at| {
                 rail.child(
-                    div()
+                    mark(at)
                         .debug_selector(|| "slider-mark".to_owned())
-                        .absolute()
-                        .left(relative(at))
-                        .ml(px(-MARK[0] / 2.0))
-                        .top(px(MARK_TOP))
-                        .w(px(MARK[0]))
-                        .h(px(MARK[1]))
                         .bg(colours.text),
                 )
             })
@@ -359,7 +413,7 @@ impl RenderOnce for Slider {
                     .children(focus_ring(&focus, RING, radius::FULL, window, cx))
             })
             .when(!is_disabled, |rail| {
-                rail.child(pointer(state, scale, on_change))
+                rail.child(pointer(state, scale, begin, on_change))
             })
             .when_some(hovered.zip(hover), |rail, (at, (text, above))| {
                 rail.child(hover_label(at, text(scale.value(f64::from(at))), above, cx))
@@ -373,7 +427,12 @@ impl RenderOnce for Slider {
 }
 
 /// Listens to the pointer over the rail, and anywhere while the button is down.
-fn pointer(state: Entity<State>, scale: Scale, on_change: ChangeHandler) -> impl IntoElement {
+fn pointer(
+    state: Entity<State>,
+    scale: Scale,
+    begin: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    on_change: ChangeHandler,
+) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds, hitbox, window, _| {
@@ -381,7 +440,7 @@ fn pointer(state: Entity<State>, scale: Scale, on_change: ChangeHandler) -> impl
             let value = move |x: Pixels| scale.value(fraction(x, bounds));
 
             let (dragged, change) = (state.clone(), on_change.clone());
-            let over = hitbox.clone();
+            let (over, begin) = (hitbox.clone(), begin.clone());
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble
                     && event.button == MouseButton::Left
@@ -391,6 +450,7 @@ fn pointer(state: Entity<State>, scale: Scale, on_change: ChangeHandler) -> impl
                     // Only the keyboard leaves the focus on it.
                     window.prevent_default();
                     cx.stop_propagation();
+                    begin(window, cx);
                     change(value(event.position.x), Move::Going, window, cx);
                 }
             });
@@ -559,6 +619,20 @@ mod tests {
             assert_eq!(rail.read_with(cx, |rail, _| rail.value), value, "{key}");
         }
         assert!(cx.debug_bounds("focus-ring").is_some());
+    }
+
+    #[test]
+    fn a_centred_rail_has_nothing_in_its_middle() {
+        let scale = Scale::Centred {
+            most: 100.0,
+            step: 1.0,
+        };
+        for (part, value) in [(0.0, -100.0), (0.5, 0.0), (0.57, 14.0), (1.0, 100.0)] {
+            assert!((scale.value(part) - value).abs() < 1e-9);
+            assert!((scale.part(value) - part).abs() < 1e-9);
+        }
+        assert_eq!((scale.before(0.0), scale.after(0.0)), (-1.0, 1.0));
+        assert_eq!((scale.clamp(-101.0), scale.clamp(101.0)), (-100.0, 100.0));
     }
 
     #[test]

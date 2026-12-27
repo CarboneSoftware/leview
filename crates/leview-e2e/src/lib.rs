@@ -369,6 +369,27 @@ impl Leview {
         Ok(sent)
     }
 
+    /// Presses Shift with an arrow (`left`, `up`, `right` or `down`) so many times, or holds them down until the arrow has
+    /// been said so many times. [`Self::press`] cannot: with Num Lock on, Windows lets go of Shift for its arrows.
+    pub fn press_shift_arrow(&self, arrow: &str, times: u32, is_held: bool) -> anyhow::Result<()> {
+        self.focused()?;
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("keys.ps1"))
+            .args([&self.process.id().to_string(), arrow, &times.to_string()])
+            .arg("-Shift")
+            .args(is_held.then_some("-Held"))
+            .output()?;
+        let said = String::from_utf8_lossy(&output.stdout);
+        if said.trim() != "pressed" {
+            bail!(
+                "the arrow was not pressed: {said}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(())
+    }
+
     /// The control that has the keyboard, which must be of this Leview.
     pub fn focused(&self) -> anyhow::Result<UIElement> {
         let focused = self.automation.get_focused_element()?;

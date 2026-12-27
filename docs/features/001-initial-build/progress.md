@@ -17,7 +17,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 09 Remaining formats and sandbox | done | pass | pass | review: general, security; 2 review rounds (1 fix), 1 test round. FR-05/AC-1 not checked on a clean Windows: the user has none. Bench medians: image 377 ms closed, 343 ms with a window open, 159 MB. Installer 115.6 MB. Whole end-to-end suite 78 of 78; two tests added later passed apart |
 | 10 File actions | done | pass | pass | review: general only; 2 review rounds (1 fix), and two small fixes after the second without a new review; 1 test round. Whole end-to-end suite 83 of 85: the 2 failures are of other phases, had the window of the Claude app in the way, and passed when run alone |
 | 11 Save, convert and resize | done | pass | pass | review: general only; 3 review rounds (2 fixes), then a review of the fix of the dialogs, whose blocking finding was fixed without another review; 2 test rounds (1 fix). A 12-megapixel photo is saved in 0.35 s (JPEG), 1.3 s (WebP) and about 2 s (PNG, TIFF). Bench: image 389 ms closed, 354 ms with a window open, 160 MB. Whole end-to-end suite 95 of 96 in 22 min 45 s; the failure was fixed, and afterwards only the tests that open dialogs ran, 39 of 39 |
-| 12 Image editor | pending | — | — | |
+| 12 Image editor | done | pass | pass | review: general, performance; 2 review rounds (1 fix), then three small display fixes without a new review; 1 test round, no criterion failed. `bench edit`: slowest of 1,040 slider changes 70 ms, and 75 ms when the tester repeated it; limited to 4 cores, 81 ms, before the last three fixes. Bench: image 385 ms closed, 360 ms with a window open, 160 MB, also before them. Whole end-to-end suite 115 of 115 in about 25 min |
 | 13 Draw, text and shapes | pending | — | — | |
 | 14 Pixelate and print | pending | — | — | |
 | 15 Player extras | pending | — | — | |
@@ -145,6 +145,20 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 11: every dialog scrolls to the control that has the keyboard and shows a slim bar while there is more; a text that does not fit is a Tab stop. Enter does not accept from it if the main button deletes or overwrites. The design has no scroll bar for dialogs.
 - 11: WebP is limited to 16,383 px per side, and its progress barely moves while encoding.
 - 11: texts that the design does not have were written in both languages.
+- 12: Direct2D draws in the unchanged sandbox of the export worker, with the processor (WARP), never the graphics card: the sandbox has no access to it, and two cards do not draw exactly the same.
+- 12: straightening is slow when saving, because dynamic code is forbidden in the sandbox: about 0.33 s per megapixel, 4 to 5 s for a 12-megapixel photo (about 9.5 s on 4 cores), against 0.12 to 0.22 s outside. The size estimate repeats it at each change of option. Drawing it once in the UI process would avoid it, but it changes decision 0006 or the export interface; the user has been asked and has not answered.
+- 12: without an angle, `compose` copies whole pixels instead of using Direct2D. The adjustments are own integer arithmetic.
+- 12: `Geometry` keeps one mirror plus turns instead of two flips, and the crop as a centre in the original and a size in the result, which may not fit after an angle; `kept()` gives the one that fits. It differs from section 4 of the architecture; phases 13 and 14 build on it.
+- 12: `History` keeps the pending crop frame and the proportion besides the `EditDoc`. A drag, or a held key, is one step; each separate key press is its own.
+- 12: a crop frame that was not applied is applied when another tool is chosen or when saving.
+- 12: while editing, Copy is not available, because it would take the unedited file; the More menu has only Open, Show in folder and Settings. Arrows, Delete, I, F11 and E do nothing to the file. Page Up and Page Down change file and ask first. The information panel is hidden.
+- 12: after answering Save to the question, the window goes on with what the user wanted: it closes, or goes to the next file. Save is disabled there until the pixels have arrived.
+- 12: while something changes, at most 1.5 megapixels are drawn, so in a large window the picture is a little softer until 150 ms after the last change.
+- 12: only Crop, Rotate and Adjust are in the bar; the other tools wait for their phases. Keyboard for the frame, which the design lacks: arrows move it, Shift with arrows changes its size, Enter applies it.
+- 12: in a narrow window the six proportions are in one row and the captions of Turn and Flip are left out. At 420 px the file name has almost no room in the title bar.
+- 12: with an angle, the crop tool also darkens the empty corners around the turned picture. Texts that the design does not have were written in both languages.
+- 12: `windows-numerics` 0.3.1 (MIT or Apache-2.0) is a direct dependency; it was already in `Cargo.lock`.
+- 12: `export` has the field `edit`; new trace events `edit_ready`, `edit_draw_failed`, `edit_input` and `edit_response`. `chart.png` is a new sample. Tab in the image viewer starts at Edit.
 
 ## Non-blocking review notes
 
@@ -202,4 +216,11 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 11 (test): a picture with a path of about 260 characters, opened through `\\localhost`, could not be deleted: "It is no longer here", although it was. It looks like the path limit of Windows in the deletion of phase 10. Seen once, not investigated.
 - 11 (test): not checked: a really full drive (simulated), FAT or exFAT, a real network server, an image near the memory limit, a real screen reader, the folder picker behind "Change…", Show in folder after a save, and the first-run offer on screen after the change of the dialogs.
 - 11: for phases 12 and 13, Direct2D and DirectWrite have not been tried in the sandbox of the export worker, where fonts installed only for the user are missing and dynamic code is forbidden.
+- 12: for phase 13, Windows gives an empty font list in the sandbox and drawing text with it fails. A font collection built from the files in `C:\Windows\Fonts` drew text and colour emoji there. Automatic fallback to the emoji font did not work and would have to be built.
+- 12 (performance): resizing an edited transparent picture near 268 megapixels, to a size within about 2 % of its own, may pass the 3 GB limit of the export worker. Not tried.
+- 12 (test): inside the crop frame the pointer stays an arrow; the code asks for an open hand, which GPUI does not seem to map on Windows.
+- 12 (test): UI Automation has the crop frame but not its handles, gives the straighten value in tenths of a degree (its text is right), and has no help text on the disabled Edit button of an animated image.
+- 12 (test): a debug build showed an empty stage 4 s after saving an edited DNG; the release build did not.
+- 12 (test): a 268-megapixel PNG can be edited with under 2 GB of private memory; the slowest response was 1.6 s, and a result of 130 megapixels took 49 s as JPEG.
+- 12 (test): not checked: a full disk, a saved result near 268 megapixels, the editor in dark theme, in English or at another scale than 175 %, a real screen reader, two-finger zoom and touch.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

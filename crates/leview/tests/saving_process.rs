@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use common::saving::{Order, Saver, Target, follow};
 use common::{STAGE, fixture, mark, names, wait, worker};
 use leview_core::ErrorKind;
+use leview_core::edit::EditDoc;
 use leview_core::formats::FormatId;
 use leview_core::save::ExportOptions;
 use leview_win::process::children;
@@ -39,6 +40,7 @@ fn a_save_whose_process_is_ended_leaves_nothing() {
     };
     let order = Order {
         picture: Arc::new(wait(worker.picture(None)).unwrap()),
+        edit: EditDoc::default(),
         options,
         metadata: wait(worker.export_metadata(options.size())).unwrap(),
     };

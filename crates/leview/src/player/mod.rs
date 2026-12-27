@@ -417,6 +417,7 @@ impl PlayerView {
             let info = info::button(&self.focus, self.info.is_some(), cx);
             let acts = Acts {
                 view: &self.focus,
+                edit: None,
                 info: info.unseen(self.controls_hidden),
                 more: &self.more,
                 edits: Edits::Allowed,
