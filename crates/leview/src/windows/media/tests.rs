@@ -436,7 +436,7 @@ fn the_more_menu_opens_files_and_the_settings(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("menu").is_none());
 
     // With the keyboard, which goes back to the button.
-    press(cx, "tab enter");
+    press(cx, "tab tab enter");
     assert_eq!(focused(cx), "Open…");
     press(cx, "up");
     assert_eq!(focused(cx), "Settings");

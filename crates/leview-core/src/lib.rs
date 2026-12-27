@@ -2,6 +2,7 @@
 
 pub mod colour;
 mod error;
+pub mod facts;
 pub mod formats;
 pub mod ipc;
 pub mod limits;

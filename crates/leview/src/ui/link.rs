@@ -1,8 +1,10 @@
 //! A text that opens something outside of Leview.
 
+use std::rc::Rc;
+
 use gpui::{
-    App, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    App, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
@@ -16,20 +18,37 @@ const ICON: f32 = 16.0;
 pub struct Link {
     id: &'static str,
     label: SharedString,
-    url: &'static str,
+    focus: Option<FocusHandle>,
+    open: Rc<dyn Fn(&mut App)>,
 }
 
 impl Link {
-    pub fn new(id: &'static str, label: SharedString, url: &'static str) -> Self {
-        Self { id, label, url }
+    pub fn new(id: &'static str, label: SharedString, open: impl Fn(&mut App) + 'static) -> Self {
+        Self {
+            id,
+            label,
+            focus: None,
+            open: Rc::new(open),
+        }
+    }
+
+    /// For one whose view has to know whether it has the focus.
+    pub fn focus(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
     }
 }
 
 impl RenderOnce for Link {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, label, url } = self;
+        let Self {
+            id,
+            label,
+            focus,
+            open,
+        } = self;
         let colour = Theme::of(cx).accent.text;
-        let focus = focus_handle(id, TabOrder::Content, window, cx);
+        let focus = focus.unwrap_or_else(|| focus_handle(id, TabOrder::Content, window, cx));
         div()
             .id(id)
             .debug_selector(|| id.to_owned())
@@ -48,7 +67,7 @@ impl RenderOnce for Link {
             .text_color(colour)
             .child(div().underline().child(label))
             .child(icon(Icon::External, ICON, colour))
-            .on_click(move |_, _, cx| cx.open_url(url))
+            .on_click(move |_, _, cx| open(cx))
             .children(focus_ring(&focus, space::S4, radius::CONTROL, window, cx))
     }
 }

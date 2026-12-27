@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use futures_channel::{mpsc as stream, oneshot};
+use leview_core::facts::PhotoFacts;
 use leview_core::formats::{self, Family, FormatInfo, HEAD_BYTES};
 use leview_core::ipc::{
     Done, FRAME_SLOTS, ImageCommand, ImageEvent, ImageInfo, PREFETCHED, Reply, Request, SongInfo,
@@ -141,6 +142,10 @@ enum Job {
         fit: Option<Size>,
         reply: oneshot::Sender<Result<Song, Error>>,
     },
+    Metadata {
+        path: PathBuf,
+        reply: oneshot::Sender<Result<PhotoFacts, Error>>,
+    },
 }
 
 enum Event {
@@ -218,6 +223,13 @@ impl ImageWorker {
     pub fn song(&self, path: PathBuf, fit: Option<Size>) -> Pending<Song> {
         let (reply, pending) = oneshot::channel();
         self.ask(Job::Song { path, fit, reply });
+        pending
+    }
+
+    /// Reads what an image says about itself besides its pixels. The open file stays.
+    pub fn metadata(&self, path: PathBuf) -> Pending<PhotoFacts> {
+        let (reply, pending) = oneshot::channel();
+        self.ask(Job::Metadata { path, reply });
         pending
     }
 
@@ -322,6 +334,7 @@ impl Supervisor {
                 Job::Render { reply, .. } if reply.is_canceled() => false,
                 Job::Animate { frames, .. } if frames.is_closed() => false,
                 Job::Song { reply, .. } if reply.is_canceled() => false,
+                Job::Metadata { reply, .. } if reply.is_canceled() => false,
                 Job::Open { path, fit, reply } => {
                     // They were for the file before it.
                     self.likely.clear();
@@ -338,6 +351,10 @@ impl Supervisor {
                 Job::Close => matches!(self.close(), Err(Failure::Quit)),
                 Job::Song { path, fit, reply } => {
                     let result = self.song(&path, fit, &|_| reply.is_canceled());
+                    answer(reply, result)
+                }
+                Job::Metadata { path, reply } => {
+                    let result = self.metadata(&path, &|_| reply.is_canceled());
                     answer(reply, result)
                 }
             };
@@ -568,6 +585,24 @@ impl Supervisor {
             _ => None,
         };
         Ok(Song { info, cover })
+    }
+
+    fn metadata(
+        &mut self,
+        path: &Path,
+        is_needless: &dyn Fn(&Path) -> bool,
+    ) -> Result<PhotoFacts, Failure> {
+        let (file, _) = open_file(path)?;
+        let facts: PhotoFacts = self.request(
+            |worker| {
+                Ok(ImageCommand::Metadata {
+                    file: worker.give_file(&file)?,
+                })
+            },
+            is_needless,
+        )?;
+        // The worker does it too, if it is in order.
+        Ok(facts.checked())
     }
 
     /// The file as it was prefetched, if it was and has not changed. It may have been for another stage.
@@ -857,6 +892,7 @@ impl Supervisor {
         loop {
             let next = self.waiting.iter().rev().find_map(|job| match job {
                 Job::Open { path, reply, .. } if !reply.is_canceled() => Some(path),
+                Job::Metadata { path, reply } if !reply.is_canceled() => Some(path),
                 _ => None,
             });
             let hurry = next.is_some_and(|next| is_needless(next));

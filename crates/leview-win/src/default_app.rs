@@ -1,22 +1,18 @@
 //! Which formats open with Leview, and the page of Windows Settings where the user chooses it. Only the user
 //! can change it, and only there.
 
-use std::{io, mem, thread};
+use std::io;
 
 use leview_core::formats::{FORMATS, FormatInfo};
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-    CoInitializeEx, CoTaskMemFree, CoUninitialize,
-};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::{
     AL_EFFECTIVE, AT_FILEEXTENSION, ApplicationAssociationRegistration,
-    IApplicationAssociationRegistration, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
-    ShellExecuteExW,
+    IApplicationAssociationRegistration,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::PCWSTR;
 use windows_registry::LOCAL_MACHINE;
 
+use crate::link::{in_apartment, open};
 use crate::registration::{APPLICATION, is_ours, is_registered};
 use crate::wide;
 
@@ -99,41 +95,6 @@ pub fn open_settings(page: Page) -> io::Result<()> {
         Page::Own => open(&Page::Own.address()).or_else(|_| open(&Page::General.address())),
         Page::General => open(&Page::General.address()),
     })
-}
-
-fn open(address: &str) -> io::Result<()> {
-    let address = wide(address);
-    let mut request = SHELLEXECUTEINFOW {
-        cbSize: mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        // The thread ends when it returns.
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-        lpFile: PCWSTR(address.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    // SAFETY: the structure has its size, and its only text lives until the end of this function.
-    unsafe { ShellExecuteExW(&mut request)? };
-    Ok(())
-}
-
-/// Runs `work` in a thread of its own where COM is ready, as the shell of Windows wants it.
-fn in_apartment<T: Send + 'static>(
-    work: impl FnOnce() -> io::Result<T> + Send + 'static,
-) -> io::Result<T> {
-    let thread = thread::Builder::new()
-        .name("default applications".to_owned())
-        .spawn(move || {
-            // SAFETY: the thread is new, and COM ends in it after its last use.
-            unsafe {
-                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
-                let result = work();
-                CoUninitialize();
-                result
-            }
-        })?;
-    thread
-        .join()
-        .unwrap_or_else(|_| Err(io::Error::other("the thread has ended")))
 }
 
 /// The build of Windows and its last part, which says the monthly update.

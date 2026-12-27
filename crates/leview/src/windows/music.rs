@@ -17,9 +17,10 @@ use leview_core::ipc::SongInfo;
 use leview_core::queue::{Queue, Repeat};
 use leview_core::{Error, ErrorKind, sequence, trace};
 
-use super::more::more_menu;
+use super::more::{actions, more_menu};
 use super::queue_panel::{self, QueueEvent, QueuePanel};
 use crate::i18n::{t, t_with, t_with_all};
+use crate::info::{self, InfoPanel};
 use crate::opening::{FolderSource, MusicTools, SongSource};
 use crate::player::bar::{Bar, is_narrow};
 use crate::player::playback::{Playback, PlaybackEvent};
@@ -54,6 +55,8 @@ pub enum MusicEvent {
     Changed(PathBuf),
     /// The only song cannot be played.
     Failed(ErrorKind),
+    /// The queue is on screen, where the information was.
+    QueueShown,
 }
 
 impl EventEmitter<MusicEvent> for MusicView {}
@@ -102,6 +105,8 @@ pub struct MusicView {
     /// Real pixels of the timeline that were filled when it was last drawn because of the time.
     filled: u64,
     panel: Option<(Entity<QueuePanel>, Subscription)>,
+    /// The other panel. There is only one at a time.
+    info: Option<Entity<InfoPanel>>,
     _events: Subscription,
 }
 
@@ -151,6 +156,7 @@ impl MusicView {
             message: None,
             filled: 0,
             panel: None,
+            info: None,
             playback,
         };
         if late {
@@ -178,6 +184,15 @@ impl MusicView {
 
     pub fn playback(&self) -> &Entity<Playback> {
         &self.playback
+    }
+
+    /// The panel of the information, which takes the place of the queue.
+    pub fn set_info(&mut self, info: Option<Entity<InfoPanel>>, cx: &mut Context<Self>) {
+        if info.is_some() {
+            self.panel = None;
+        }
+        self.info = info;
+        cx.notify();
     }
 
     pub fn queue(&self) -> &Queue {
@@ -464,6 +479,9 @@ impl MusicView {
                 });
             self.panel = Some((panel, events));
             self.show_place(cx);
+            if self.info.take().is_some() {
+                cx.emit(MusicEvent::QueueShown);
+            }
         }
         cx.notify();
     }
@@ -498,7 +516,7 @@ impl MusicView {
         let shown = self.shown.as_ref()?;
         let colours = Theme::of(cx).colours;
         let is_narrow = is_narrow(window);
-        let side = if self.panel.is_some() || is_narrow {
+        let side = if self.panel.is_some() || self.info.is_some() || is_narrow {
             SMALL_COVER
         } else {
             COVER
@@ -720,7 +738,12 @@ impl Render for MusicView {
             .bg(colours.surface)
             .text(BODY)
             .text_color(colours.text)
-            .child(TitleBar::new(file_name(self.queue.current())).actions(self.more.clone()))
+            .child(
+                TitleBar::new(file_name(self.queue.current())).actions(actions(
+                    info::button(&self.focus, self.info.is_some(), cx),
+                    &self.more,
+                )),
+            )
             .child(
                 div()
                     .relative()
@@ -733,7 +756,8 @@ impl Render for MusicView {
                             .children(self.identity(window, cx))
                             .children(notice),
                     )
-                    .children(self.panel.as_ref().map(|(panel, _)| panel.clone())),
+                    .children(self.panel.as_ref().map(|(panel, _)| panel.clone()))
+                    .children(self.info.clone()),
             )
             .child(bar)
     }

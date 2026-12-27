@@ -2,6 +2,8 @@
 
 mod length;
 mod mpv;
+mod probe;
 mod worker;
 
+pub use probe::{PROBE, probe};
 pub use worker::{LIBRARY, Plays, run};

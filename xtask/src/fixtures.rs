@@ -21,10 +21,10 @@ use serde::Deserialize;
 use tiff::encoder::{TiffEncoder, colortype};
 
 use crate::download::{digest, download};
-use crate::{fetch_native, folders, songs, videos};
+use crate::{fetch_native, folders, info, songs, videos};
 
 /// Change it when this file makes other samples, so that the old ones are made again.
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 /// More than any sample needs.
 const DOWNLOAD_BYTES: u64 = 32 << 20;
 
@@ -77,6 +77,7 @@ pub fn run() -> anyhow::Result<()> {
     songs::make(&folder)?;
     // The tests also play the long song of `bench audio`.
     songs::measured(&folder.join("bench"))?;
+    info::make(&folder.join("info"))?;
     println!("Making the folders…");
     folders::make(&folder)?;
     fs::write(stamp, made)?;
@@ -337,7 +338,7 @@ fn png_header(width: u32, height: u32) -> Vec<u8> {
     file
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
+pub fn crc32(bytes: &[u8]) -> u32 {
     !bytes.iter().fold(u32::MAX, |crc, byte| {
         (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
             (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))

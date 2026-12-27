@@ -10,6 +10,7 @@ pub mod graphics;
 pub mod instance;
 mod job;
 pub mod library;
+pub mod link;
 pub mod locale;
 pub mod process;
 pub mod registration;

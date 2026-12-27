@@ -88,6 +88,29 @@ fn every_required_format_shows_the_same_picture() {
 }
 
 #[test]
+fn the_colour_depth_is_the_one_of_the_file() {
+    for (name, bits) in [
+        ("sample.png", 24),
+        ("transparent.png", 32),
+        ("deep.png", 48),
+        ("sample.jpg", 24),
+        ("cmyk.jpg", 32),
+        ("sample.gif", 8),
+        ("sample.bmp", 24),
+        ("run-length.bmp", 8),
+        ("sample.webp", 24),
+        ("sample.ico", 32),
+        ("colour-16.tif", 48),
+        ("table-8.tif", 8),
+        ("table-4.tif", 4),
+        ("white-is-zero.tif", 1),
+        ("ink.tif", 40),
+    ] {
+        assert_eq!(open(name).unwrap().pixel_bits, bits, "{name}");
+    }
+}
+
+#[test]
 fn files_of_other_programs_look_as_in_them() {
     for (name, tolerance) in [
         ("lossy.webp", 1.0),

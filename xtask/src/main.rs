@@ -9,6 +9,7 @@ mod fetch_native;
 mod fixtures;
 mod folders;
 mod icon;
+mod info;
 mod licences;
 mod release;
 mod songs;

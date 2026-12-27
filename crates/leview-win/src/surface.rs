@@ -18,7 +18,7 @@ use crate::window::native;
 
 const CLASS: PCWSTR = w!("LeviewVideo");
 
-/// A child window that covers its parent. It is disabled, and so is the one that the other process makes
+/// A child window at the top left of its parent. It is disabled, and so is the one that the other process makes
 /// inside it, so the pointer and the keyboard always go to the parent.
 ///
 /// It belongs to the thread that creates it, which must be that of the parent.

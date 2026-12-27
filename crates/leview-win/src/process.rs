@@ -1,11 +1,13 @@
 //! Worker processes: this same program, started to do one kind of work (decision 0002).
 
+use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, PipeReader, PipeWriter};
+use std::io::{self, PipeReader, PipeWriter, Read};
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::time::Duration;
-use std::{ffi::c_void, mem, ptr};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+use std::{ffi::c_void, mem, ptr, thread};
 
 use leview_core::ipc::HandleValue;
 use windows::Win32::Foundation::{
@@ -26,12 +28,12 @@ use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-    GetProcessTimes, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_FORCEOFFFEEDBACK,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    GetCurrentProcess, GetProcessTimes, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    STARTUPINFOW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -61,13 +63,31 @@ impl Worker {
     pub fn start(program: &Path, kind: &str, memory: usize) -> io::Result<(Self, Pipes)> {
         let (worker_input, requests) = io::pipe()?;
         let (replies, worker_output) = io::pipe()?;
+        let pipes = [worker_input.as_handle(), worker_output.as_handle()];
+        let worker = Self::launch(program, &[WORKER_ARGUMENT, kind], pipes, memory)?;
+        Ok((worker, Pipes { requests, replies }))
+    }
+
+    /// Starts a program that is not Leview, with no input. What it writes is the only thing that it can give.
+    fn tool(program: &Path, arguments: &[&str], memory: usize) -> io::Result<(Self, PipeReader)> {
+        // The end that would write closes here, so its input ends at once.
+        let (input, _) = io::pipe()?;
+        let (answer, output) = io::pipe()?;
+        let pipes = [input.as_handle(), output.as_handle()];
+        let tool = Self::launch(program, arguments, pipes, memory)?;
+        Ok((tool, answer))
+    }
+
+    fn launch(
+        program: &Path,
+        arguments: &[&str],
+        pipes: [BorrowedHandle; 2],
+        memory: usize,
+    ) -> io::Result<Self> {
         let job = Job::new(memory)?;
-        let inherited = [
-            raw(worker_input.as_handle()),
-            raw(worker_output.as_handle()),
-        ];
+        let inherited = pipes.map(raw);
         for handle in inherited {
-            // SAFETY: both pipes are open until the end of this function.
+            // SAFETY: both pipes are open while they are borrowed.
             unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)? };
         }
 
@@ -90,11 +110,15 @@ impl Worker {
             },
             lpAttributeList: attributes.list(),
         };
-        // A path cannot have quotes, and the other two are words of ours.
-        let mut command = wide(format!(
-            "\"{}\" {WORKER_ARGUMENT} {kind}",
-            program.display()
-        ));
+        // A path cannot have quotes.
+        let mut command = OsString::from("\"");
+        command.push(program);
+        command.push("\"");
+        for argument in arguments {
+            command.push(" ");
+            command.push(quoted(argument));
+        }
+        let mut command = wide(command);
         let application = wide(program);
         // Not the folder of the user's files, which a worker would keep from being deleted.
         let folder = program.parent().map(wide);
@@ -107,7 +131,8 @@ impl Worker {
                 None,
                 None,
                 true,
-                EXTENDED_STARTUPINFO_PRESENT,
+                // Without a console, which would show a window for the programs that use one.
+                EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS,
                 None,
                 PCWSTR(
                     folder
@@ -125,12 +150,11 @@ impl Worker {
                 OwnedHandle::from_raw_handle(started.hThread.0),
             )
         };
-        let worker = Self {
+        Ok(Self {
             process,
             id: started.dwProcessId,
             _job: job,
-        };
-        Ok((worker, Pipes { requests, replies }))
+        })
     }
 
     pub fn id(&self) -> u32 {
@@ -180,6 +204,70 @@ impl Worker {
         let ticks =
             |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
         Ok(Duration::from_nanos((ticks(kernel) + ticks(user)) * 100))
+    }
+}
+
+/// An argument as programs separate them: between quotes, with a bar before each quote inside, and twice the bars
+/// that come before one.
+fn quoted(argument: &str) -> String {
+    let mut text = String::from("\"");
+    let mut bars = 0;
+    for letter in argument.chars() {
+        match letter {
+            '\\' => bars += 1,
+            '"' => {
+                text.extend(std::iter::repeat_n('\\', bars + 1));
+                bars = 0;
+            }
+            _ => bars = 0,
+        }
+        text.push(letter);
+    }
+    text.extend(std::iter::repeat_n('\\', bars));
+    text.push('"');
+    text
+}
+
+/// Runs a program of others and gives what it writes, without a window. It ends if it takes longer than `time`, if
+/// it writes more than `limit` bytes or if `is_needless` says that nobody waits for it any more.
+pub fn output_of(
+    program: &Path,
+    arguments: &[&str],
+    memory: usize,
+    limit: usize,
+    time: Duration,
+    is_needless: impl Fn() -> bool,
+) -> io::Result<Vec<u8>> {
+    /// How long until it asks again.
+    const STEP: Duration = Duration::from_millis(50);
+    let start = Instant::now();
+    let (tool, answer) = Worker::tool(program, arguments, memory)?;
+    let (sender, receiver) = mpsc::channel();
+    // It ends when the program does, which is with `tool`.
+    thread::Builder::new()
+        .name("answer".to_owned())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let read = answer.take(limit as u64 + 1).read_to_end(&mut bytes);
+            sender.send(read.map(|_| bytes)).ok();
+        })?;
+    loop {
+        match receiver.recv_timeout(STEP) {
+            Ok(bytes) => {
+                let bytes = bytes?;
+                drop(tool);
+                return if bytes.len() > limit {
+                    Err(io::Error::from(io::ErrorKind::FileTooLarge))
+                } else {
+                    Ok(bytes)
+                };
+            }
+            Err(RecvTimeoutError::Timeout) if is_needless() => {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            Err(RecvTimeoutError::Timeout) if start.elapsed() < time => {}
+            Err(_) => return Err(io::Error::from(io::ErrorKind::TimedOut)),
+        }
     }
 }
 
@@ -417,6 +505,67 @@ mod tests {
         // Its input closes, so it ends.
         child.wait().unwrap();
         assert!(!children(std::process::id()).unwrap().contains(&child.id()));
+    }
+
+    /// It runs again as the other program, which prints the arguments that it gets.
+    #[test]
+    fn the_arguments_of_another_program_arrive_as_they_are() {
+        const MARK: &str = "leview arguments";
+        let name = "process::tests::the_arguments_of_another_program_arrive_as_they_are";
+        let given = [
+            r"C:\folder with spaces\\",
+            r#"a "quoted" \" text"#,
+            "ñ 日本 & | > %PATH% ^ '",
+            r"ends \\",
+        ];
+        let arguments: Vec<_> = std::env::args().collect();
+        if let Some(mark) = arguments.iter().position(|text| text == MARK) {
+            assert_eq!(arguments[mark + 1..], given);
+            println!("they are the same");
+            return;
+        }
+        let program = std::env::current_exe().unwrap();
+        let mut all = vec!["--exact", name, "--nocapture", "--", MARK];
+        all.extend(given);
+        let run = |limit| {
+            output_of(
+                &program,
+                &all,
+                1 << 30,
+                limit,
+                Duration::from_secs(30),
+                || false,
+            )
+        };
+        let text = String::from_utf8(run(1 << 16).unwrap()).unwrap();
+        assert!(text.contains("they are the same"), "{text}");
+        assert_eq!(
+            run(10).unwrap_err().kind(),
+            io::ErrorKind::FileTooLarge,
+            "it writes more than ten bytes"
+        );
+    }
+
+    #[test]
+    fn a_program_that_takes_too_long_ends() {
+        let system = std::env::var_os("SystemRoot").unwrap();
+        let program = Path::new(&system).join(r"System32\ping.exe");
+        let start = Instant::now();
+        let run = |time, is_needless: bool| {
+            let arguments = ["-n", "60", "127.0.0.1"];
+            output_of(&program, &arguments, 1 << 28, 1 << 20, time, || is_needless)
+                .unwrap_err()
+                .kind()
+        };
+        assert_eq!(
+            run(Duration::from_millis(300), false),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            run(Duration::from_secs(30), true),
+            io::ErrorKind::Interrupted
+        );
+        assert!(start.elapsed() < Duration::from_secs(20));
     }
 
     #[test]

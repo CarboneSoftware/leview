@@ -3,7 +3,7 @@
 
 use std::io;
 
-use gpui::Window;
+use gpui::{Window, px, size};
 use leview_core::picture::Size;
 use leview_win::surface::Surface;
 
@@ -31,9 +31,10 @@ impl VideoSurface {
         self.surface.id()
     }
 
-    /// Takes the size that the window has now. The worker follows by itself.
-    pub fn follow(&mut self, window: &Window) -> io::Result<()> {
-        let size = real_pixels(window.viewport_size(), window);
+    /// Takes the size that the window has now, except the width `beside` at its right. The worker follows by itself.
+    pub fn follow(&mut self, beside: f32, window: &Window) -> io::Result<()> {
+        let whole = window.viewport_size();
+        let size = real_pixels(size(whole.width - px(beside), whole.height), window);
         if self.size != size {
             self.size = size;
             self.surface.resize(size)?;

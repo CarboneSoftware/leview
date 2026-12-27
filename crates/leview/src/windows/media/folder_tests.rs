@@ -184,6 +184,8 @@ fn the_keys_go_through_the_folder(cx: &mut TestAppContext) {
     }
     // While a control has the focus, the arrows are its own.
     press(window.cx, "tab");
+    assert_eq!(focused(window.cx), "Information");
+    press(window.cx, "tab");
     assert_eq!(focused(window.cx), "More");
     press(window.cx, "tab");
     assert_eq!(focused(window.cx), "Previous");

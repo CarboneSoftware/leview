@@ -174,3 +174,73 @@ offer-later = You can change it whenever you like from Settings.
 offer-done = Done
 offer-again = Try again
 offer-close = Close
+
+# The information panel.
+info-title = Information
+info-close = Close panel
+info-name = Name
+info-folder = Folder
+info-size = Size on disk
+info-dimensions = Dimensions
+info-pages = Pages
+info-format = Format
+info-colour-depth = Colour depth
+info-created = Created
+info-modified = Modified
+info-photo = Photo
+info-taken = Date taken
+info-camera = Camera
+info-lens = Lens
+info-aperture = Aperture
+info-exposure = Exposure
+info-iso = ISO
+info-focal-length = Focal length
+info-coordinates = Coordinates
+info-map = See on a map
+info-duration = Duration
+info-container = Container
+info-resolution = Resolution
+info-frame-rate = Frame rate
+info-video-codec = Video codec
+info-total-bit-rate = Total bit rate
+info-recording = Recording
+info-recording-date = Date
+info-device = Device
+info-location = Location
+info-audio = Audio
+info-subtitles = Subtitles
+info-codec = Codec
+info-channels = Channels
+info-sample-rate = Sample rate
+info-bit-rate = Bit rate
+info-song = Song
+info-song-title = Title
+info-artist = Artist
+info-album = Album
+info-album-artist = Album artist
+info-track = Track
+info-year = Year
+info-genre = Genre
+info-all = All metadata
+info-copy = Copy
+info-selection = Selection
+info-pixels = { $width } × { $height } px
+info-pages-count = { $count } (showing the first)
+info-bits = { $count ->
+    [one] { $count } bit
+   *[other] { $count } bits
+}
+info-frames = { $count } fps
+info-mono = Mono
+info-stereo = Stereo
+info-channel-count = { $count ->
+    [one] { $count } channel
+   *[other] { $count } channels
+}
+info-track-name = { $number } · { $language }
+info-no-language = No language
+# What a screen reader says of each detail.
+info-detail = { $name }: { $value }
+
+shortcut-info = I
+shortcut-copy = Ctrl+C

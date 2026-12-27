@@ -124,6 +124,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
         .unwrap_or(1);
     Ok(Decoded {
         pages: structure.pages,
+        pixel_bits: u16::from(bits).saturating_mul(in_each_pixel),
         ..finish(
             FormatId::Tiff,
             size,

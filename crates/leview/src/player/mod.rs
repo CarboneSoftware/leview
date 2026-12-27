@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use futures_channel::mpsc::Receiver;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Action, AnyElement, App, AppContext, ClickEvent, Context, DispatchPhase, Entity, EventEmitter,
-    FocusHandle, Global, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, WindowBackgroundAppearance, actions, canvas, div, px, rgb, text,
+    Action, AnyElement, App, AppContext, ClickEvent, Context, DispatchPhase, Div, Entity,
+    EventEmitter, FocusHandle, Global, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowBackgroundAppearance,
+    actions, canvas, div, px, rgb, text,
 };
 use leview_core::{Error, ErrorKind, trace};
 
@@ -23,10 +24,11 @@ use self::bar::Bar;
 use self::playback::{Playback, PlaybackEvent, Sound};
 use self::surface::VideoSurface;
 use crate::i18n::{t, t_with};
+use crate::info::{self, InfoPanel};
 use crate::media_worker::News;
 use crate::opening::Playing;
 use crate::ui::button::{Button, ButtonKind, IconButton};
-use crate::ui::focus::CONTROL;
+use crate::ui::focus::{CONTROL, TEXT};
 use crate::ui::frame::TitleBar;
 use crate::ui::icon::Icon;
 use crate::ui::menu::MenuButton;
@@ -34,7 +36,7 @@ use crate::ui::notice::Notice;
 use crate::ui::tokens::{BODY, StyledText, Theme, size as sizes, space};
 use crate::viewer::file_error::file_name;
 use crate::viewer::image::LOADING_DELAY;
-use crate::windows::more::more_menu;
+use crate::windows::more::{actions, more_menu};
 
 actions!(
     player,
@@ -91,12 +93,14 @@ pub fn keys() -> Vec<KeyBinding> {
     let view = Some(PLAYER);
     let outside = format!("{PLAYER} && !{CONTROL}");
     let outside = Some(outside.as_str());
+    let off_texts = format!("{PLAYER} && !{CONTROL} && !{TEXT}");
+    let off_texts = Some(off_texts.as_str());
     vec![
         KeyBinding::new("space", PlayOrPause, outside),
         KeyBinding::new("left", Back, outside),
         KeyBinding::new("right", Forward, outside),
-        KeyBinding::new("up", VolumeUp, outside),
-        KeyBinding::new("down", VolumeDown, outside),
+        KeyBinding::new("up", VolumeUp, off_texts),
+        KeyBinding::new("down", VolumeDown, off_texts),
         KeyBinding::new("m", Mute, view),
         KeyBinding::new("f", FullScreen, view),
         KeyBinding::new("f11", FullScreen, view),
@@ -127,6 +131,7 @@ pub struct PlayerView {
     focus: FocusHandle,
     more: Entity<MenuButton>,
     _more: Subscription,
+    info: Option<Entity<InfoPanel>>,
     name: SharedString,
     playback: Entity<Playback>,
     /// It has taken long enough to say that it is opening.
@@ -168,6 +173,7 @@ impl PlayerView {
             // The controls stay while it is open, and for a while after it closes.
             _more: cx.observe_in(&more, window, |this, _, window, cx| this.stir(window, cx)),
             more,
+            info: None,
             focus,
             name: file_name(&path),
             _events: cx.subscribe_in(&playback, window, Self::hear),
@@ -212,12 +218,30 @@ impl PlayerView {
         &self.playback
     }
 
+    #[cfg(test)]
+    pub fn are_controls_hidden(&self) -> bool {
+        self.controls_hidden
+    }
+
     /// `can_go` says whether there is a previous file and a next one.
     pub fn set_neighbours(&mut self, can_go: [bool; 2], cx: &mut Context<Self>) {
         if self.can_go != can_go {
             self.can_go = can_go;
             cx.notify();
         }
+    }
+
+    /// The panel at the right of the picture. It does not hide with the controls.
+    pub fn set_info(&mut self, info: Option<Entity<InfoPanel>>, cx: &mut Context<Self>) {
+        self.info = info;
+        cx.notify();
+    }
+
+    /// The panel, if it is seen now, and the width that it takes from the picture.
+    fn side(&self, window: &Window) -> (Option<Entity<InfoPanel>>, f32) {
+        let info = self.info.clone().filter(|_| info::is_seen(window));
+        let room = info.as_ref().map_or(0.0, |_| info::room(window));
+        (info, room)
     }
 
     fn hear(
@@ -364,28 +388,41 @@ impl PlayerView {
     /// Everything over the picture.
     fn chrome(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let title = (!window.is_fullscreen())
-            .then(|| TitleBar::new(self.name.clone()).actions(self.more.clone()));
+        let title = (!window.is_fullscreen()).then(|| {
+            let info = info::button(&self.focus, self.info.is_some(), cx);
+            TitleBar::new(self.name.clone())
+                .actions(actions(info.unseen(self.controls_hidden), &self.more))
+        });
+        // They stay where they are for the keyboard and for screen readers.
+        let hides = |part: Div| {
+            part.flex_none()
+                .when(self.controls_hidden, |part| part.opacity(0.0))
+        };
         div()
             .debug_selector(|| "player-controls".to_owned())
             .absolute()
             .inset_0()
             .flex()
             .flex_col()
-            // They stay where they are for the keyboard and for screen readers.
-            .when(self.controls_hidden, |chrome| chrome.opacity(0.0))
-            .children(title.map(|title| div().flex_none().bg(theme.colours.surface).child(title)))
+            .children(title.map(|title| hides(div()).bg(theme.colours.surface).child(title)))
             .child(
                 div()
                     .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .items_center()
-                    .justify_center()
-                    .children(self.middle(cx)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .justify_center()
+                            .children(self.middle(cx)),
+                    )
+                    .children(self.side(window).0),
             )
-            .child(self.bar(window, cx))
+            .child(hides(div()).child(self.bar(window, cx)))
     }
 
     /// What is said over the picture, away from the bars.
@@ -475,7 +512,7 @@ impl PlayerView {
     }
 
     /// Messages stay when the controls hide, because nobody may have seen them yet.
-    fn notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn notice(&self, beside: f32, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let text = match self.message? {
             Message::SoundUnsupported => t(cx, "player-sound-unsupported"),
             Message::DamagedFrom(ms) => {
@@ -493,7 +530,7 @@ impl PlayerView {
             div()
                 .absolute()
                 .left(px(space::S16))
-                .right(px(space::S16))
+                .right(px(beside + space::S16))
                 .bottom(px(sizes::BAR_PLAYER + space::S16))
                 .flex()
                 .child(Notice::warning(text, dismiss, cx)),
@@ -501,7 +538,7 @@ impl PlayerView {
     }
 
     /// The part of the picture that the user can press, behind everything else.
-    fn picture(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn picture(&self, beside: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let shows_picture = {
             let playback = self.playback.read(cx);
             playback.is_ready() && playback.info().video.is_some()
@@ -514,6 +551,7 @@ impl PlayerView {
             .aria_label(self.name.clone())
             .absolute()
             .inset_0()
+            .right(px(beside))
             // Over the video there is nothing, so that it is seen.
             .when(!shows_picture, |picture| picture.bg(rgb(BLACK)))
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
@@ -545,10 +583,11 @@ pub fn with_keys<V: InteractiveElement>(view: V, playback: &Entity<Playback>) ->
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (_, beside) = self.side(window);
         let followed = self.playback.update(cx, |playback, _| {
             playback
                 .surface()
-                .map_or(Ok(()), |surface| surface.follow(window))
+                .map_or(Ok(()), |surface| surface.follow(beside, window))
         });
         if let Err(error) = followed {
             trace::failure("surface_failed", &error);
@@ -567,9 +606,19 @@ impl Render for PlayerView {
             .size_full()
             .text(BODY)
             .text_color(Theme::of(cx).colours.text)
-            .child(self.picture(cx))
+            // The picture does not reach what is under the panel, and the window is transparent.
+            .children((beside > 0.0).then(|| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .w(px(beside))
+                    .bg(rgb(BLACK))
+            }))
+            .child(self.picture(beside, cx))
             .child(self.chrome(window, cx))
-            .children(self.notice(cx))
+            .children(self.notice(beside, cx))
             .child(
                 canvas(
                     |_, _, _| {},

@@ -14,17 +14,19 @@ workspace = true
 
 [dependencies]
 fast_image_resize.workspace = true
+flate2.workspace = true
 gif.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "ico", "png", "webp"] }
+kamadak-exif.workspace = true
 leview-core.workspace = true
 leview-win.workspace = true
 lofty.workspace = true
 moxcms.workspace = true
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tiff.workspace = true
 zune-jpeg.workspace = true
 
 [dev-dependencies]
-flate2.workspace = true
 image = { workspace = true, features = ["jpeg", "tiff"] }

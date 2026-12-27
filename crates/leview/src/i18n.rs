@@ -70,6 +70,15 @@ impl Texts {
         self.get(key, None)
     }
 
+    /// The text of `key` with several values in it.
+    pub fn text_with<'a>(
+        &self,
+        key: &str,
+        values: impl IntoIterator<Item = (&'a str, impl Into<FluentValue<'a>>)>,
+    ) -> SharedString {
+        self.get(key, Some(&FluentArgs::from_iter(values)))
+    }
+
     fn get(&self, key: &str, args: Option<&FluentArgs>) -> SharedString {
         let pattern = self
             .bundle
@@ -110,8 +119,7 @@ pub fn t_with_all<'a>(
     key: &str,
     values: impl IntoIterator<Item = (&'a str, impl Into<FluentValue<'a>>)>,
 ) -> SharedString {
-    let args = FluentArgs::from_iter(values);
-    cx.global::<Texts>().get(key, Some(&args))
+    cx.global::<Texts>().text_with(key, values)
 }
 
 #[cfg(test)]

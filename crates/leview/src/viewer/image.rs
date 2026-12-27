@@ -111,11 +111,12 @@ pub struct ImageView {
 }
 
 impl ImageView {
-    /// `opened` is what `source` has just opened.
+    /// `opened` is what `source` has just opened, and `beside` the width of what is at the right of the stage.
     pub fn new(
         name: SharedString,
         source: Arc<dyn ImageSource>,
         opened: Opened,
+        beside: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -128,7 +129,7 @@ impl ImageView {
         let mut this = Self {
             name,
             source,
-            viewport: Viewport::new(picture, whole_stage(window)),
+            viewport: Viewport::new(picture, whole_stage(beside, window)),
             base: Layer {
                 drawing: Drawing::whole(picture, pixels.size),
                 pixels: to_image(pixels),
@@ -158,9 +159,9 @@ impl ImageView {
     }
 
     /// Goes with the window, and asks for a new drawing if the one on screen has not the size it should have.
-    /// Whoever shows the view calls it before each frame.
-    pub fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.viewport.set_stage(whole_stage(window));
+    /// Whoever shows the view calls it before each frame, with the width of what is at the right of the stage.
+    pub fn follow(&mut self, beside: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.viewport.set_stage(whole_stage(beside, window));
         if self.viewport.is_served_by(self.base.drawing)
             && let Some(old) = self.detail.take()
         {
@@ -302,6 +303,10 @@ impl ImageView {
             None => {}
         }
         cx.notify();
+    }
+
+    pub fn info(&self) -> &ImageInfo {
+        &self.info
     }
 
     /// 1 is 100 %.
@@ -534,15 +539,19 @@ fn stage_origin(window: &Window) -> Point<Pixels> {
     point(px(0.0), px(top))
 }
 
-/// The real pixels of the stage of a window: all of it except its two bars.
-pub fn whole_stage(window: &Window) -> Size {
+/// The real pixels of the stage of a window: all of it except its two bars and what is at its right, which has the
+/// width `beside`.
+pub fn whole_stage(beside: f32, window: &Window) -> Size {
     let bounds = window.viewport_size();
     let bars = if window.is_fullscreen() {
         0.0
     } else {
         sizes::TITLE_BAR + sizes::BAR_IMAGE
     };
-    real_pixels(size(bounds.width, bounds.height - px(bars)), window)
+    real_pixels(
+        size(bounds.width - px(beside), bounds.height - px(bars)),
+        window,
+    )
 }
 
 pub fn real_pixels(room: gpui::Size<Pixels>, window: &Window) -> Size {
@@ -685,6 +694,7 @@ pub mod testing {
                 width,
                 height,
                 bit_depth: 8,
+                pixel_bits: 32,
                 has_alpha: false,
                 pages: 1,
                 animated,

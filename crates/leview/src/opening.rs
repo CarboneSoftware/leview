@@ -229,6 +229,7 @@ pub mod testing {
     use gpui::App;
 
     use super::*;
+    use crate::info::source::testing::{FakeFacts, use_fake_facts};
     use crate::viewer::image::testing::{Asked, FakeSource, Shared, never, now, pixels};
 
     /// What the test sees of a worker: what it was told, and how to answer.
@@ -358,6 +359,7 @@ pub mod testing {
         pub images: Shared,
         pub folder: Arc<Mutex<FakeFolder>>,
         pub players: Rc<RefCell<Vec<FakeWorker>>>,
+        pub facts: Arc<Mutex<FakeFacts>>,
     }
 
     /// Makes the windows use files that do not exist. The extension says which kind they are; `slow` is
@@ -380,6 +382,7 @@ pub mod testing {
             images: images.clone(),
             folder: Arc::default(),
             players: players.clone(),
+            facts: use_fake_facts(cx),
         };
         cx.set_global(FolderSource(Rc::new(SharedFolder(fakes.folder.clone()))));
         let (tags, another) = (fakes.tags.clone(), new_player.clone());

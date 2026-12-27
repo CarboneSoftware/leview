@@ -317,7 +317,7 @@ impl SettingsWindow {
                     .child(div().pt(px(space::S4)).child(Link::new(
                         "about-repository",
                         REPOSITORY.trim_start_matches("https://").into(),
-                        REPOSITORY,
+                        |cx| cx.open_url(REPOSITORY),
                     ))),
             )
             .child(

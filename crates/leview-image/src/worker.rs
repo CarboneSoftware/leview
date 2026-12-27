@@ -19,9 +19,9 @@ use serde::Serialize;
 
 use crate::animate::Animation;
 use crate::decode::{Decoded, decode};
-use crate::failure;
 use crate::render::Picture;
 use crate::song::{self, Tags};
+use crate::{failure, metadata};
 
 /// Answers requests until the UI process closes the pipe.
 pub fn run() -> io::Result<()> {
@@ -62,6 +62,12 @@ pub fn run() -> io::Result<()> {
                 fit,
                 section,
             } => reply(id, song(file, &extension, fit, section))?,
+            ImageCommand::Metadata { file } => reply(
+                id,
+                process::receive_file(file)
+                    .map_err(Error::from)
+                    .and_then(metadata::read),
+            )?,
         }
     }
     Ok(())
@@ -260,6 +266,7 @@ fn describe(decoded: &Decoded, fit: Size) -> ImageInfo {
         width,
         height,
         bit_depth: decoded.bit_depth,
+        pixel_bits: decoded.pixel_bits,
         has_alpha: decoded.picture.is_transparent(),
         pages: decoded.pages,
         animated: decoded.animated,

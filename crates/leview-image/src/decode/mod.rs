@@ -29,6 +29,8 @@ pub struct Decoded {
     pub picture: Picture,
     /// Bits of each channel in the file.
     pub bit_depth: u8,
+    /// Bits of each pixel in the file, with all its channels. Those of a colour table are the ones of its places.
+    pub pixel_bits: u16,
     pub pages: u32,
     pub animated: bool,
 }
@@ -47,7 +49,11 @@ pub fn decode(bytes: &[u8], extension: &str) -> Result<Decoded, Error> {
         FormatId::Webp => webp(bytes),
         FormatId::Bmp => {
             let decoder = BmpDecoder::new(Cursor::new(bytes)).map_err(from_image)?;
-            still(FormatId::Bmp, decoder)
+            let picture = still(FormatId::Bmp, decoder)?;
+            Ok(Decoded {
+                pixel_bits: bitmap_bits(&bytes[BITMAP_HEADER..]).unwrap_or(picture.pixel_bits),
+                ..picture
+            })
         }
         FormatId::Tiff => tiff::decode(bytes),
         FormatId::Ico => ico::decode(bytes),
@@ -66,10 +72,35 @@ pub fn decode(bytes: &[u8], extension: &str) -> Result<Decoded, Error> {
 fn png(bytes: &[u8]) -> Result<Decoded, Error> {
     let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits()).map_err(from_image)?;
     let animated = decoder.is_apng().unwrap_or(false);
+    let picture = still(FormatId::Png, decoder)?;
+    // The first part of every PNG says it.
+    let pixel_bits = match bytes.get(24..26) {
+        Some([bits, kind]) => {
+            u16::from(*bits)
+                * match kind {
+                    2 => 3,
+                    4 => 2,
+                    6 => 4,
+                    _ => 1,
+                }
+        }
+        _ => picture.pixel_bits,
+    };
     Ok(Decoded {
         animated,
-        ..still(FormatId::Png, decoder)?
+        pixel_bits,
+        ..picture
     })
+}
+
+/// Bytes of a BMP before the header of its bitmap.
+const BITMAP_HEADER: usize = 14;
+
+/// The bits of each pixel, by the header of a bitmap. The one of 12 bytes has smaller numbers.
+fn bitmap_bits(bitmap: &[u8]) -> Option<u16> {
+    let place = if bitmap.first() == Some(&12) { 10 } else { 14 };
+    let bits = u16::from_le_bytes(*bitmap.get(place..)?.first_chunk()?);
+    (bits > 0).then_some(bits)
 }
 
 fn gif(bytes: &[u8]) -> Result<Decoded, Error> {
@@ -82,7 +113,9 @@ fn gif(bytes: &[u8]) -> Result<Decoded, Error> {
         .map_err(|error| failure(ErrorKind::Damaged, error))?;
     // What comes after the first frame does not matter to show it.
     let mut another = || matches!(frames.read_next_frame(), Ok(Some(_)));
+    // The most that its colour tables can have.
     Ok(Decoded {
+        pixel_bits: 8,
         animated: another() && another(),
         ..picture
     })
@@ -239,6 +272,7 @@ fn finish(
         format,
         picture: Picture::new(size, channels, pixels, profile.as_deref(), orientation)?,
         bit_depth,
+        pixel_bits: u16::from(bit_depth) * channels.count() as u16,
         pages: 1,
         animated: false,
     })

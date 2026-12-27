@@ -671,6 +671,20 @@ pub fn demuxers() -> BTreeSet<&'static str> {
     formats.chain(&SUBTITLE_DEMUXERS).copied().collect()
 }
 
+/// The format of a file that one of these demuxers reads, as FFmpeg writes them: `matroska,webm`. Several formats can
+/// share one, and then the extension of the file says which.
+pub fn of_demuxers(names: &str, extension: &str) -> Option<FormatId> {
+    let is_read =
+        |format: &&FormatInfo| names.split(',').any(|name| format.demuxers.contains(&name));
+    let extension = extension.to_lowercase();
+    FORMATS
+        .iter()
+        .filter(is_read)
+        .find(|format| format.extensions.contains(&extension.as_str()))
+        .or_else(|| FORMATS.iter().find(is_read))
+        .map(|format| format.id)
+}
+
 fn contains(head: &[u8], part: &[u8]) -> bool {
     head.windows(part.len()).any(|window| window == part)
 }
@@ -927,6 +941,25 @@ mod tests {
         assert_eq!(id(b"", "jpg"), Err(ErrorKind::Damaged));
         assert_eq!(id(&[0; HEAD_BYTES], "tiff"), Err(ErrorKind::Damaged));
         assert_eq!(id(b"", "prproj"), Err(ErrorKind::Unsupported));
+    }
+
+    #[test]
+    fn a_demuxer_of_several_formats_leaves_it_to_the_extension() {
+        let names = "mov,mp4,m4a,3gp,3g2,mj2";
+        for (names, extension, format) in [
+            ("matroska,webm", "mkv", Some(FormatId::Mkv)),
+            ("matroska,webm", "WEBM", Some(FormatId::Webm)),
+            ("matroska,webm", "mka", Some(FormatId::Mka)),
+            ("matroska,webm", "mp4", Some(FormatId::Mkv)),
+            (names, "m4a", Some(FormatId::M4a)),
+            (names, "mov", Some(FormatId::Mov)),
+            (names, "", Some(FormatId::Mp4)),
+            ("mp3", "mp3", Some(FormatId::Mp3)),
+            ("image2", "jpg", None),
+            ("", "mp4", None),
+        ] {
+            assert_eq!(of_demuxers(names, extension), format, "{names} {extension}");
+        }
     }
 
     /// These open other files, or addresses.

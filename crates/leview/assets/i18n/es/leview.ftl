@@ -172,3 +172,73 @@ offer-later = Puedes cambiarlo cuando quieras desde Configuración.
 offer-done = Listo
 offer-again = Intentar de nuevo
 offer-close = Cerrar
+
+# The information panel.
+info-title = Información
+info-close = Cerrar panel
+info-name = Nombre
+info-folder = Carpeta
+info-size = Tamaño en disco
+info-dimensions = Dimensiones
+info-pages = Páginas
+info-format = Formato
+info-colour-depth = Prof. de color
+info-created = Creación
+info-modified = Modificación
+info-photo = Foto
+info-taken = Fecha de toma
+info-camera = Cámara
+info-lens = Lente
+info-aperture = Apertura
+info-exposure = Exposición
+info-iso = ISO
+info-focal-length = Distancia focal
+info-coordinates = Coordenadas
+info-map = Ver en un mapa
+info-duration = Duración
+info-container = Contenedor
+info-resolution = Resolución
+info-frame-rate = Fotogramas
+info-video-codec = Códec de video
+info-total-bit-rate = Tasa de bits total
+info-recording = Grabación
+info-recording-date = Fecha
+info-device = Dispositivo
+info-location = Ubicación
+info-audio = Audio
+info-subtitles = Subtítulos
+info-codec = Códec
+info-channels = Canales
+info-sample-rate = Muestreo
+info-bit-rate = Tasa de bits
+info-song = Canción
+info-song-title = Título
+info-artist = Artista
+info-album = Álbum
+info-album-artist = Artista del álbum
+info-track = Pista
+info-year = Año
+info-genre = Género
+info-all = Todos los metadatos
+info-copy = Copiar
+info-selection = Selección
+info-pixels = { $width } × { $height } px
+info-pages-count = { $count } (se muestra la primera)
+info-bits = { $count ->
+    [one] { $count } bit
+   *[other] { $count } bits
+}
+info-frames = { $count } fps
+info-mono = Mono
+info-stereo = Estéreo
+info-channel-count = { $count ->
+    [one] { $count } canal
+   *[other] { $count } canales
+}
+info-track-name = { $number } · { $language }
+info-no-language = Sin idioma
+# What a screen reader says of each detail.
+info-detail = { $name }: { $value }
+
+shortcut-info = I
+shortcut-copy = Ctrl+C

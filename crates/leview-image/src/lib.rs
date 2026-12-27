@@ -3,6 +3,7 @@
 mod animate;
 mod colour;
 mod decode;
+mod metadata;
 mod render;
 mod song;
 mod worker;

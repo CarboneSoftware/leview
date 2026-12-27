@@ -135,6 +135,8 @@ pub enum ImageCommand {
         fit: Size,
         section: Option<HandleValue>,
     },
+    /// Reads what an image says about itself besides its pixels, and nothing of what the worker has changes.
+    Metadata { file: HandleValue },
 }
 
 /// Sections in which the frames of an animation come.
@@ -167,6 +169,8 @@ pub struct ImageInfo {
     pub height: u32,
     /// Bits of each channel in the file.
     pub bit_depth: u8,
+    /// Bits of each pixel in the file, with all its channels.
+    pub pixel_bits: u16,
     /// Whether something can be seen through it.
     pub has_alpha: bool,
     pub pages: u32,
@@ -399,6 +403,10 @@ mod tests {
                     section: None,
                 },
                 r#"{"id":7,"cmd":"song","file":12,"extension":"mp3","fit":[288,288],"section":null}"#,
+            ),
+            (
+                ImageCommand::Metadata { file: 12 },
+                r#"{"id":7,"cmd":"metadata","file":12}"#,
             ),
         ] {
             let request = Request { id: 7, command };

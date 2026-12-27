@@ -7,6 +7,7 @@ mod appearance;
 mod assets;
 mod default_app;
 mod i18n;
+mod info;
 mod licences;
 mod media_worker;
 mod opening;

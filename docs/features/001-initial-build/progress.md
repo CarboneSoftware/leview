@@ -13,7 +13,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 05 Music and queue | done | pass | pass | review: general, performance, and security, which the plan did not ask for (tags, covers and a new dependency); 2 review rounds (1 fix), 2 test rounds (1 fix). Bench medians on mains: first sound 571 ms, 59 MB; image 538 ms closed and 117 ms with a window open; video 959 ms |
 | 06 Settings | done | self | pass | review: only by its author, no separate reviewer. Whole end-to-end suite once: 69 of 69 in 1166 s. Not checked: FR-39/AC-2 and the accent of Windows changing while Leview is open |
 | 07 Installer and Windows integration | done | pass | pass | review: general, security; 1 review round, 2 test rounds (1 fix). Really installed and uninstalled, in Spanish and English, from File Explorer. Installer 112.5 MB; a 12-megapixel JPEG from File Explorer with Leview closed in about 0.5 s. Whole end-to-end suite 69 of 69 in 1162 s, before the fix of the installer |
-| 08 Information panel | pending | — | — | |
+| 08 Information panel | done | pass | pass | review: general, security; 1 review round, 2 test rounds (no criterion failed; 3 review findings fixed in between, without a new review). Panel visible in 19 to 33 ms. Whole end-to-end suite 75 of 75 in 1142 s; after the fixes only information, play_video and browse, 31 of 31 |
 | 09 Remaining formats and sandbox | pending | — | — | |
 | 10 File actions | pending | — | — | |
 | 11 Save, convert and resize | pending | — | — | |
@@ -107,6 +107,16 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 07: `cargo xtask release` has `--no-e2e`, only with `--dry-run`; a rehearsal does not ask GitHub whether the tag exists. It already calls `rsign` (decision 0011), and without the public update key it only warns until phase 19.
 - 07: `native/SOURCES.md` is not fully exact: the revisions of the mpv build image are inferred from its date, a few libraries have no fixed revision, and eight inside FFmpeg have no published version. To settle before the first public release.
 - 07: the installer closes Leview with a normal close message to each window of the copy it installs, and `--unregister` runs from the script of the uninstaller, which can report its exit code.
+- 08: `kamadak-exif` 0.6.2 (BSD-2-Clause, with `mutate_once`) instead of `nom-exif`, only for the names and texts of EXIF values; the structure of the files is read by an own reader with limits. `roxmltree` and `flate2` are now direct dependencies of leview-image, and `serde_json` of leview-media.
+- 08: the `metadata` command of the image worker carries the handle of the file, and the panel has an image worker of its own, started with the first photo.
+- 08: `ImageInfo` has a new field, `pixel_bits`; "Colour depth" is the total of bits of each pixel, as in the design.
+- 08: the details and tags of a song in the panel come from ffprobe, not from `lofty`.
+- 08: in full screen the panel is hidden and I does nothing (FR-08, FR-21). A music window shows the panel or the queue, not both.
+- 08: the Information button is disabled only when the file is not there; with other errors the panel shows name, folder, size and dates.
+- 08: the names and values of "All metadata" are in English in both languages. Videos do not have it, as in the design.
+- 08: XMP split over several JPEG segments is not read.
+- 08: when the file changes, the old details stay up to 200 ms so that nothing blinks.
+- 08: no worker has a console window any more (`DETACHED_PROCESS`).
 
 ## Non-blocking review notes
 
@@ -146,4 +156,8 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 07 (test): in the installer, "Hecho por Servaltek" has a grey patch behind it on the white page.
 - 07 (test): not checked: the dark theme of the offer and the section by eye, a Windows without a page per application, the offer when every format opens with Leview, a start after a reboot, the message for a failed `--unregister`, and groups of JPEG, PNG or video files from File Explorer (tried with `.ico`, `.mp3` and `.ogg`).
 - 07 (test): programs started from a packaged application, such as the Claude app, see a private copy of the registry and of AppData. Start a real installation from File Explorer and check it from outside.
+- 08 (test): rows outside the visible part of the panel are missing from the accessibility tree until they are scrolled to; Down and End reach them.
+- 08 (test): a long folder path wraps right after "C:"; a right click between a name and its value opens no menu; Tab to "All metadata" at the bottom edge does not scroll it fully into view.
+- 08 (test): once, "All metadata" still showed as open after the Space that should close it; it did not come back in 240 more toggles.
+- 08 (test): not checked: the marker on the map by eye, a Windows region with a decimal comma, the sound while the panel opens, an oversized PNG text (only the unit test), and the button for a file that is not there.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

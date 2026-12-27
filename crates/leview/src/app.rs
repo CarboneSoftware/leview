@@ -19,6 +19,7 @@ use crate::activation::Activation;
 use crate::appearance::{Accents, System};
 use crate::default_app::{DefaultApp, Tools};
 use crate::i18n::{Language, Texts};
+use crate::info::source::InfoTools;
 use crate::opening::{FolderSource, MusicTools, Opening, Sources};
 use crate::player::{self, Pointer};
 use crate::preferences::{Preferences, Reading};
@@ -125,6 +126,7 @@ pub fn start(start: Start, cx: &mut App) {
     accents.follow(cx);
     cx.set_global(pointer);
     cx.set_global(DefaultApp::new(Tools::windows()));
+    cx.set_global(InfoTools::windows());
     cx.on_app_quit(|cx| {
         cx.global::<Preferences>().flush();
         async {}
@@ -221,6 +223,7 @@ pub fn init(language: Language, cx: &mut App) {
     cx.set_global(Sources::default());
     cx.set_global(FolderSource::default());
     cx.set_global(MusicTools::default());
+    cx.set_global(InfoTools::default());
     cx.set_global(Preferences::default());
     cx.set_global(DefaultApp::default());
     cx.set_global(Pointer::new(|| {}));

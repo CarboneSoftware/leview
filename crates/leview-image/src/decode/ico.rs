@@ -6,7 +6,7 @@ use image::codecs::ico::IcoDecoder;
 use leview_core::formats::FormatId;
 use leview_core::{Error, ErrorKind};
 
-use super::{Decoded, from_image, png, still};
+use super::{Decoded, bitmap_bits, from_image, png, still};
 use crate::failure;
 
 const HEADER: usize = 6;
@@ -56,10 +56,12 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
     icon.extend((picture.len() as u32).to_le_bytes());
     icon.extend(((HEADER + ENTRY) as u32).to_le_bytes());
     icon.extend(picture);
-    still(
-        FormatId::Ico,
-        IcoDecoder::new(Cursor::new(&icon)).map_err(from_image)?,
-    )
+    let decoder = IcoDecoder::new(Cursor::new(&icon)).map_err(from_image)?;
+    let decoded = still(FormatId::Ico, decoder)?;
+    Ok(Decoded {
+        pixel_bits: bitmap_bits(picture).unwrap_or(decoded.pixel_bits),
+        ..decoded
+    })
 }
 
 /// The size that a bitmap says it has, as an entry writes it: zero is 256 or more.

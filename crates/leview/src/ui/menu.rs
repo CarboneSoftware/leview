@@ -2,9 +2,10 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, ClickEvent, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyBinding, KeyDownEvent, ParentElement, Render, Role, StatefulInteractiveElement, Styled,
-    Subscription, Window, actions, anchored, deferred, div, point, px,
+    App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyBinding, KeyDownEvent, ParentElement, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Window, actions, anchored, deferred, div,
+    point, px,
 };
 
 use super::button::IconButton;
@@ -173,8 +174,7 @@ impl MenuButton {
     }
 
     fn menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = Theme::of(cx);
-        let colours = theme.colours;
+        let line = Theme::of(cx).colours.line;
         let entries: Vec<_> = self
             .entries
             .iter()
@@ -184,38 +184,19 @@ impl MenuButton {
                     .h(px(1.0))
                     .mx(px(space::S8))
                     .my(px(space::S4))
-                    .bg(colours.line)
+                    .bg(line)
                     .into_any_element(),
             })
             .collect();
-        div()
-            .id("menu")
-            .debug_selector(|| "menu".to_owned())
-            .role(Role::Menu)
-            .accessibility_id("menu")
-            .aria_label(t(cx, self.label))
+        sheet(t(cx, self.label), WIDTH, cx)
             .track_focus(&self.focus)
-            // The keys of the menu are not shortcuts of the view.
-            .key_context(format!("{MENU} {CONTROL}").as_str())
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| this.close(window, cx)))
             .on_key_down(cx.listener(Self::press_key))
-            .occlude()
             .absolute()
             .top(px(TOP))
             .right_0()
-            .flex()
-            .flex_col()
-            .min_w(px(WIDTH))
-            .p(px(space::S4))
-            .bg(colours.raised)
-            .border_1()
-            .border_color(colours.line)
-            .rounded(px(radius::PANEL))
-            .shadow(theme.shadow())
-            .text(BODY)
-            .text_color(colours.text)
             .children(entries)
     }
 
@@ -226,44 +207,102 @@ impl MenuButton {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let colours = Theme::of(cx).colours;
-        let label = t(cx, item.label);
-        let shortcut = item.shortcut.map(|keys| t(cx, keys));
-        div()
-            .id(item.id)
-            .debug_selector(|| item.id.to_owned())
-            .role(Role::MenuItem)
-            .accessibility_id(item.id)
-            .aria_label(label.clone())
-            .when_some(shortcut.clone(), |item, keys| item.aria_keyshortcuts(keys))
-            .track_focus(focus)
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(space::S12))
-            .min_h(px(ITEM_HEIGHT))
-            .p(px(space::S8))
-            .rounded(px(radius::CONTROL))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .hover(|style| style.bg(colours.hover))
-            .active(|style| style.bg(colours.pressed))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        let (label, shortcut) = (t(cx, item.label), item.shortcut.map(|keys| t(cx, keys)));
+        line_of(item.id, item.icon, label, shortcut, focus, window, cx).on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
                 this.choose(item, window, cx);
-            }))
-            .child(icon(item.icon, ITEM_ICON, colours.text))
-            .child(label)
-            .children(shortcut.map(|keys| {
-                div()
-                    .ml_auto()
-                    .pl(px(space::S16))
-                    .text(CAPTION)
-                    .text_color(colours.text_2)
-                    .child(keys)
-            }))
-            // Inside, because the items touch each other.
-            .children(focus_ring(focus, 0.0, radius::CONTROL, window, cx))
+            },
+        ))
     }
+}
+
+/// An empty menu. Whoever shows it says where, and listens to `Close`.
+pub fn sheet(label: SharedString, width: f32, cx: &App) -> Stateful<Div> {
+    let theme = Theme::of(cx);
+    let colours = theme.colours;
+    div()
+        .id("menu")
+        .debug_selector(|| "menu".to_owned())
+        .role(Role::Menu)
+        .accessibility_id("menu")
+        .aria_label(label)
+        // The keys of the menu are not shortcuts of the view.
+        .key_context(format!("{MENU} {CONTROL}").as_str())
+        .occlude()
+        .flex()
+        .flex_col()
+        .min_w(px(width))
+        .p(px(space::S4))
+        .bg(colours.raised)
+        .border_1()
+        .border_color(colours.line)
+        .rounded(px(radius::PANEL))
+        .shadow(theme.shadow())
+        .text(BODY)
+        .text_color(colours.text)
+}
+
+/// Something that a menu does, which has the focus of `focus`.
+pub fn line_of(
+    id: &'static str,
+    image: Icon,
+    label: SharedString,
+    shortcut: Option<SharedString>,
+    focus: &FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    let colours = Theme::of(cx).colours;
+    div()
+        .id(id)
+        .debug_selector(|| id.to_owned())
+        .role(Role::MenuItem)
+        .accessibility_id(id)
+        .aria_label(label.clone())
+        .when_some(shortcut.clone(), |item, keys| item.aria_keyshortcuts(keys))
+        .track_focus(focus)
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(space::S12))
+        .min_h(px(ITEM_HEIGHT))
+        .p(px(space::S8))
+        .rounded(px(radius::CONTROL))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(|style| style.bg(colours.hover))
+        .active(|style| style.bg(colours.pressed))
+        .child(icon(image, ITEM_ICON, colours.text))
+        .child(label)
+        .children(shortcut.map(|keys| {
+            div()
+                .ml_auto()
+                .pl(px(space::S16))
+                .text(CAPTION)
+                .text_color(colours.text_2)
+                .child(keys)
+        }))
+        // Inside, because the items touch each other.
+        .children(focus_ring(focus, 0.0, radius::CONTROL, window, cx))
+}
+
+/// What is under an open menu, all over the window. A press on it closes the menu and does nothing more.
+pub fn behind(
+    window: &Window,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let whole = window.viewport_size();
+    let behind = div()
+        .id("menu-behind")
+        .occlude()
+        .w(whole.width)
+        .h(whole.height)
+        .on_any_mouse_down(move |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+            close(window, cx);
+        });
+    deferred(anchored().position(point(px(0.0), px(0.0))).child(behind))
 }
 
 impl Render for MenuButton {
@@ -282,21 +321,11 @@ impl Render for MenuButton {
         if !is_open {
             return wrap;
         }
-        let whole = window.viewport_size();
-        // A press anywhere else closes it, and does nothing more.
-        let behind = div()
-            .id("menu-behind")
-            .occlude()
-            .w(whole.width)
-            .h(whole.height)
-            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-                this.close(window, cx);
-            }));
-        wrap.child(deferred(
-            anchored().position(point(px(0.0), px(0.0))).child(behind),
-        ))
-        .child(deferred(self.menu(window, cx)).with_priority(1))
+        let this = cx.weak_entity();
+        let close = move |window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.close(window, cx));
+        };
+        wrap.child(behind(window, close))
+            .child(deferred(self.menu(window, cx)).with_priority(1))
     }
 }
