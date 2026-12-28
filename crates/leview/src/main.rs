@@ -8,6 +8,7 @@ mod assets;
 mod default_app;
 mod editor;
 mod file_actions;
+mod history;
 mod i18n;
 mod info;
 mod licences;

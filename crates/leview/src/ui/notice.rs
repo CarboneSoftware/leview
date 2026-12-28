@@ -33,7 +33,7 @@ pub fn notices() -> Div {
 pub struct Notice {
     id: &'static str,
     dismiss_id: &'static str,
-    icon: Icon,
+    icon: Option<Icon>,
     tone: Rgba,
     text: SharedString,
     action: Option<Button>,
@@ -80,11 +80,23 @@ impl Notice {
         Self {
             id: "notice",
             dismiss_id: "notice-dismiss",
-            icon,
+            icon: Some(icon),
             tone,
             text,
             action: None,
             on_dismiss: Box::new(on_dismiss),
+        }
+    }
+
+    /// Only its text.
+    pub fn message(
+        text: SharedString,
+        on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Self {
+        Self {
+            icon: None,
+            ..Self::plain(Icon::Info, text, on_dismiss, cx)
         }
     }
 
@@ -117,6 +129,8 @@ impl RenderOnce for Notice {
             .gap(px(space::S8))
             .min_h(px(MIN_HEIGHT))
             .min_w_0()
+            // Its text goes in several lines if it does not fit in one.
+            .max_w_full()
             .py(px(space::S4))
             .pl(px(space::S12))
             .pr(px(space::S4))
@@ -127,7 +141,7 @@ impl RenderOnce for Notice {
             .shadow(Theme::of(cx).shadow())
             .text(BODY)
             .text_color(colours.text)
-            .child(icon(self.icon, ICON, self.tone))
+            .children(self.icon.map(|image| icon(image, ICON, self.tone)))
             .child(div().min_w_0().child(text!(self.text)))
             .children(self.action)
             .child(

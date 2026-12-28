@@ -487,7 +487,7 @@ impl InfoPanel {
             this.copy(cx);
             this.close_menu(window, cx);
         }));
-        let sheet = menu::sheet(t(cx, "info-selection"), MENU_WIDTH, cx)
+        let sheet = menu::sheet(t(cx, "info-selection"), MENU_WIDTH, window, cx)
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close_menu(window, cx)))
             .child(copy);
         let sheet = anchored()

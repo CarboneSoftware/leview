@@ -17,7 +17,7 @@ use crate::windows::file_notice::Said;
 pub(super) struct Saving {
     pub(super) dialog: Entity<SaveDialog>,
     pub(super) focus: FocusHandle,
-    /// The animation was playing, and goes on if nothing is saved.
+    /// The animation or the video was playing, and goes on if nothing is saved.
     was_playing: bool,
     /// What the user wanted to do when asked about the edits.
     after: Option<Intent>,
@@ -50,6 +50,7 @@ impl MediaWindow {
             size: [info.width, info.height],
             info,
             edited: None,
+            taken: None,
             frame: image.frame(),
             images,
         };
@@ -92,13 +93,14 @@ impl MediaWindow {
             size,
             info,
             edited: Some(edited),
+            taken: None,
             frame: None,
             images,
         };
         self.open_saving(subject, false, after, window, cx);
     }
 
-    fn open_saving(
+    pub(super) fn open_saving(
         &mut self,
         subject: Subject,
         was_playing: bool,
@@ -118,8 +120,13 @@ impl MediaWindow {
                 leftover,
                 is_exposed,
             } => {
-                let after = this.saving.take().and_then(|saving| saving.after);
                 let leftover = leftover.as_deref().map(file_name);
+                if this.player().is_some() {
+                    // The video goes on being that of the window.
+                    this.leave_saving(window, cx);
+                    return this.say(Some(Said::FrameSaved(path.clone(), leftover)), cx);
+                }
+                let after = this.saving.take().and_then(|saving| saving.after);
                 let remains = (leftover, *is_exposed);
                 this.go_on_after_saving(path, *is_copy, remains, after, window, cx);
             }
@@ -171,10 +178,11 @@ impl MediaWindow {
         let Some(saving) = self.saving.take() else {
             return;
         };
-        if saving.was_playing
-            && let Some(image) = self.image().cloned()
-        {
-            image.update(cx, |image, cx| image.play_or_pause(window, cx));
+        if saving.was_playing {
+            match self.image().cloned() {
+                Some(image) => image.update(cx, |image, cx| image.play_or_pause(window, cx)),
+                None => self.resume_video(cx),
+            }
         }
         let focus = self.right_focus(cx);
         window.focus(&focus, cx);

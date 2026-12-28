@@ -138,6 +138,31 @@ pub fn suggested_name(original: &str, mark: &str, extension: &str) -> String {
     format!("{}{end}", start.trim_end())
 }
 
+/// `Bay crossing 4.00`: the name of a frame of a video, without its extension, from that of the video and the time as it is
+/// written. It leaves room for the number of [`numbered`].
+pub fn frame_name(video: &str, time: &str) -> String {
+    const ROOM: usize = 200;
+    let mut used = 0;
+    let start: String = video
+        .chars()
+        .take_while(|letter| {
+            used += letter.len_utf16();
+            used <= ROOM
+        })
+        .collect();
+    // Windows does not let a name have colons.
+    format!("{} {}", start.trim_end(), time.replace(':', "."))
+}
+
+/// The name of the file number `number` of those that would have the same one: `a`, `a (2)`, `a (3)`...
+pub fn numbered(name: &str, number: u32) -> String {
+    if number <= 1 {
+        name.to_owned()
+    } else {
+        format!("{name} ({number})")
+    }
+}
+
 /// Why a file cannot have a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NameError {
@@ -419,6 +444,17 @@ mod tests {
             assert!(name.ends_with(" (edited)"));
             assert_eq!(check_name(&name, "jpeg"), Ok(()), "{name}");
         }
+    }
+
+    #[test]
+    fn a_frame_has_the_name_of_its_video_and_its_time() {
+        assert_eq!(frame_name("Bay crossing", "4:00"), "Bay crossing 4.00");
+        assert_eq!(frame_name("Film", "1:02:03"), "Film 1.02.03");
+        let long = numbered(&frame_name(&"ñ".repeat(255), "10:02:03"), 9_999);
+        assert!(long.ends_with(" 10.02.03 (9999)"));
+        assert_eq!(check_name(&long, "png"), Ok(()));
+        let names = [1, 2, 3].map(|number| numbered("a", number));
+        assert_eq!(names, ["a", "a (2)", "a (3)"]);
     }
 
     #[test]

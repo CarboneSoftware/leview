@@ -3,14 +3,16 @@
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, size};
 
 use leview_core::formats::Family;
+use leview_core::history::Video;
 use leview_win::default_app::Page;
 
 use super::*;
 use crate::app;
 use crate::default_app::testing::FakeWindows;
+use crate::history::testing::use_fake_memory;
 use crate::i18n::Language;
 use crate::licences::Licences;
-use crate::ui::testing::{announced, assert_announced, focused, press};
+use crate::ui::testing::{announced, assert_announced, can_press, focused, press};
 use crate::ui::tokens::Mode;
 
 fn windows(cx: &TestAppContext) -> Vec<WindowHandle<SettingsWindow>> {
@@ -115,7 +117,7 @@ fn the_keyboard_reaches_everything_and_brings_it_into_view(cx: &mut TestAppConte
     cx.simulate_resize(size(px(420.0), px(480.0)));
     cx.run_until_parked();
     let mut reached = Vec::new();
-    for _ in 0..7 {
+    for _ in 0..8 {
         press(cx, "tab");
         reached.push(focused(cx));
     }
@@ -127,6 +129,7 @@ fn the_keyboard_reaches_everything_and_brings_it_into_view(cx: &mut TestAppConte
             "Use Windows accent colour",
             "System",
             "Open Windows Settings",
+            "Remember where I left long videos",
             "github.com/CarboneSoftware/leview",
             "Third-party licences",
         ]
@@ -177,6 +180,53 @@ fn it_says_which_formats_open_with_leview_and_is_up_to_date(cx: &mut TestAppCont
     assert!(how(cx, "On the page that opens, search for Leview"));
     click(cx, "default-open");
     assert_eq!(*windows.opened.lock().unwrap(), [Page::General]);
+}
+
+/// FR-27/AC-3 and FR-44/AC-1.
+#[gpui::test]
+fn the_history_of_the_videos_is_turned_off_and_cleared(cx: &mut TestAppContext) {
+    let mut cx = show(cx);
+    let cx = &mut cx;
+    assert_announced(cx, "Heading", "Video history");
+    assert!(!can_press(cx, "Clear history"), "there is nothing");
+    let memory = cx.update(|_, cx| use_fake_memory(cx));
+    let leave = || {
+        let video = Video {
+            path: "a".to_owned(),
+            size: 1,
+        };
+        let mut memory = memory.lock().unwrap();
+        memory.history.leave(video, 60_000, 3_600_000, 1);
+    };
+    let come_back = |cx: &mut VisualTestContext| {
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+    };
+    leave();
+    come_back(cx);
+    assert!(can_press(cx, "Clear history"));
+    memory.lock().unwrap().is_locked = true;
+    click(cx, "history-clear");
+    let failure = "The history couldn’t be cleared. Try again in a moment.";
+    assert_announced(cx, "Status", failure);
+    assert!(can_press(cx, "Clear history"));
+    memory.lock().unwrap().is_locked = false;
+    click(cx, "history-clear");
+    assert!(memory.lock().unwrap().history.is_empty());
+    assert_announced(cx, "Status", "History cleared");
+    assert!(!can_press(cx, "Clear history"));
+    // Another video has been left since then.
+    leave();
+    come_back(cx);
+    assert!(cx.debug_bounds("history-status").is_none());
+    assert!(can_press(cx, "Clear history"));
+
+    assert!(settings(cx).video_history);
+    click(cx, "history-remember");
+    assert!(!settings(cx).video_history);
+    click(cx, "history-remember");
+    assert!(settings(cx).video_history);
 }
 
 #[gpui::test]

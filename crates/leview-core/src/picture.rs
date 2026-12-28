@@ -9,11 +9,16 @@ pub const PIXEL_BYTES: usize = 4;
 /// The size of `picture` in a stage of real pixels: whole if it fits, otherwise reduced until it does,
 /// with its proportions (FR-08).
 pub fn fitted(picture: Size, stage: Size) -> Size {
-    let [width, height] = picture.map(u64::from);
-    let [stage_width, stage_height] = stage.map(|side| u64::from(side.max(1)));
-    if width <= stage_width && height <= stage_height {
+    if picture[0] <= stage[0].max(1) && picture[1] <= stage[1].max(1) {
         return picture;
     }
+    filling(picture, stage)
+}
+
+/// The largest size with the proportions of `picture` that fits in a stage, also if it is larger than the picture.
+pub fn filling(picture: Size, stage: Size) -> Size {
+    let [width, height] = picture.map(|side| u64::from(side.max(1)));
+    let [stage_width, stage_height] = stage.map(|side| u64::from(side.max(1)));
     // A side that is not the limit is rounded, and never disappears.
     let reduce = |side: u64, by: u64, from: u64| ((side * by + from / 2) / from).max(1) as u32;
     if width * stage_height >= height * stage_width {
@@ -43,6 +48,14 @@ mod tests {
         assert_eq!(fitted([4000, 3000], [1280, 756]), [1008, 756]);
         assert_eq!(fitted([3000, 4000], [1280, 756]), [567, 756]);
         assert_eq!(fitted([4000, 500], [1280, 756]), [1280, 160]);
+    }
+
+    #[test]
+    fn a_small_one_can_fill_the_stage() {
+        assert_eq!(filling([64, 36], [336, 189]), [336, 189]);
+        assert_eq!(filling([360, 640], [336, 189]), [106, 189]);
+        assert_eq!(filling([4000, 3000], [1280, 756]), [1008, 756]);
+        assert_eq!(filling([0, 0], [0, 7]), [1, 1]);
     }
 
     #[test]

@@ -4,15 +4,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Toggled, Window, deferred, div, px,
+    Anchor, AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, Toggled, Window, div, px, relative,
 };
 
 use super::button::IconButton;
 use super::focus::focus_ring;
 use super::icon::{Icon, icon};
-use super::menu::{Close, behind, sheet, step};
+use super::menu::{Close, behind, in_window, sheet, step};
 use super::scroll::scrolled;
 use super::slider;
 use super::tokens::{BODY, CAPTION, StyledText, Theme, radius, size, space};
@@ -411,7 +411,7 @@ impl BarMenu {
         let lines = scrolled("menu-lines", None, false, window, cx, |area| {
             area.flex().flex_col().children(lines)
         });
-        sheet(t(cx, self.look.label), self.look.width, cx)
+        sheet(t(cx, self.look.label), self.look.width, window, cx)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.close(window, cx)))
@@ -459,12 +459,15 @@ impl Render for BarMenu {
         let close = move |window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.close(window, cx));
         };
-        let place = div().absolute().bottom(px(BOTTOM)).flex();
-        let place = match self.look.place {
-            Place::Over => place.left_0().right_0().justify_center(),
-            Place::End => place.right(px(-(size::ICON_BUTTON + space::S4))),
+        let place = div().absolute().bottom(px(BOTTOM));
+        let (place, anchor) = match self.look.place {
+            Place::Over => (place.left(relative(0.5)), Anchor::BottomCenter),
+            Place::End => {
+                let place = place.right(px(-(size::ICON_BUTTON + space::S4)));
+                (place, Anchor::BottomRight)
+            }
         };
-        wrap.child(behind(window, close))
-            .child(deferred(place.child(self.menu(window, cx))).with_priority(1))
+        let menu = in_window(anchor, self.menu(window, cx));
+        wrap.child(behind(window, close)).child(place.child(menu))
     }
 }

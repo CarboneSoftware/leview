@@ -3,6 +3,8 @@
 pub mod bar;
 pub mod media_controls;
 pub mod playback;
+mod preview;
+mod resume;
 mod surface;
 pub mod time;
 pub mod tracks;
@@ -24,6 +26,7 @@ use leview_core::{Error, ErrorKind, trace};
 
 use self::bar::Bar;
 use self::playback::{Place, Playback, PlaybackEvent, Sound};
+use self::resume::Resume;
 use self::surface::VideoSurface;
 use self::tracks::{ChooseSpeed, speed_menu, subtitle_formats, tracks_menu};
 use crate::i18n::{t, t_with};
@@ -155,6 +158,8 @@ pub struct PlayerView {
     file_notice: Option<Entity<FileNotice>>,
     name: SharedString,
     playback: Entity<Playback>,
+    /// Where the user left this video the last time.
+    resume: Resume,
     /// It has taken long enough to say that it is opening.
     late: bool,
     /// Whether there is a previous file and a next one.
@@ -206,6 +211,7 @@ impl PlayerView {
             name: file_name(&path),
             _events: cx.subscribe_in(&playback, window, Self::hear),
             playback,
+            resume: Resume::new(path.clone(), place == Place::default(), cx),
             late,
             can_go: [false; 2],
             message: None,
@@ -222,6 +228,7 @@ impl PlayerView {
                 });
             }),
         };
+        cx.on_release(|this, cx| this.remember(cx)).detach();
         match VideoSurface::new(window) {
             Ok(surface) => {
                 // Without this, GPUI would paint black where the view paints nothing.
@@ -303,6 +310,7 @@ impl PlayerView {
                 if self.playback.read(cx).info().video.is_none() {
                     cx.emit(PlayerEvent::OnlySound);
                 }
+                self.offer_to_resume(cx);
             }
             PlaybackEvent::FirstFrame => {
                 // The black over it goes away in the next frame of the window, which is on screen when
@@ -318,6 +326,17 @@ impl PlayerView {
                 }
             }
             PlaybackEvent::Turned => self.stir(window, cx),
+            PlaybackEvent::Previewed(ms) => {
+                if self.controls_hidden {
+                    return;
+                }
+                if let Some(ms) = *ms {
+                    // It is on screen when the frame after the next one starts.
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |_, _| trace::count("preview_visible", ms));
+                    });
+                }
+            }
             PlaybackEvent::Used => {
                 let playback = self.playback.read(cx);
                 let goes_on = playback.is_playing() || playback.is_jumping();
@@ -413,6 +432,8 @@ impl PlayerView {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.hiding = None;
                     this.controls_hidden = true;
+                    this.playback
+                        .update(cx, |playback, cx| playback.look_away(cx));
                     this.keep_pointer_hidden(window, cx);
                     cx.notify();
                 });
@@ -473,6 +494,7 @@ impl PlayerView {
                 can_show: true,
                 can_save: false,
                 can_print: false,
+                can_frame: self.playback.read(cx).has_picture(),
                 speed: Some(tracks::speed_text(self.playback.read(cx).speed(), cx)),
                 unseen: self.controls_hidden,
             };
@@ -632,10 +654,7 @@ impl PlayerView {
 
     /// The part of the picture that the user can press, behind everything else.
     fn picture(&self, beside: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let shows_picture = {
-            let playback = self.playback.read(cx);
-            playback.is_ready() && playback.info().video.is_some()
-        };
+        let shows_picture = self.playback.read(cx).has_picture();
         div()
             .id("video")
             .debug_selector(|| "video".to_owned())
@@ -726,6 +745,7 @@ impl Render for PlayerView {
                     .right(px(beside + space::S16))
                     .bottom(px(sizes::BAR_PLAYER + space::S16))
                     .children(self.notice(cx))
+                    .children(self.offer(cx))
                     .children(self.file_notice.clone()),
             )
             .child(
@@ -768,6 +788,8 @@ mod tests {
     use crate::ui::testing::{accessibility_tree, announced, assert_announced, focused, press};
     use crate::windows::media::MediaWindow;
 
+    mod pictures;
+    mod resume;
     mod tracks;
 
     const MINUTE: u64 = 60_000;

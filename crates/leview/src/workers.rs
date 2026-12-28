@@ -8,8 +8,8 @@ use std::fs::File;
 use std::io::{BufReader, PipeReader, PipeWriter, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime};
+use std::{fmt, thread};
 
 use futures_channel::{mpsc as stream, oneshot};
 use leview_core::facts::PhotoFacts;
@@ -69,12 +69,24 @@ pub struct Whole {
     pub bytes: Vec<u8>,
 }
 
+impl fmt::Debug for Whole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Whole({:?})", self.size)
+    }
+}
+
 /// The same, in memory that another process can read. This one does not look at it, except for one that it keeps.
 pub struct Picture {
     pub size: Size,
     /// Whether something can be seen through it.
     pub has_alpha: bool,
     pub section: Section,
+}
+
+impl fmt::Debug for Picture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Picture({:?})", self.size)
+    }
 }
 
 impl Picture {

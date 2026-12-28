@@ -222,13 +222,16 @@ pub fn main_screen() -> Option<Screen> {
     })
 }
 
-/// What the first button of a mouse does.
+/// What a mouse does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
+    /// The first button.
     Down,
     /// It moves with the button down.
     Drag,
     Up,
+    /// It moves without any button.
+    Move,
 }
 
 /// Tells a window that the pointer is at a point of the screen, for `xtask bench`. The one of the user stays where it is.
@@ -241,6 +244,7 @@ pub fn tell_pointer(window: isize, press: Press, at: [i32; 2]) -> io::Result<()>
         Press::Down => (WM_LBUTTONDOWN, LEFT),
         Press::Drag => (WM_MOUSEMOVE, LEFT),
         Press::Up => (WM_LBUTTONUP, 0),
+        Press::Move => (WM_MOUSEMOVE, 0),
     };
     // SAFETY: the place is ours. If the window is not there any more, both calls say so.
     unsafe {

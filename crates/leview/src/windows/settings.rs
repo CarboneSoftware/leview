@@ -4,7 +4,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Global,
     InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString, Size,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px, text,
 };
 use leview_core::settings::{AccentChoice, LanguageChoice, Preset, ThemeChoice};
 use leview_core::trace;
@@ -14,13 +14,15 @@ use super::{APP_NAME, default_app, window_options};
 use crate::app::{FocusNext, FocusPrevious};
 use crate::appearance::{self, follow_windows};
 use crate::default_app::DefaultApp;
+use crate::history::VideoHistory;
 use crate::i18n::{Texts, t};
+use crate::opening::received;
 use crate::preferences::Preferences;
 use crate::ui::button::{Button, IconButton};
 use crate::ui::choice::{Custom, Segments, Swatches};
 use crate::ui::colour_picker::{ColourPicker, Picked};
 use crate::ui::frame::{TitleBar, WindowFrame, bring_to_front};
-use crate::ui::icon::Icon;
+use crate::ui::icon::{Icon, icon};
 use crate::ui::link::Link;
 use crate::ui::switch::Switch;
 use crate::ui::tokens::{CAPTION, STRONG, StyledText, Theme, colour, preset, space};
@@ -34,6 +36,7 @@ const NARROW: f32 = 640.0;
 const NAME_WIDTH: f32 = 176.0;
 const SEGMENTS_WIDTH: f32 = 360.0;
 const SECTION_PADDING: f32 = 20.0;
+const STATUS_ICON: f32 = 18.0;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -107,13 +110,17 @@ pub struct SettingsWindow {
     focus: FocusHandle,
     scroll: ScrollHandle,
     /// Those of the sections, and the last one where the keyboard was.
-    sections: [FocusHandle; 5],
+    sections: [FocusHandle; 6],
     revealed: Option<usize>,
     /// While a colour of the user is chosen.
     picker: Option<(Entity<ColourPicker>, Subscription)>,
     /// The accent to go back to when that of Windows is not used any more.
     before_windows: AccentChoice,
     licences: Option<Entity<LicencesView>>,
+    /// Whether there are videos to forget. It is not known until the disk answers.
+    has_history: bool,
+    /// How the history was left after the user cleared it here.
+    cleared: Option<bool>,
 }
 
 impl SettingsWindow {
@@ -123,9 +130,11 @@ impl SettingsWindow {
         })
         .detach();
         // The user may come back from choosing another application in Windows Settings.
-        cx.observe_window_activation(window, |_, window, cx| {
+        cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 DefaultApp::ask(cx);
+                // A video may have been closed since then.
+                this.look_at_history(cx);
             }
         })
         .detach();
@@ -148,7 +157,10 @@ impl SettingsWindow {
             picker: None,
             before_windows: AccentChoice::default(),
             licences: None,
+            has_history: false,
+            cleared: None,
         };
+        this.look_at_history(cx);
         this.follow_accent(window, cx);
         this
     }
@@ -283,6 +295,109 @@ impl SettingsWindow {
             )
     }
 
+    fn look_at_history(&self, cx: &mut Context<Self>) {
+        let is_empty = VideoHistory::of(cx).is_empty();
+        cx.spawn(async move |this, cx| {
+            let Ok(is_empty) = received(is_empty.await) else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.has_history = !is_empty;
+                if !is_empty {
+                    // It is not true any more.
+                    this.cleared = this.cleared.filter(|is_done| !is_done);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cleared = VideoHistory::of(cx).clear();
+        cx.spawn_in(window, async move |this, cx| {
+            let is_done = received(cleared.await).is_ok();
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.cleared = Some(is_done);
+                this.has_history = !is_done;
+                if is_done {
+                    // The button is of no use any more.
+                    window.focus(&this.focus, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn history(&self, cx: &mut Context<Self>) -> Div {
+        let colours = Theme::of(cx).colours;
+        let label = t(cx, "history-remember");
+        let remember = Switch::new(
+            "history-remember",
+            label.clone(),
+            Preferences::of(cx).video_history,
+            |on, _, cx| {
+                Preferences::change(cx, |settings| settings.video_history = on);
+                // A video may be offering to go on from where it was.
+                cx.refresh_windows();
+            },
+        );
+        let clear = Button::new("history-clear", t(cx, "history-clear"))
+            .disabled(!self.has_history)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.clear_history(window, cx);
+            }));
+        let status = self.cleared.map(|is_done| {
+            let (text, image, tone) = if is_done {
+                ("history-cleared", Icon::Check, colours.success)
+            } else {
+                ("history-not-cleared", Icon::Warning, colours.warning)
+            };
+            let text = t(cx, text);
+            div()
+                .id("history-status")
+                .debug_selector(|| "history-status".to_owned())
+                .role(Role::Status)
+                .accessibility_id("history-status")
+                .aria_label(text.clone())
+                .flex()
+                .items_center()
+                .gap(px(space::S4))
+                .min_w_0()
+                .child(icon(image, STATUS_ICON, tone))
+                .child(div().min_w_0().child(text))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S12))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(space::S16))
+                    .child(
+                        div().min_w_0().child(label).child(
+                            div()
+                                .text(CAPTION)
+                                .text_color(colours.text_2)
+                                .child(text!(t(cx, "history-explanation"))),
+                        ),
+                    )
+                    .child(remember),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S12))
+                    .child(clear)
+                    .children(status),
+            )
+    }
+
     fn about(&self, cx: &mut Context<Self>) -> Div {
         let version = SharedString::from(format!("{APP_NAME} {VERSION}"));
         let maker = t(cx, "about-maker");
@@ -335,6 +450,7 @@ impl SettingsWindow {
             ("settings-accent", self.accent(cx)),
             ("settings-language", self.language(cx)),
             ("settings-default", default_app::section(cx)),
+            ("settings-history", self.history(cx)),
             ("settings-about", self.about(cx)),
         ];
         // Tab may take the focus to a section that is out of view.

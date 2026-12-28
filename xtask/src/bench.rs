@@ -41,6 +41,12 @@ const AUDIO_MEMORY_MB: f64 = 100.0;
 const CHANGE_MS: f64 = 200.0;
 /// P12/AC-1.
 const FOLLOW_MS: f64 = 100.0;
+/// P16/AC-1, and in how many points of the timeline it is measured.
+const PREVIEW_MS: f64 = 300.0;
+const POINTS: usize = 20;
+/// P16/AC-2: for how long the pointer moves, and the time between two of its moves.
+const MOVING: Duration = Duration::from_secs(10);
+const MOVE: Duration = Duration::from_millis(8);
 /// Between two changes of a slider.
 const STILL: Duration = Duration::from_millis(200);
 /// Changes of a slider while a hand moves it.
@@ -366,6 +372,118 @@ pub fn edit() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Time until there is a picture over the timeline of a film of two hours, and the frames that a video of 60 per second
+/// loses while the pointer moves along it. The windows are told where a pointer goes, and that of the user stays where it is.
+pub fn preview() -> anyhow::Result<()> {
+    fixtures::run()?;
+    let _trial = build()?;
+    let folder = fixtures::folder().join("bench");
+    let (film, smooth) = (videos::film(&folder)?, videos::smooth(&folder)?);
+    println!(
+        "\nThis opens two windows of Leview, for two minutes and a half. Do not use the computer."
+    );
+    let data = Folder::new()?;
+    fs::write(
+        data.0.join("settings.json"),
+        r#"{"version":1,"volume":0,"video_history":false}"#,
+    )?;
+
+    let leview = Leview::start_with(&data.0, &film)?;
+    leview.wait_for("video_first_frame", 1)?;
+    thread::sleep(STEADY);
+    let before = leview.private_memory()? >> 20;
+    let timeline = leview.timeline()?;
+    let mut times = Vec::new();
+    let mut first = 0.0;
+    for point in 0..=POINTS {
+        // Far from the one before, as the points of a user are.
+        let part = (0.5 + point as f64 * 0.618).fract();
+        timeline.point_at(part, 0)?;
+        let asked = leview.wait_for("preview_asked", point + 1)?;
+        let time = leview.wait_for("preview_visible", point + 1)?.t_us - asked.t_us;
+        if point == 0 {
+            // This one also starts the second player.
+            first = time as f64 / 1000.0;
+        } else {
+            times.push(time as f64 / 1000.0);
+        }
+        thread::sleep(STILL);
+    }
+    let used = leview.private_memory()? >> 20;
+    // Nobody looks at the timeline any more.
+    timeline.point_at(0.5, -200)?;
+    leview.wait_for("preview_ended", 1)?;
+    thread::sleep(SETTLE);
+    let after = leview.private_memory()? >> 20;
+    drop(leview);
+
+    let leview = Leview::start_with(&data.0, &smooth)?;
+    leview.wait_for("video_first_frame", 1)?;
+    thread::sleep(STEADY);
+    let timeline = leview.timeline()?;
+    let start = Instant::now();
+    let mut moves = 0_u32;
+    while start.elapsed() < MOVING {
+        // From one end to the other one in two seconds, and back.
+        let part = (start.elapsed().as_secs_f64() / 2.0) % 2.0;
+        timeline.point_at(1.0 - (part - 1.0).abs(), moves as i32 % 2)?;
+        moves += 1;
+        thread::sleep(MOVE);
+    }
+    timeline.point_at(0.5, -200)?;
+    let count = |name: &str| {
+        let events = leview.events().into_iter();
+        events.filter(|event| event.event == name).count()
+    };
+    let (asked, drawn) = (count("preview_asked"), count("preview_visible"));
+    thread::sleep(SETTLE);
+    let later = [count("preview_asked"), count("preview_visible")];
+    let dropped: f64 = leview.wait_for("frames_dropped", 1)?.detail.parse()?;
+    // All those of the video are counted, but only those of these seconds are what they are compared with.
+    let percent = dropped * 100.0 / (MOVING.as_secs_f64() * 60.0);
+
+    println!("\nH.264 film of 1080p and two hours, {POINTS} points.\n");
+    let results = [
+        report("Picture over the timeline", times, PREVIEW_MS, "ms"),
+        percent < DROPPED_PERCENT,
+        // One can be on its way to the screen when the pointer leaves.
+        asked == later[0] && later[1] <= drawn + 1,
+    ];
+    println!(
+        "{:36} {first:6.0} ms (no target)",
+        "The first picture of all"
+    );
+    println!(
+        "Private memory of all its processes: {before} MB before, {used} MB with the pictures and {after} MB once nobody looks (NFR-04 asks for less than {VIDEO_MEMORY_MB:.0} MB while a video plays; `bench video` checks it)"
+    );
+    println!(
+        "Dropped frames with the pointer moving for {} s: {dropped} ({percent:.2} %; target: less than {DROPPED_PERCENT} %)",
+        MOVING.as_secs()
+    );
+    println!("In that time there were {asked} points and {drawn} pictures. After it: {later:?}");
+    if results.contains(&false) {
+        bail!("a target is not met");
+    }
+    Ok(())
+}
+
+/// The timeline of a window, to tell it where a pointer is.
+struct Timeline {
+    window: isize,
+    left: i32,
+    middle: i32,
+    width: i32,
+}
+
+impl Timeline {
+    /// A point of it, and how many pixels below its middle.
+    fn point_at(&self, part: f64, below: i32) -> anyhow::Result<()> {
+        let across = (f64::from(self.width - 1) * part).round() as i32;
+        let at = [self.left + across, self.middle + below];
+        Ok(tell_pointer(self.window, Press::Move, at)?)
+    }
+}
+
 fn program() -> PathBuf {
     crate::root().join("target/release/leview.exe")
 }
@@ -620,6 +738,19 @@ impl Leview {
             bail!("only {} of {count} changes were heard", times.len());
         }
         Ok(times)
+    }
+
+    fn timeline(&self) -> anyhow::Result<Timeline> {
+        let window = self.window(&UIAutomation::new()?)?;
+        let window = window.get_native_window_handle()?.into();
+        // With its controls hidden, the first move only shows them.
+        let place = self.control("timeline")?.get_bounding_rectangle()?;
+        Ok(Timeline {
+            window,
+            left: place.get_left(),
+            middle: (place.get_top() + place.get_bottom()) / 2,
+            width: place.get_width(),
+        })
     }
 
     /// The button that goes to the next file.

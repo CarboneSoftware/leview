@@ -144,6 +144,8 @@ pub struct Settings {
     /// The last volume used, from 0 to 100. The next player starts with it.
     pub volume: u8,
     pub time_display: TimeDisplay,
+    /// Whether Leview remembers where the user leaves the long videos.
+    pub video_history: bool,
     /// Whether Leview has already offered to be the default application. It does it only once.
     pub default_app_offer_done: bool,
 }
@@ -157,6 +159,7 @@ impl Default for Settings {
             language: LanguageChoice::default(),
             volume: 100,
             time_display: TimeDisplay::default(),
+            video_history: true,
             default_app_offer_done: false,
         }
     }
@@ -203,6 +206,7 @@ impl Settings {
                 .filter(|volume| *volume <= 100)
                 .unwrap_or(default.volume),
             time_display: field(&fields, "time_display").unwrap_or(default.time_display),
+            video_history: field(&fields, "video_history").unwrap_or(default.video_history),
             default_app_offer_done: field(&fields, "default_app_offer_done")
                 .unwrap_or(default.default_app_offer_done),
         })
@@ -223,23 +227,29 @@ impl Settings {
             language,
             volume,
             time_display,
+            video_history,
             default_app_offer_done
         );
     }
 
     /// Writes the file whole or not at all.
     pub fn write(&self, path: &Path) -> io::Result<()> {
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        let new = path.with_added_extension("new");
-        let mut file = fs::File::create(&new)?;
-        file.write_all(&serde_json::to_vec_pretty(self)?)?;
-        // Without this, a power cut could leave the new name with nothing in it.
-        file.sync_all()?;
-        drop(file);
-        fs::rename(new, path)
+        write_whole(path, self)
     }
+}
+
+/// Writes a file of Leview whole or not at all.
+pub(crate) fn write_whole(path: &Path, content: &impl Serialize) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let new = path.with_added_extension("new");
+    let mut file = fs::File::create(&new)?;
+    file.write_all(&serde_json::to_vec_pretty(content)?)?;
+    // Without this, a power cut could leave the new name with nothing in it.
+    file.sync_all()?;
+    drop(file);
+    fs::rename(new, path)
 }
 
 fn field<T: DeserializeOwned>(fields: &Map<String, Value>, name: &str) -> Option<T> {
@@ -261,6 +271,9 @@ mod tests {
             settings(r#"{"version":1,"volume":35,"time_display":"total","new":[1]}"#),
             (35, total)
         );
+        let remembers = |text: &str| Settings::parse(text.as_bytes()).unwrap().video_history;
+        assert!(remembers("{}") && remembers(r#"{"video_history":0}"#));
+        assert!(!remembers(r#"{"video_history":false}"#));
         assert_eq!(
             settings(r#"{"volume":101,"time_display":"total"}"#),
             (100, total)

@@ -1,9 +1,11 @@
 //! What happened with a file that was copied, shown in its folder, saved or deleted. Design: `image-viewer-copied`,
 //! `save-image-saved`, `print-sent` and `message-deleted`. The window has one, and whatever it shows gives it a place.
 
+use std::path::{Path, PathBuf};
+
 use gpui::{App, ClickEvent, Context, IntoElement, Render, SharedString, Window, div, prelude::*};
 
-use super::media::ShowInFolder;
+use super::media::{ShowInFolder, ShowSavedFrame};
 use crate::file_actions::{Fate, Reason};
 use leview_core::print::Reason as Unprinted;
 
@@ -12,6 +14,7 @@ use crate::print::text_of;
 use crate::ui::button::Button;
 use crate::ui::icon::Icon;
 use crate::ui::notice::Notice;
+use crate::viewer::file_error::file_name;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
@@ -33,6 +36,9 @@ pub enum Said {
     /// It was saved in the place of another one, and what is hidden may still be beside its content. With the name of the old
     /// one, if it could not be deleted.
     Exposed(SharedString, Option<SharedString>),
+    /// A frame of the video is this image now. The window goes on with the video. With the name of the file that it has
+    /// replaced, if it could not be deleted.
+    FrameSaved(PathBuf, Option<SharedString>),
     /// The printer has it.
     Printed(SharedString),
     /// The printer could not do it.
@@ -51,6 +57,7 @@ pub enum Action {
     Delete,
     Edit,
     Print,
+    Frame,
 }
 
 #[derive(Default)]
@@ -69,6 +76,14 @@ impl FileNotice {
     pub fn take_back(&mut self, said: &Said, cx: &mut Context<Self>) {
         if self.0.as_ref() == Some(said) {
             self.say(None, cx);
+        }
+    }
+
+    /// The image that the notice is about, if it is a frame of a video.
+    pub fn saved_frame(&self) -> Option<&Path> {
+        match &self.0 {
+            Some(Said::FrameSaved(path, _)) => Some(path),
+            _ => None,
         }
     }
 
@@ -105,6 +120,19 @@ impl FileNotice {
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowInFolder), cx));
                 Notice::success(t(cx, "copy-saved"), dismiss, cx).action(show)
             }
+            Said::FrameSaved(path, old) => {
+                let show = Button::new("file-notice-show", t(cx, "file-show"))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowSavedFrame), cx));
+                let text = with_name("frame-saved", &file_name(path), cx);
+                let notice = match old {
+                    Some(old) => {
+                        let old = with_name("saved-exposed-leftover", old, cx);
+                        Notice::warning(format!("{text}. {old}").into(), dismiss, cx)
+                    }
+                    None => Notice::success(text, dismiss, cx),
+                };
+                notice.action(show)
+            }
             // The button would show the file that the window has now.
             Said::SavedBefore(None) => Notice::success(t(cx, "copy-saved"), dismiss, cx),
             Said::Replaced(name, None) => {
@@ -135,6 +163,7 @@ impl FileNotice {
                     Action::Delete => "delete-failed",
                     Action::Edit => "edit-failed",
                     Action::Print => "print-failed",
+                    Action::Frame => "frame-failed",
                 };
                 let text = format!("{} {}", with_name(text, name, cx), t(cx, reason.text()));
                 Notice::warning(text.into(), dismiss, cx)

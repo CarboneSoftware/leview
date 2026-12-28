@@ -24,7 +24,7 @@ use crate::download::{digest, download};
 use crate::{fetch_native, folders, info, pictures, songs, tracks, videos};
 
 /// Change it when this file makes other samples, so that the old ones are made again.
-const VERSION: u32 = 18;
+const VERSION: u32 = 19;
 /// More than any sample needs.
 const DOWNLOAD_BYTES: u64 = 32 << 20;
 

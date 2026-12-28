@@ -122,9 +122,13 @@ impl MediaWindow {
         let failed = self.file.as_ref().filter(|_| self.can_show());
         let failed = failed.filter(|file| matches!(file.view, View::Failed(_)));
         let failed = failed.map(|file| file.path.clone());
-        let Some(path) = self.file_at_hand(cx).or(failed) else {
-            return;
-        };
+        if let Some(path) = self.file_at_hand(cx).or(failed) {
+            self.show_path(path, window, cx);
+        }
+    }
+
+    /// Opens the folder of a file, and says if it could not.
+    pub(super) fn show_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.say(None, cx);
         let files = cx.global::<FileTools>().0.clone();
         let name = file_name(&path);

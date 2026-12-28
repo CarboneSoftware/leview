@@ -14,13 +14,17 @@ use std::thread;
 use std::time::Duration;
 
 use futures_channel::mpsc::{Receiver as NewsReceiver, Sender as NewsSender, channel};
-use leview_core::ipc::{Done, MediaCommand, MediaEvent, Reply, Request, write_message};
-use leview_core::limits::MEDIA_WORKER_BYTES;
+use leview_core::ipc::{
+    HandleValue, MediaCommand, MediaDone, MediaEvent, Reply, Request, write_message,
+};
+use leview_core::limits::{MEDIA_WORKER_BYTES, check_image_size};
+use leview_core::picture::{Size, byte_length};
 use leview_core::{Error, ErrorKind, trace};
 use leview_win::process::{Confinement, Pipes, Worker};
+use leview_win::shm::Section;
 use serde::Deserialize;
 
-use super::workers::{PATIENCE, WATCH, listen};
+use super::workers::{PATIENCE, Picture, WATCH, Whole, listen};
 
 /// Messages of the worker that can wait for this process. After them, the worker waits.
 const WAITING_NEWS: usize = 256;
@@ -40,6 +44,10 @@ pub enum News {
     Refused(Error),
     /// The file of subtitles cannot be read. What plays goes on.
     NotAdded,
+    /// The picture of the video near that point, or nothing if there is none.
+    Preview(u64, Option<Whole>),
+    /// The frame that was asked for, with the size of the video.
+    Frame(Result<Picture, Error>),
     /// The worker has ended. Nothing comes after this.
     Failed(Error),
 }
@@ -49,7 +57,7 @@ pub enum News {
 #[serde(untagged)]
 enum Message {
     Event(MediaEvent),
-    Reply(Reply<Done>),
+    Reply(Reply<MediaDone>),
 }
 
 enum Task {
@@ -104,6 +112,8 @@ impl MediaWorker {
             last_id: 0,
             loads: 0,
             is_opening: false,
+            previews: None,
+            frame: None,
         };
         let own_tasks = tasks.clone();
         // If there is no thread, the news end, which is an error.
@@ -152,7 +162,33 @@ fn is_for_one_file(command: &MediaCommand) -> bool {
             | MediaCommand::SubtitleTrack { .. }
             | MediaCommand::AddSubtitle { .. }
             | MediaCommand::SubtitleDelay { .. }
+            | MediaCommand::SaveFrame
+            | MediaCommand::FramePixels { .. }
+            | MediaCommand::Preview { .. }
+            | MediaCommand::PreviewEnd
     )
+}
+
+/// What a command gives besides being done.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gives {
+    Nothing,
+    /// A picture of the timeline near a point, no larger than that.
+    Preview(u64, Size),
+    /// The size of a frame, and then its pixels.
+    FrameSize,
+    Frame,
+}
+
+impl From<&MediaCommand> for Gives {
+    fn from(command: &MediaCommand) -> Self {
+        match command {
+            MediaCommand::Preview { ms, size, .. } => Self::Preview(*ms, *size),
+            MediaCommand::SaveFrame => Self::FrameSize,
+            MediaCommand::FramePixels { .. } => Self::Frame,
+            _ => Self::Nothing,
+        }
+    }
 }
 
 /// A command without an answer yet.
@@ -162,6 +198,7 @@ struct Sent {
     is_load: bool,
     is_jump: bool,
     is_subtitle: bool,
+    gives: Gives,
     /// Processor time that the worker had used when it was sent.
     at: Duration,
 }
@@ -180,6 +217,10 @@ struct Supervisor {
     loads: u64,
     /// The worker was asked for a file and has not opened it: what it says is still about the one before.
     is_opening: bool,
+    /// Where the pictures of the timeline are drawn, and their size.
+    previews: Option<(Section, Size)>,
+    /// Where a frame is being written, and its size.
+    frame: Option<(Section, Size)>,
 }
 
 impl Supervisor {
@@ -242,6 +283,10 @@ impl Supervisor {
                         discriminant(other) != discriminant(&command)
                             && !(is_load && is_for_one_file(other))
                     });
+                    if command == MediaCommand::PreviewEnd {
+                        self.waiting
+                            .retain(|other| !matches!(other, MediaCommand::Preview { .. }));
+                    }
                     self.waiting.push_back(command);
                     self.send(&mut requests)?;
                 }
@@ -271,9 +316,14 @@ impl Supervisor {
                 index += 1;
                 continue;
             }
-            let Some(command) = self.waiting.remove(index) else {
+            let Some(mut command) = self.waiting.remove(index) else {
                 break;
             };
+            if let Err(error) = self.lend(&mut command) {
+                trace::failure("section_failed", &error);
+                self.give(Gives::from(&command), Err(error));
+                continue;
+            }
             self.last_id += 1;
             let id = self.last_id;
             let sent = Sent {
@@ -282,6 +332,7 @@ impl Supervisor {
                 is_load: is_load(&command),
                 is_jump: is_jump(&command),
                 is_subtitle: matches!(command, MediaCommand::AddSubtitle { .. }),
+                gives: Gives::from(&command),
                 at: self.processor_time(),
             };
             if sent.is_load {
@@ -293,6 +344,78 @@ impl Supervisor {
             self.sent.push(sent);
         }
         Ok(())
+    }
+
+    /// Gives the worker the memory for the picture of a command.
+    fn lend(&mut self, command: &mut MediaCommand) -> Result<(), Error> {
+        let (kept, section) = match command {
+            MediaCommand::Preview { size, section, .. } => {
+                check_image_size(size[0], size[1])?;
+                if self.previews.as_ref().is_none_or(|(_, last)| last != size) {
+                    self.previews = Some((Section::new(byte_length(*size))?, *size));
+                }
+                (&self.previews, section)
+            }
+            MediaCommand::FramePixels { section } => (&self.frame, section),
+            _ => return Ok(()),
+        };
+        let nothing = || Error::new(ErrorKind::Internal, "there is nothing to lend");
+        let (kept, _) = kept.as_ref().ok_or_else(nothing)?;
+        let process = lock(&self.process);
+        *section = process
+            .worker
+            .as_ref()
+            .ok_or_else(nothing)?
+            .give_section(kept)?;
+        Ok(())
+    }
+
+    /// Passes on the picture that a command has given, if it gives one.
+    fn give(&mut self, gives: Gives, done: Result<MediaDone, Error>) {
+        /// The supervisor fills it in when the command is sent.
+        const LATER: HandleValue = 0;
+        let nonsense = || Error::new(ErrorKind::Internal, "the picture makes no sense");
+        let size = |done: MediaDone| done.size.ok_or_else(nonsense);
+        match gives {
+            Gives::Nothing => {}
+            Gives::Preview(ms, most) => {
+                let picture = done.and_then(size).and_then(|size| {
+                    let fits = size.iter().zip(most).all(|(side, most)| *side <= most);
+                    let (section, _) = self
+                        .previews
+                        .as_ref()
+                        .filter(|_| fits)
+                        .ok_or_else(nonsense)?;
+                    let bytes = section.copy(size)?;
+                    Ok(Whole { size, bytes })
+                });
+                self.tell(News::Preview(ms, picture.ok()));
+            }
+            Gives::FrameSize => {
+                let section = done.and_then(size).and_then(|size| {
+                    check_image_size(size[0], size[1])?;
+                    Ok((Section::new(byte_length(size))?, size))
+                });
+                match section {
+                    Ok(section) => {
+                        self.frame = Some(section);
+                        let section = LATER;
+                        self.waiting
+                            .push_back(MediaCommand::FramePixels { section });
+                    }
+                    Err(error) => self.tell(News::Frame(Err(error))),
+                }
+            }
+            Gives::Frame => {
+                let section = self.frame.take().ok_or_else(nonsense);
+                let picture = done.and(section).map(|(section, size)| Picture {
+                    size,
+                    has_alpha: false,
+                    section,
+                });
+                self.tell(News::Frame(picture));
+            }
+        }
     }
 
     fn hear(&mut self, line: &[u8]) -> Result<(), Error> {
@@ -316,7 +439,10 @@ impl Supervisor {
                 if sent.is_load {
                     self.is_opening = false;
                 }
-                if let Err(error) = Result::<Done, Error>::from(outcome) {
+                let done = Result::<MediaDone, Error>::from(outcome);
+                if sent.gives != Gives::Nothing {
+                    self.give(sent.gives, done);
+                } else if let Err(error) = done {
                     trace::failure("media_command_failed", &error);
                     // The rest are changes that can be asked for again.
                     if sent.is_load {
@@ -336,7 +462,10 @@ impl Supervisor {
     /// Gives up if a command has no answer after much work. Playing also uses the processor, but it does not
     /// keep the worker from answering.
     fn watch(&self) -> Result<(), Error> {
-        let Some(oldest) = self.sent.iter().map(|sent| sent.at).min() else {
+        // The pictures of the timeline are not made by what plays, which goes on without them.
+        let of_playback = |sent: &&Sent| !matches!(sent.gives, Gives::Preview(..));
+        let sent = self.sent.iter().filter(of_playback);
+        let Some(oldest) = sent.map(|sent| sent.at).min() else {
             return Ok(());
         };
         if self.processor_time().saturating_sub(oldest) > PATIENCE {

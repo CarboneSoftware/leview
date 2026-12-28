@@ -2,7 +2,7 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
+    Anchor, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
     IntoElement, KeyBinding, KeyDownEvent, ParentElement, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Window, actions, anchored, deferred, div,
     point, px,
@@ -11,6 +11,7 @@ use gpui::{
 use super::button::IconButton;
 use super::focus::{CONTROL, focus_ring};
 use super::icon::{Icon, icon};
+use super::scroll::scrolled;
 use super::tokens::{BODY, CAPTION, StyledText, Theme, radius, size, space};
 use crate::app::{FocusNext, FocusPrevious};
 use crate::i18n::t;
@@ -24,6 +25,8 @@ const ITEM_HEIGHT: f32 = 36.0;
 const ITEM_ICON: f32 = 18.0;
 /// From the top of the button to that of the menu, which touches the title bar.
 const TOP: f32 = size::ICON_BUTTON + (size::TITLE_BAR - size::ICON_BUTTON) / 2.0;
+/// Least distance from a menu to the edges of its window.
+const MARGIN: f32 = space::S8;
 
 pub fn keys() -> Vec<KeyBinding> {
     vec![KeyBinding::new("escape", Close, Some(MENU))]
@@ -220,6 +223,7 @@ impl MenuButton {
             .map(|(entry, focus)| match entry {
                 Entry::Item(item) => self.item(*item, focus, window, cx).into_any_element(),
                 Entry::Separator => div()
+                    .flex_none()
                     .h(px(1.0))
                     .mx(px(space::S8))
                     .my(px(space::S4))
@@ -227,16 +231,18 @@ impl MenuButton {
                     .into_any_element(),
             })
             .collect();
-        sheet(t(cx, self.label), WIDTH, cx)
+        let room = window.viewport_size().height - px(size::TITLE_BAR + MARGIN);
+        let lines = scrolled("menu-lines", None, false, window, cx, |area| {
+            area.flex().flex_col().children(entries)
+        });
+        sheet(t(cx, self.label), WIDTH, window, cx)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| this.close(window, cx)))
             .on_key_down(cx.listener(Self::press_key))
-            .absolute()
-            .top(px(TOP))
-            .right_0()
-            .children(entries)
+            .max_h(room.max(px(0.0)))
+            .child(lines)
     }
 
     fn item(
@@ -276,6 +282,8 @@ pub fn step(key: &str) -> Option<Step> {
 /// What is written at the end of a line.
 fn at_the_end(text: SharedString, cx: &App) -> Div {
     div()
+        .debug_selector(|| "menu-end".to_owned())
+        .flex_none()
         .ml_auto()
         .pl(px(space::S16))
         .text(CAPTION)
@@ -283,8 +291,30 @@ fn at_the_end(text: SharedString, cx: &App) -> Div {
         .child(text)
 }
 
-/// An empty menu. Whoever shows it says where, and listens to `Close`.
-pub fn sheet(label: SharedString, width: f32, cx: &App) -> Stateful<Div> {
+/// Shows a menu with that corner, or the middle of that side, where its parent is. If it does not fit there, it moves as
+/// little as it can so that all of it is in the window, with a margin.
+pub fn in_window(anchor: Anchor, menu: impl IntoElement) -> impl IntoElement {
+    // GPUI only looks at whether it is out of the window, so the margin goes with the menu. Its corner stays in its place.
+    let margin = px(MARGIN);
+    let across = match anchor {
+        Anchor::TopRight | Anchor::BottomRight => margin,
+        Anchor::TopCenter | Anchor::BottomCenter => px(0.0),
+        _ => -margin,
+    };
+    let down = match anchor {
+        Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => margin,
+        _ => -margin,
+    };
+    let menu = anchored()
+        .anchor(anchor)
+        .offset(point(across, down))
+        .snap_to_window()
+        .child(div().flex().p(margin).child(menu));
+    deferred(menu).with_priority(1)
+}
+
+/// An empty menu, which is never wider than the window. Whoever shows it says where, and listens to `Close`.
+pub fn sheet(label: SharedString, width: f32, window: &Window, cx: &App) -> Stateful<Div> {
     let theme = Theme::of(cx);
     let colours = theme.colours;
     div()
@@ -299,6 +329,7 @@ pub fn sheet(label: SharedString, width: f32, cx: &App) -> Stateful<Div> {
         .flex()
         .flex_col()
         .min_w(px(width))
+        .max_w((window.viewport_size().width - px(2.0 * MARGIN)).max(px(width)))
         .p(px(space::S4))
         .bg(colours.raised)
         .border_1()
@@ -330,6 +361,7 @@ pub fn line_of(
         .track_focus(focus)
         .relative()
         .flex()
+        .flex_none()
         .items_center()
         .gap(px(space::S12))
         .min_h(px(ITEM_HEIGHT))
@@ -340,7 +372,14 @@ pub fn line_of(
         .hover(|style| style.bg(colours.hover))
         .active(|style| style.bg(colours.pressed))
         .child(icon(image, ITEM_ICON, colours.text))
-        .child(label)
+        // The whole name is always there for a screen reader.
+        .child(
+            div()
+                .debug_selector(|| "menu-name".to_owned())
+                .min_w_0()
+                .truncate()
+                .child(label),
+        )
         .children(shortcut.map(|keys| at_the_end(keys, cx)))
         // Inside, because the items touch each other.
         .children(focus_ring(focus, 0.0, radius::CONTROL, window, cx))
@@ -385,7 +424,118 @@ impl Render for MenuButton {
         let close = move |window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.close(window, cx));
         };
-        wrap.child(behind(window, close))
-            .child(deferred(self.menu(window, cx)).with_priority(1))
+        wrap.child(behind(window, close)).child(
+            div()
+                .absolute()
+                .top(px(TOP))
+                .right_0()
+                .child(in_window(Anchor::TopRight, self.menu(window, cx))),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, relative, size};
+
+    use super::*;
+    use crate::app;
+    use crate::i18n::Language;
+    use crate::ui::testing::announced;
+
+    /// A menu that opens at a part of the width of the window, with one line.
+    struct Opened {
+        anchor: Anchor,
+        at: f32,
+        label: SharedString,
+        focus: FocusHandle,
+    }
+
+    impl Render for Opened {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (label, focus) = (self.label.clone(), &self.focus);
+            // The same text where nothing shortens it.
+            let whole = div()
+                .debug_selector(|| "whole-name".to_owned())
+                .absolute()
+                .text(BODY)
+                .whitespace_nowrap()
+                .child(label.clone());
+            let keys = Some("Ctrl+S".into());
+            let line = line_of("line", Icon::Copy, label, keys, focus, window, cx);
+            let menu = sheet("Menu".into(), 144.0, window, cx).child(line);
+            div().size_full().relative().child(whole).child(
+                div()
+                    .absolute()
+                    .top(px(200.0))
+                    .left(relative(self.at))
+                    .child(in_window(self.anchor, menu)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_is_always_whole_in_its_window(cx: &mut TestAppContext) {
+        cx.update(|cx| app::init(Language::English, cx));
+        let (opened, cx) = cx.add_window_view(|_, cx| Opened {
+            anchor: Anchor::TopRight,
+            at: 0.0,
+            label: SharedString::default(),
+            focus: cx.focus_handle(),
+        });
+        cx.simulate_accessibility_activation();
+        let long = "A name that is much longer than what fits ".repeat(4);
+        for width in [160.0, 420.0, 1280.0] {
+            cx.simulate_resize(size(px(width), px(480.0)));
+            for label in ["Copy", "A name that is not short", long.trim()] {
+                for anchor in [Anchor::TopRight, Anchor::BottomRight, Anchor::BottomCenter] {
+                    for at in [0.0, 0.02, 0.3, 0.5, 0.66, 0.99, 1.0] {
+                        opened.update(cx, |opened, cx| {
+                            (opened.anchor, opened.at) = (anchor, at);
+                            opened.label = SharedString::from(label.to_owned());
+                            cx.notify();
+                        });
+                        cx.run_until_parked();
+                        let case = format!("{label:.10} at {at} of {width}, {anchor:?}");
+                        let [menu, line, keys] =
+                            ["menu", "line", "menu-end"].map(|id| cx.debug_bounds(id).unwrap());
+                        // GPUI moves it a whole number of pixels, from a place that may not be one.
+                        let (least, most) = (px(MARGIN - 0.5), px(width - MARGIN + 0.5));
+                        assert!(
+                            menu.left() >= least && menu.right() <= most,
+                            "{case}: {menu:?}"
+                        );
+                        // The keys are whole, whatever happens to the name.
+                        assert!(line.left() > menu.left() && line.right() < menu.right());
+                        assert!(keys.left() > line.left() && keys.right() <= line.right());
+                        assert!(keys.size.width > px(space::S16 + 10.0), "{case}");
+                        let [name, whole] =
+                            ["menu-name", "whole-name"].map(|id| cx.debug_bounds(id).unwrap());
+                        // Only the long one is shortened, and only as much as it needs.
+                        let is_whole = (name.size.width - whole.size.width).abs() < px(1.0);
+                        if width > 1000.0 && label != long.trim() {
+                            assert!(is_whole, "{case}: {name:?} and not {whole:?}");
+                        }
+                        assert!(is_whole || menu.size.width > px(width - 2.0 * MARGIN - 1.0));
+                        assert!(name.right() <= keys.left(), "{case}");
+                        // Where there is room it does not move.
+                        let fits = menu.left() > px(MARGIN + 0.5) && menu.right() < most - px(1.0);
+                        let there = match anchor {
+                            Anchor::BottomCenter => menu.center().x,
+                            _ => menu.right(),
+                        };
+                        assert!(!fits || (there - px(width * at)).abs() < px(1.0), "{case}");
+                        let edge = if anchor == Anchor::TopRight {
+                            menu.top()
+                        } else {
+                            menu.bottom()
+                        };
+                        assert_eq!(edge, px(200.0), "{case}");
+                    }
+                }
+            }
+        }
+        let name = ("MenuItem".to_owned(), long.trim().to_owned());
+        assert!(announced(cx).contains(&name));
     }
 }

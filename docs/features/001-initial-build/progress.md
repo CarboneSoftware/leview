@@ -21,7 +21,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 13 Draw, text and shapes | done | pass | pass | review: general only; 4 review rounds (3 fixes; the user authorised the third); 1 test round, no criterion failed. `bench edit`: slowest stroke 70 ms, slowest slider change 94 ms, not repeated after the last fixes. From here on the user wants only the tests relevant to each phase: draw_image 10 of 10, edit_image 19 of 19, 2 of settings and 3 of save_image. The whole end-to-end suite did not run |
 | 14 Pixelate and print | done | pass | pass | review: general only; 4 reviews, none with blocking findings, and the last small fixes (end of a drag, coarse tone, texts of the waiting printer) without a new review; 2 test rounds (1 fix). Only the relevant end-to-end tests ran; on the final code pixelate_print 7 of 7, draw_image 10 of 10 and 4 of edit_image. A real printer was never used: this computer only has Microsoft Print to PDF |
 | 15 Player extras | done | pass | pass | review: general only; 2 reviews, none with blocking findings (the second one of the application identity); 2 test rounds: the first stopped because a panel of Windows stayed open, no criterion failed. Only the relevant end-to-end tests ran: player_extras 5 of 5, 6 of play_video and 3 of play_song. `bench audio`: 103 MB, over the target of 100 |
-| 16 Timeline preview, resume and frames | in-progress | — | — | |
+| 16 Timeline preview, resume and frames | done | pass | pass | review: general, performance; 2 general reviews and 1 of performance, none with blocking findings; 2 test rounds (1 fix: menus and the offer went out of a narrow window in Spanish). In the second round only the known intermittent pointer test of phase 04 failed, 1 of 5; see the notes. `bench preview` on the final code: 39 ms, no frames dropped. Only the relevant end-to-end tests ran: video_moments 12 of 12 and 9 chosen ones of other files |
 | 17 Trim, rotate and mute a video | pending | — | — | |
 | 18 Trim audio | pending | — | — | |
 | 19 Updates | pending | — | — | |
@@ -187,6 +187,16 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 15: in a narrow window, Speed is in More; under 480 px the total time is hidden.
 - 15: the timeline that Windows shows cannot be dragged. The cover goes to Windows as a PNG in memory.
 - 15: samples version 18, with the folder `tracks`.
+- 16: `save_frame` has no path nor format. The media worker keeps the frame and answers its size, `frame_pixels` copies it to shared memory and the export worker of the sandbox encodes it, so the rules of phase 11 for names, permission and never overwriting are the same code.
+- 16: `preview` answers the size of the picture. The new command `preview_end` drops what waits when the pointer leaves the timeline or the controls hide.
+- 16: the second player ends after 3 s without use and adds some 80 MB while it lives. At least 30 ms pass between two pictures, and the one before stays up to 250 ms. While the timeline is dragged only the time is shown.
+- 16: the picture is of the nearest key picture before the point: up to 3 s early in MPEG streams, and none if key pictures are too rare. HDR pictures over the timeline are not tone-mapped.
+- 16: a video left in its first 30 s or last 5 % also loses the position it had. With the history off nothing is offered, and what was stored stays until it is cleared. If the player crashes, the position is not stored. The offer lasts 10.5 s.
+- 16: `history.json` is written again if any entry in it had to be left out, also with the history off. An intact file is not touched.
+- 16: "Save frame as…" is the dialog of phase 11 with only PNG and JPEG, and pauses the video while it is open. Videos without square pixels are saved as they are seen. The time in the name has hours only from one hour on.
+- 16: every menu now stays whole in its window and shortens long names with an ellipsis; every notice has a maximum width and wraps. This is in the code that all of them share.
+- 16: texts that the design does not have were written in both languages. A write-protected drive (error 19) counts as no permission everywhere.
+- 16: samples version 19, with `long-90min.mkv` and `counter-1080p60.mp4`. `bench preview` makes its own two-hour film the first time.
 
 ## Non-blocking review notes
 
@@ -270,4 +280,9 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 15: a press by UI Automation in the same instant in which a menu closes is lost; 60 ms later it works.
 - 15: with Quick Settings open, Windows can keep a paused player as the current one when another starts. With it closed, the last one that started is the current one.
 - 15 (test): not checked: picture subtitles (PGS, VobSub), a slow network folder, a real screen reader, listening by ear, Leview pinned to the taskbar, and an update from an installation without the identity.
+- 16: memory, to settle in phase 20 (NFR-04, 300 MB): a two-hour film of 1080p takes 323 MB before any picture over the timeline and 401 MB with them. By the code, the 323 MB is not from this phase; the version before was not measured. `bench video` gives 281 MB.
+- 16 (test): the pointer test of phase 04 (`play_video.rs`, FR-21/AC-5) failed 2 times in 11 runs: once the pointer was still shown over the timeline, as in phase 04, and once it was not shown 1.5 s after it moved. 48 repetitions of only those steps did not fail. Cause not known.
+- 16: a saved frame of an HDR video can be a little darker than the screen, because mpv adapts the screen to the brightness of the monitor and not the frame that it gives.
+- 16 (test): the picture over the timeline covers subtitles and notices while the pointer is there. Choosing a subtitle while paused exactly where it starts shows nothing until playback goes on.
+- 16 (test): not checked: the pending state of the timeline on screen, a slow or network drive, the position when Windows ends the session, "Show in folder" after saving a frame, scales other than 175 %, and a real screen reader.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

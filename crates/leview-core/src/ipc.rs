@@ -430,7 +430,7 @@ pub struct SongInfo {
 }
 
 /// What a media worker can do. It answers `load` when the file is open or cannot be opened, `seek` when
-/// the point is reached or after 2 s, and the others at once.
+/// the point is reached or after 2 s, `preview` and `save_frame` when there is a picture, and the others at once.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum MediaCommand {
@@ -485,6 +485,29 @@ pub enum MediaCommand {
     SubtitleRoom {
         percent: u8,
     },
+    /// Keeps the picture that is on screen, without subtitles, and answers its size. It is not written in a file here: the
+    /// export worker does that, from its pixels.
+    SaveFrame,
+    /// Writes the picture that was kept in `section`, and forgets it.
+    FramePixels {
+        section: HandleValue,
+    },
+    /// Draws the picture of the video near a point in `section`, to fill `size`, and answers the size that it has. What
+    /// plays does not change. If another one is asked for before it is drawn, only the last one is.
+    Preview {
+        ms: u64,
+        size: Size,
+        section: HandleValue,
+    },
+    /// Nobody looks at those pictures any more.
+    PreviewEnd,
+}
+
+/// What a media worker answers. It says a size only to what gives a picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaDone {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Size>,
 }
 
 /// What a media worker says without being asked.
@@ -770,6 +793,16 @@ mod tests {
                 MediaCommand::SubtitleDelay { ms: -500 },
                 r#"{"id":1,"cmd":"subtitle_delay","ms":-500}"#,
             ),
+            (MediaCommand::SaveFrame, r#"{"id":1,"cmd":"save_frame"}"#),
+            (
+                MediaCommand::Preview {
+                    ms: 90,
+                    size: [192, 108],
+                    section: 16,
+                },
+                r#"{"id":1,"cmd":"preview","ms":90,"size":[192,108],"section":16}"#,
+            ),
+            (MediaCommand::PreviewEnd, r#"{"id":1,"cmd":"preview_end"}"#),
         ];
         for (command, text) in commands {
             let request = Request { id: 1, command };
@@ -778,6 +811,11 @@ mod tests {
                 serde_json::from_str::<Request<MediaCommand>>(text).unwrap(),
                 request
             );
+        }
+        for (size, text) in [(None, "{}"), (Some([192, 108]), r#"{"size":[192,108]}"#)] {
+            let done = MediaDone { size };
+            assert_eq!(serde_json::to_string(&done).unwrap(), text);
+            assert_eq!(serde_json::from_str::<MediaDone>(text).unwrap(), done);
         }
         let events = [
             (MediaEvent::FirstFrame, r#"{"event":"first_frame"}"#),

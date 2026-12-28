@@ -49,6 +49,16 @@ player-damaged = El video está dañado a partir de { $time } y no puede continu
 player-speed = Velocidad
 player-speed-value = { $value }x
 player-subtitles-failed = No se puede abrir ese archivo de subtítulos. Leview lee { $formats }.
+player-left-at = Dejaste este video en { $time }
+player-continue = Continuar desde { $time }
+# Es solo para los lectores de pantalla, y no está en el diseño.
+player-preview = Imagen de este momento
+
+frame-save = Guardar fotograma como imagen
+frame-save-as = Guardar fotograma como…
+frame-title = Guardar fotograma
+frame-accept = Guardar
+frame-saved = Fotograma guardado como { $name }
 tracks-title = Audio y subtítulos
 tracks-audio = Audio
 tracks-subtitles = Subtítulos
@@ -122,6 +132,7 @@ file-deleted = { $name } se eliminó de forma permanente
 copy-failed = No se pudo copiar { $name }.
 delete-failed = No se pudo eliminar { $name }.
 show-failed = No se pudo mostrar { $name } en su carpeta.
+frame-failed = No se pudo guardar el fotograma de { $name }.
 reason-in-use = Otro programa lo está usando.
 reason-no-permission = No tienes permiso.
 reason-not-found = Ya no está aquí.
@@ -170,6 +181,12 @@ language-system = Sistema
 # Each language has its own name in both files.
 language-spanish = Español
 language-english = English
+settings-history = Historial de videos
+history-remember = Recordar dónde dejé los videos largos
+history-explanation = Videos de 10 minutos o más. Se guarda solo en este equipo.
+history-clear = Borrar historial
+history-cleared = Historial borrado
+history-not-cleared = No se pudo borrar el historial. Inténtalo de nuevo en un momento.
 settings-about = Acerca de
 about-maker = Hecho por Servaltek
 about-licences = Licencias de terceros
@@ -384,6 +401,7 @@ saved-exposed = Se guardó { $name }, pero puede tener todavía una copia peque�
 saved-exposed-leftover = El archivo que reemplazó no se pudo eliminar y sigue en la carpeta como { $name }.
 
 shortcut-save = Ctrl+S
+shortcut-save-frame = Ctrl+Mayús+S
 shortcut-print = Ctrl+P
 
 # Editor de una imagen

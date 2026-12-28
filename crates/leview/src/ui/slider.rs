@@ -5,9 +5,9 @@ use std::rc::Rc;
 use gpui::accesskit::ActionData;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AccessibleAction, Anchor, App, Bounds, CursorStyle, DispatchPhase, Entity, HitboxBehavior,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, RenderOnce, Rgba, Role, SharedString,
+    AccessibleAction, Anchor, AnyElement, App, Bounds, CursorStyle, DispatchPhase, Entity,
+    HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, Rgba, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, linear_color_stop,
     linear_gradient, px, relative,
 };
@@ -113,6 +113,7 @@ impl Scale {
 type ChangeHandler = Rc<dyn Fn(f64, Move, &mut Window, &mut App)>;
 type BeginHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type HoverText = Rc<dyn Fn(f64) -> SharedString>;
+type HoverHandler = Rc<dyn Fn(Option<f64>, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Slider {
@@ -124,6 +125,10 @@ pub struct Slider {
     text: SharedString,
     /// The text for the point under the pointer, and how far above the rail it goes.
     hover: Option<(HoverText, f32)>,
+    /// What goes over that text.
+    over: Option<AnyElement>,
+    /// Who follows the pointer.
+    on_hover: Option<HoverHandler>,
     /// The colour of the knob, if the rail is that of the hues.
     rainbow: Option<Rgba>,
     disabled: bool,
@@ -192,6 +197,8 @@ impl Slider {
             value: scale.clamp(value),
             text,
             hover: None,
+            over: None,
+            on_hover: None,
             rainbow: None,
             disabled: false,
             on_begin: None,
@@ -221,6 +228,22 @@ impl Slider {
     /// Shows a text for the point under the pointer, `above` design pixels over the rail.
     pub fn hover(mut self, above: f32, text: impl Fn(f64) -> SharedString + 'static) -> Self {
         self.hover = Some((Rc::new(text), above));
+        self
+    }
+
+    /// Something of the point under the pointer, which goes in the same place as its text.
+    pub fn over(mut self, over: Option<AnyElement>) -> Self {
+        self.over = over;
+        self
+    }
+
+    /// Says which value is under the pointer each time that it is another one, and when there is none. While the knob is
+    /// dragged there is none: the value itself follows the pointer.
+    pub fn on_hover(
+        mut self,
+        follow: impl Fn(Option<f64>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_hover = Some(Rc::new(follow));
         self
     }
 }
@@ -295,6 +318,8 @@ impl RenderOnce for Slider {
             value,
             text,
             hover,
+            over,
+            on_hover,
             rainbow,
             disabled: is_disabled,
             on_begin,
@@ -413,10 +438,16 @@ impl RenderOnce for Slider {
                     .children(focus_ring(&focus, RING, radius::FULL, window, cx))
             })
             .when(!is_disabled, |rail| {
-                rail.child(pointer(state, scale, begin, on_change))
+                rail.child(pointer(state, scale, begin, on_change, on_hover))
             })
             .when_some(hovered.zip(hover), |rail, (at, (text, above))| {
-                rail.child(hover_label(at, text(scale.value(f64::from(at))), above, cx))
+                rail.child(hover_label(
+                    at,
+                    text(scale.value(f64::from(at))),
+                    over,
+                    above,
+                    cx,
+                ))
             });
         if is_disabled {
             disabled(slider).into_any_element()
@@ -432,6 +463,7 @@ fn pointer(
     scale: Scale,
     begin: impl Fn(&mut Window, &mut App) + Clone + 'static,
     on_change: ChangeHandler,
+    on_hover: Option<HoverHandler>,
 ) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -441,6 +473,7 @@ fn pointer(
 
             let (dragged, change) = (state.clone(), on_change.clone());
             let (over, begin) = (hitbox.clone(), begin.clone());
+            let leave = on_hover.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble
                     && event.button == MouseButton::Left
@@ -450,6 +483,9 @@ fn pointer(
                     // Only the keyboard leaves the focus on it.
                     window.prevent_default();
                     cx.stop_propagation();
+                    if let Some(leave) = &leave {
+                        leave(None, window, cx);
+                    }
                     begin(window, cx);
                     change(value(event.position.x), Move::Going, window, cx);
                 }
@@ -463,12 +499,18 @@ fn pointer(
                 let dragging = dragged.read(cx).dragging;
                 let at = (dragging || hitbox.is_hovered(window))
                     .then(|| fraction(event.position.x, bounds) as f32);
-                dragged.update(cx, |state, cx| {
-                    if state.hover != at {
+                let is_other = dragged.update(cx, |state, cx| {
+                    let is_other = state.hover != at;
+                    if is_other {
                         state.hover = at;
                         cx.notify();
                     }
+                    is_other
                 });
+                if let Some(follow) = on_hover.as_ref().filter(|_| is_other) {
+                    let at = at.filter(|_| !dragging);
+                    follow(at.map(|at| scale.value(f64::from(at))), window, cx);
+                }
                 if dragging {
                     change(value(event.position.x), Move::Going, window, cx);
                 }
@@ -496,12 +538,19 @@ fn fraction(x: Pixels, bounds: Bounds<Pixels>) -> f64 {
 }
 
 /// Centred on the pointer, but whole inside the window.
-fn hover_label(at: f32, text: SharedString, above: f32, cx: &App) -> impl IntoElement {
+fn hover_label(
+    at: f32,
+    text: SharedString,
+    over: Option<AnyElement>,
+    above: f32,
+    cx: &App,
+) -> impl IntoElement {
     let colours = Theme::of(cx).colours;
     let label = div()
         .debug_selector(|| "slider-label".to_owned())
-        .px(px(space::S8))
-        .py(px(space::S4))
+        .flex()
+        .flex_col()
+        .items_center()
         .bg(colours.raised)
         .border_1()
         .border_color(colours.line)
@@ -510,7 +559,8 @@ fn hover_label(at: f32, text: SharedString, above: f32, cx: &App) -> impl IntoEl
         .text_color(colours.text)
         .tabular()
         .whitespace_nowrap()
-        .child(text);
+        .children(over)
+        .child(div().px(px(space::S8)).py(px(space::S4)).child(text));
     div()
         .absolute()
         .left(relative(at))

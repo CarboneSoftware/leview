@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_channel::oneshot;
+use futures_channel::{mpsc as stream, oneshot};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Global, InteractiveElement,
@@ -43,7 +43,7 @@ use crate::ui::text_field::{FieldEvent, TextField};
 use crate::ui::tokens::{CAPTION, StyledText, Theme, space};
 use crate::viewer::file_error::file_name;
 use crate::viewer::image::{ImageSource, LOADING_DELAY};
-use crate::workers::{Pending, Picture};
+use crate::workers::{Frames, Opened, Pending, Picture, Pixels, Whole};
 
 const WIDTH: f32 = 600.0;
 const SIDE_WIDTH: f32 = 132.0;
@@ -59,6 +59,9 @@ const FORMATS: [(&str, FormatId); 5] = [
     ("save-tiff", OUTPUTS[3]),
     ("save-bmp", OUTPUTS[4]),
 ];
+
+/// Those of a frame of a video.
+const FRAME_FORMATS: [(&str, FormatId); 2] = [FORMATS[1], FORMATS[0]];
 
 /// Who saves the images of the program.
 pub struct SaveTools(pub Arc<dyn Saver>);
@@ -98,6 +101,10 @@ impl Saver for Nobody {
     fn save(&self, _: Order, _: Target, _: Followed) -> Pending<Saved> {
         oneshot::channel().1
     }
+
+    fn save_beside(&self, _: Order, _: PathBuf, _: String) -> Pending<PathBuf> {
+        oneshot::channel().1
+    }
 }
 
 /// What is saved.
@@ -111,6 +118,8 @@ pub struct Subject {
     pub size: Size,
     /// What the user has done to it, if it was opened to be edited.
     pub edited: Option<Edited>,
+    /// It is a frame of a video, which is the original and is never replaced.
+    pub taken: Option<Taken>,
     /// The number of the frame on screen, if it moves.
     pub frame: Option<u32>,
     /// Who has it open.
@@ -122,6 +131,78 @@ pub struct Subject {
 pub struct Edited {
     pub picture: Arc<Picture>,
     pub doc: EditDoc,
+}
+
+/// A frame of a video, with its own size.
+pub struct Taken {
+    pub picture: Arc<Picture>,
+    /// The one that is suggested for its file, without extension.
+    pub name: String,
+}
+
+impl Subject {
+    /// `file` is the video of that path.
+    pub fn of_frame(path: PathBuf, file: FileId, taken: Taken) -> Self {
+        let size = taken.picture.size;
+        Self {
+            path,
+            file,
+            info: ImageInfo {
+                format: FormatId::Png,
+                width: size[0],
+                height: size[1],
+                bit_depth: 8,
+                pixel_bits: 24,
+                has_alpha: false,
+                pages: 1,
+                animated: false,
+                unseen: Vec::new(),
+                attached: Vec::new(),
+                density: None,
+                rendered: size,
+            },
+            size,
+            edited: None,
+            taken: Some(taken),
+            frame: None,
+            images: Arc::new(NoImages),
+        }
+    }
+}
+
+/// A frame of a video has its pixels already, and nothing goes with them.
+struct NoImages;
+
+impl ImageSource for NoImages {
+    fn open(&self, _: PathBuf, _: Size) -> Pending<Opened> {
+        oneshot::channel().1
+    }
+
+    fn render(&self, _: [u32; 4], _: Size) -> Pending<Pixels> {
+        oneshot::channel().1
+    }
+
+    fn prefetch(&self, _: Vec<PathBuf>, _: Size) {}
+
+    fn animate(&self, _: Size) -> Frames {
+        stream::unbounded().1
+    }
+
+    fn whole(&self) -> Pending<Whole> {
+        oneshot::channel().1
+    }
+
+    fn picture(&self, _: Option<u32>) -> Pending<Picture> {
+        oneshot::channel().1
+    }
+
+    fn export_metadata(&self, _: Size, _: bool) -> Pending<ExportMetadata> {
+        let (sender, metadata) = oneshot::channel();
+        let _ = sender.send(Ok(ExportMetadata::default()));
+        metadata
+    }
+
+    fn close(&self) {}
 }
 
 pub enum SaveEvent {
@@ -282,7 +363,8 @@ impl SaveDialog {
         ];
         cx.on_release(|this, cx| {
             // Freeing the pixels of a large image is too long for the UI thread.
-            let pixels = (this.picture.take(), this.subject.edited.take());
+            let taken = this.subject.taken.take();
+            let pixels = (this.picture.take(), this.subject.edited.take(), taken);
             cx.background_spawn(async move { drop(pixels) }).detach();
         })
         .detach();
@@ -361,8 +443,10 @@ impl SaveDialog {
 
     /// Asks for what has to be known only once.
     fn load(&mut self, cx: &mut Context<Self>) {
-        match &self.subject.edited {
-            Some(edited) => self.picture = Some(Ok(edited.picture.clone())),
+        let edited = self.subject.edited.as_ref().map(|edited| &edited.picture);
+        let taken = self.subject.taken.as_ref().map(|taken| &taken.picture);
+        match edited.or(taken) {
+            Some(picture) => self.picture = Some(Ok(picture.clone())),
             None => self.load_picture(cx),
         }
         // Its size hardly changes with that of the picture, so what is lost is known from now on.
@@ -528,7 +612,9 @@ impl SaveDialog {
     /// What depends on the options changes with them: the name, if it is not of the user, and the size of the file.
     fn follow_options(&mut self, cx: &mut Context<Self>) {
         let extension = self.extension();
-        if !self.is_own_name {
+        if let Some(taken) = self.subject.taken.as_ref().filter(|_| !self.is_own_name) {
+            self.name.update(cx, |field, cx| field.set(&taken.name, cx));
+        } else if !self.is_own_name {
             let saved = self.sides.size().unwrap_or(self.subject.size);
             let difference =
                 Difference::new(self.subject.edited.is_some(), self.subject.size, saved);
@@ -601,8 +687,16 @@ impl SaveDialog {
         }));
     }
 
+    /// Those that can be chosen.
+    fn formats(&self) -> &'static [(&'static str, FormatId)] {
+        match self.subject.taken {
+            Some(_) => &FRAME_FORMATS,
+            None => &FORMATS,
+        }
+    }
+
     fn choose_format(&mut self, place: usize, cx: &mut Context<Self>) {
-        if let Some((_, format)) = FORMATS.get(place).filter(|_| !self.is_busy()) {
+        if let Some((_, format)) = self.formats().get(place).filter(|_| !self.is_busy()) {
             self.format = *format;
             self.is_own_format = true;
             self.follow_options(cx);
@@ -1125,9 +1219,13 @@ impl SaveDialog {
         } else {
             "save-failed-again"
         };
-        self.dialog(t(cx, "save-failed-title"), text, t(cx, accept), cx)
-            .more(t(cx, stays))
-            .cancel(t(cx, back))
+        let dialog = self.dialog(t(cx, "save-failed-title"), text, t(cx, accept), cx);
+        let dialog = dialog.cancel(t(cx, back));
+        // Nobody would think that something has happened to the video.
+        match self.subject.taken {
+            Some(_) => dialog,
+            None => dialog.more(t(cx, stays)),
+        }
     }
 
     fn aside(
@@ -1185,6 +1283,7 @@ impl SaveDialog {
 
     fn form(&self, percent: Option<u8>, cx: &mut Context<Self>) -> Dialog {
         let is_busy = self.is_busy();
+        let is_frame = self.subject.taken.is_some();
         let replacement = save::check_replacement(&self.subject.info, self.format);
         let replace = Self::on(cx, Self::ask_to_replace);
         let can_replace =
@@ -1203,9 +1302,11 @@ impl SaveDialog {
             .when(save::has_quality(self.format), |body| {
                 body.child(self.quality_part(cx))
             })
-            .child(self.sides_part(cx));
+            // A frame has the size of its video (FR-31).
+            .when(!is_frame, |body| body.child(self.sides_part(cx)));
         let mut notes = self.notices(cx);
-        notes.extend(replacement.err().map(|reason| no_replacement(reason, cx)));
+        let replacement = replacement.err().filter(|_| !is_frame);
+        notes.extend(replacement.map(|reason| no_replacement(reason, cx)));
         if self.is_slow && !self.is_ready() {
             let text = t(cx, "save-preparing");
             notes.push(hint("save-preparing", Icon::Info, text, cx));
@@ -1220,21 +1321,21 @@ impl SaveDialog {
                 .child(div().child(text!(label.clone())))
                 .child(ProgressBar::new("save-progress", label, percent))
         });
-        self.dialog(
-            t(cx, "save-title"),
-            SharedString::default(),
-            t(cx, "save-copy"),
-            cx,
-        )
-        .width(WIDTH)
-        .waiting(is_busy || !self.is_right(cx))
-        .aside(replace)
-        .form(body)
-        .notes(
-            t(cx, "save-notices"),
-            notes.map(IntoElement::into_any_element).collect(),
-        )
-        .when_some(progress, Dialog::foot)
+        let (title, accept) = if is_frame {
+            ("frame-title", "frame-accept")
+        } else {
+            ("save-title", "save-copy")
+        };
+        self.dialog(t(cx, title), SharedString::default(), t(cx, accept), cx)
+            .width(WIDTH)
+            .waiting(is_busy || !self.is_right(cx))
+            .when(!is_frame, |dialog| dialog.aside(replace))
+            .form(body)
+            .notes(
+                t(cx, "save-notices"),
+                notes.map(IntoElement::into_any_element).collect(),
+            )
+            .when_some(progress, Dialog::foot)
     }
 
     fn name_part(&self, cx: &App) -> impl IntoElement + use<> {
@@ -1267,16 +1368,17 @@ impl SaveDialog {
 
     fn format_part(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let label = t(cx, "save-format");
-        let options = FORMATS.map(|(id, format)| (id, save::info_of(format).name.into()));
-        let chosen = FORMATS
-            .iter()
-            .position(|(_, format)| *format == self.format);
+        let formats = self.formats().iter();
+        let options = formats.map(|(id, format)| (*id, save::info_of(*format).name.into()));
+        let options = options.collect();
+        let mut formats = self.formats().iter();
+        let chosen = formats.position(|(_, format)| *format == self.format);
         let this = cx.weak_entity();
         part().child(caption(label.clone(), cx)).child(
             Segments::new(
                 "save-format",
                 label,
-                options.to_vec(),
+                options,
                 chosen.unwrap_or(0),
                 move |place, _, cx| {
                     let _ = this.update(cx, |this, cx| this.choose_format(place, cx));
@@ -1544,6 +1646,8 @@ pub mod testing {
         pub estimated: Vec<ExportOptions>,
         /// The files that are there, by their names.
         pub there: Vec<(&'static str, FileId)>,
+        /// The answer about the next file, if a test holds it back.
+        pub looking: Option<Pending<Option<FileId>>>,
         /// How the next save ends. If there is nothing, it is done.
         pub ending: Option<Result<Saved, ErrorKind>>,
         /// The saves do not end until `end`.
@@ -1578,7 +1682,10 @@ pub mod testing {
         }
 
         fn look(&self, path: PathBuf) -> Pending<Option<FileId>> {
-            let saver = self.0.lock().unwrap();
+            let mut saver = self.0.lock().unwrap();
+            if let Some(looking) = saver.looking.take() {
+                return looking;
+            }
             let there = saver.there.iter().find(|(of, _)| *of == name(&path));
             now(Ok(there.map(|(_, file)| *file)))
         }
@@ -1615,6 +1722,17 @@ pub mod testing {
             }
             let ending = saver.ending.take().unwrap_or(Ok(Saved::DONE));
             now(ending.map_err(|kind| Error::new(kind, "a test")))
+        }
+
+        fn save_beside(&self, order: Order, folder: PathBuf, name: String) -> Pending<PathBuf> {
+            let mut saver = self.0.lock().unwrap();
+            let [width, height] = order.options.size();
+            saver.saved.push(format!("{name} {width}x{height} beside"));
+            let path = folder.join(name).with_added_extension("png");
+            let ending = saver.ending.take().unwrap_or(Ok(Saved::DONE));
+            now(ending
+                .map(|_| path)
+                .map_err(|kind| Error::new(kind, "a test")))
         }
     }
 

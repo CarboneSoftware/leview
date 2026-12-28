@@ -50,6 +50,7 @@ use crate::workers::{Opened, Pending};
 mod controls;
 mod edit;
 mod files;
+mod frame;
 mod print;
 mod save;
 
@@ -58,6 +59,8 @@ use edit::{Editing, Intent};
 use files::Deletion;
 use print::Printing;
 use save::Saving;
+
+pub use frame::remember_videos;
 
 gpui::actions!(
     media,
@@ -75,7 +78,10 @@ gpui::actions!(
         ShowInFolder,
         SaveAs,
         PrintFile,
-        EditFile
+        EditFile,
+        SaveFrame,
+        SaveFrameAs,
+        ShowSavedFrame
     ]
 );
 
@@ -101,6 +107,7 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("e", EditFile, view),
         KeyBinding::new("ctrl-c", CopyFile, Some(&copy)),
         KeyBinding::new("ctrl-s", SaveAs, Some(&delete)),
+        KeyBinding::new("ctrl-shift-s", SaveFrame, Some(&delete)),
         KeyBinding::new("ctrl-p", PrintFile, Some(&delete)),
         KeyBinding::new("delete", DeleteFile, Some(&delete)),
         KeyBinding::new("left", Previous, outside),
@@ -231,6 +238,8 @@ pub struct MediaWindow {
     deletion: Option<Deletion>,
     saving: Option<Saving>,
     printing: Option<Printing>,
+    /// A frame of the video is being saved.
+    is_framing: bool,
     /// The image is being edited, over its view.
     editing: Option<Editing>,
     offer: Option<Offer>,
@@ -350,6 +359,7 @@ impl MediaWindow {
             deletion: None,
             saving: None,
             printing: None,
+            is_framing: false,
             editing: None,
             offer: None,
             notice: cx.new(|_| FileNotice::default()),
@@ -1317,6 +1327,7 @@ impl Render for MediaWindow {
             can_show: self.can_show(),
             can_save: matches!(file.view, View::Image(_) | View::Opening),
             can_print: matches!(file.view, View::Image(_)),
+            can_frame: false,
             speed: None,
             unseen: false,
         };
@@ -1385,6 +1396,9 @@ impl MediaWindow {
                     .on_action(cx.listener(Self::delete_file))
                     .on_action(cx.listener(Self::save_as))
                     .on_action(cx.listener(Self::print_file))
+                    .on_action(cx.listener(Self::save_frame))
+                    .on_action(cx.listener(Self::save_frame_as))
+                    .on_action(cx.listener(Self::show_saved_frame))
                     .on_action(cx.listener(Self::edit_file))
                     .on_action(cx.listener(Self::show_in_folder))
             })
@@ -1434,6 +1448,8 @@ mod edit_tests;
 mod file_tests;
 #[cfg(test)]
 mod folder_tests;
+#[cfg(test)]
+mod frame_tests;
 #[cfg(test)]
 mod info_tests;
 #[cfg(test)]

@@ -331,6 +331,7 @@ impl MusicView {
             | PlaybackEvent::Turned
             | PlaybackEvent::Tracks
             | PlaybackEvent::NotAdded
+            | PlaybackEvent::Previewed(_)
             | PlaybackEvent::Used => {}
         }
         cx.notify();
@@ -860,6 +861,7 @@ impl Render for MusicView {
             can_show: true,
             can_save: false,
             can_print: false,
+            can_frame: false,
             speed: Some(speed_text(self.playback.read(cx).speed(), cx)),
             unseen: false,
         };

@@ -51,6 +51,16 @@ player-damaged = The video is damaged from { $time } and can’t continue.
 player-speed = Speed
 player-speed-value = { $value }x
 player-subtitles-failed = That file of subtitles can’t be opened. Leview reads { $formats }.
+player-left-at = You left this video at { $time }
+player-continue = Continue from { $time }
+# It is only for screen readers, and it is not in the design.
+player-preview = Picture of this moment
+
+frame-save = Save frame as image
+frame-save-as = Save frame as…
+frame-title = Save frame
+frame-accept = Save
+frame-saved = Frame saved as { $name }
 tracks-title = Audio and subtitles
 tracks-audio = Audio
 tracks-subtitles = Subtitles
@@ -124,6 +134,7 @@ file-deleted = { $name } was deleted permanently
 copy-failed = { $name } couldn’t be copied.
 delete-failed = { $name } couldn’t be deleted.
 show-failed = { $name } couldn’t be shown in its folder.
+frame-failed = The frame of { $name } couldn’t be saved.
 reason-in-use = Another program is using it.
 reason-no-permission = You don’t have permission.
 reason-not-found = It’s no longer here.
@@ -172,6 +183,12 @@ language-system = System
 # Each language has its own name in both files.
 language-spanish = Español
 language-english = English
+settings-history = Video history
+history-remember = Remember where I left long videos
+history-explanation = Videos of 10 minutes or more. Kept only on this computer.
+history-clear = Clear history
+history-cleared = History cleared
+history-not-cleared = The history couldn’t be cleared. Try again in a moment.
 settings-about = About
 about-maker = Made by Servaltek
 about-licences = Third-party licences
@@ -386,6 +403,7 @@ saved-exposed = { $name } was saved, but it may still have a small copy of what 
 saved-exposed-leftover = The file it replaced couldn’t be deleted and is still in the folder as { $name }.
 
 shortcut-save = Ctrl+S
+shortcut-save-frame = Ctrl+Shift+S
 shortcut-print = Ctrl+P
 
 # Editor of an image

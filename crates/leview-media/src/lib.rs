@@ -2,6 +2,7 @@
 
 mod length;
 mod mpv;
+mod preview;
 mod probe;
 mod worker;
 

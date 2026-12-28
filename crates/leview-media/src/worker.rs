@@ -9,15 +9,18 @@ use std::time::{Duration, Instant};
 
 use leview_core::formats;
 use leview_core::ipc::{
-    Done, MediaCommand, MediaEvent, MediaInfo, Outcome, PlayState, Reply, Request, Track,
+    MediaCommand, MediaDone, MediaEvent, MediaInfo, Outcome, PlayState, Reply, Request, Track,
     TrackKind, VideoInfo, read_message, write_message,
 };
+use leview_core::picture::{Size, byte_length};
 use leview_core::{Error, ErrorKind, limits, trace};
 use leview_win::graphics::Driver;
+use leview_win::shm::Canvas;
 use leview_win::{file, process};
 
 use crate::length;
-use crate::mpv::{Event, Format, Mpv, Value};
+use crate::mpv::{Event, Format, Mpv, Shot, Value};
+use crate::preview::{Answer, Film, Previews, Wanted};
 
 /// The library, beside the program.
 pub const LIBRARY: &str = "libmpv-2.dll";
@@ -101,13 +104,20 @@ type Command = Request<MediaCommand>;
 
 /// What FFmpeg may open, also for the subtitles beside a video and for what it opens by itself. With only the
 /// first list, a text that names other files would be played, and one of them can be in another computer.
-fn lavf_options() -> String {
+pub fn lavf_options() -> String {
     let demuxers: Vec<_> = formats::demuxers().into_iter().collect();
     // For mpv, a comma outside the quotes starts the next option.
     format!(
         r#"protocol_whitelist=file,format_whitelist="{}""#,
         demuxers.join(",")
     )
+}
+
+/// What every player has. `lavf` is what [`lavf_options`] says.
+pub fn safe_options(lavf: &str) -> Vec<(&str, &str)> {
+    let mut options = OPTIONS.to_vec();
+    options.push(("demuxer-lavf-o", lavf));
+    options
 }
 
 /// The extensions of the subtitles that mpv looks for beside a video.
@@ -141,7 +151,12 @@ pub fn run(library: &Path, plays: &Plays<'_>) -> Result<(), Error> {
             let mpv = Arc::new(mpv);
             read_commands(sender, Some(mpv.clone()))?;
             trace::event("mpv_ready");
-            Player::new(&mpv, driver, output).run(&commands)?;
+            let mut player = Player::new(&mpv, driver, output);
+            if matches!(plays, Plays::Video { .. }) {
+                let (answers, received) = mpsc::channel();
+                player.previews = Some((Previews::new(library, mpv.clone(), answers), received));
+            }
+            player.run(&commands)?;
         }
         Err(error) => {
             trace::failure("mpv_failed", &error);
@@ -155,8 +170,7 @@ pub fn run(library: &Path, plays: &Plays<'_>) -> Result<(), Error> {
 /// `more` are options that go after those of Leview.
 fn start_mpv(library: &Path, plays: &Plays<'_>, more: &[(&str, &str)]) -> Result<Mpv, Error> {
     let (lavf, subtitles) = (lavf_options(), subtitle_extensions());
-    let mut options = OPTIONS.to_vec();
-    options.push(("demuxer-lavf-o", &lavf));
+    let mut options = safe_options(&lavf);
     options.push(("sub-auto-exts", &subtitles));
     match plays {
         Plays::Video { cache } => {
@@ -204,7 +218,7 @@ fn read_commands(commands: Sender<Command>, mpv: Option<Arc<Mpv>>) -> io::Result
 /// Without mpv, every command has the same answer.
 fn refuse(error: &Error, commands: &Receiver<Command>, mut output: impl Write) -> io::Result<()> {
     for Request { id, .. } in commands {
-        let outcome = Outcome::<Done>::Err(error.clone());
+        let outcome = Outcome::<MediaDone>::Err(error.clone());
         write_message(&mut output, &Reply { id, outcome })?;
     }
     Ok(())
@@ -227,12 +241,19 @@ struct Player<'a, W> {
     file: Option<OpenFile>,
     /// What reads the file found something wrong in it.
     has_faults: bool,
+    /// The number of the `save_frame` that has no answer yet, and the picture that it gave to the last one.
+    framing: Option<u64>,
+    frame: Option<Shot>,
+    /// Who draws the pictures of the timeline, and what they say.
+    previews: Option<(Previews, Receiver<Answer>)>,
     /// What mpv says now, and what was said last.
     state: PlayState,
     said: Option<PlayState>,
 }
 
 struct OpenFile {
+    /// For the pictures of the timeline.
+    film: Film,
     /// Those that were said last.
     tracks: Vec<Track>,
     /// Its jumps need `EARLIER`.
@@ -264,6 +285,9 @@ impl<'a, W: Write> Player<'a, W> {
             choosing: Vec::new(),
             file: None,
             has_faults: false,
+            framing: None,
+            frame: None,
+            previews: None,
             state: PlayState::default(),
             said: None,
         }
@@ -293,12 +317,28 @@ impl<'a, W: Write> Player<'a, W> {
                     Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                 }
             }
+            while let Some((id, result)) = self.previewed() {
+                self.answer_with(id, result.map(Some))?;
+            }
             if let Some((_, until)) = self.jumping
                 && Instant::now() >= until
             {
                 self.arrive()?;
             }
             self.say_position()?;
+        }
+    }
+
+    /// What was said of a picture of the timeline, if there is something.
+    fn previewed(&self) -> Option<Answer> {
+        self.previews.as_ref()?.1.try_recv().ok()
+    }
+
+    /// Lets go of what there was of the file before.
+    fn forget(&mut self) {
+        self.frame = None;
+        if let Some((previews, _)) = &self.previews {
+            previews.close();
         }
     }
 
@@ -321,6 +361,7 @@ impl<'a, W: Write> Player<'a, W> {
                     )?;
                 }
                 self.arrive()?;
+                self.forget();
                 self.file = None;
                 self.has_faults = false;
                 self.wants_video = video;
@@ -349,7 +390,10 @@ impl<'a, W: Write> Player<'a, W> {
                 mpv.command(id, &["set", "pause", "no"])?;
             }
             MediaCommand::Pause => mpv.command(id, &["set", "pause", "yes"])?,
-            MediaCommand::Stop => mpv.command(id, &["stop"])?,
+            MediaCommand::Stop => {
+                self.forget();
+                mpv.command(id, &["stop"])?;
+            }
             MediaCommand::Seek { ms, exact } => {
                 // The offset is only for exact jumps.
                 let mode = if exact || self.file.as_ref().is_some_and(|file| file.is_mpeg) {
@@ -400,6 +444,42 @@ impl<'a, W: Write> Player<'a, W> {
                 let position = 100 - percent.min(100);
                 mpv.command(id, &["set", "sub-pos", &position.to_string()])?;
             }
+            MediaCommand::SaveFrame => {
+                if self.framing.is_some() {
+                    return Err(Error::new(ErrorKind::InUse, "there is another one"));
+                }
+                // Without its subtitles.
+                mpv.command(id, &["screenshot-raw", "video"])?;
+                self.framing = Some(id);
+            }
+            MediaCommand::FramePixels { section } => {
+                let frame = self.frame.take();
+                let frame = frame.ok_or_else(|| Error::new(ErrorKind::Internal, "no frame"))?;
+                let mut canvas = Canvas::receive(section, byte_length(frame.size))?;
+                canvas.bytes().copy_from_slice(&frame.bytes);
+                self.answer(id, Ok(()))?;
+            }
+            MediaCommand::Preview { ms, size, section } => {
+                limits::check_image_size(size[0], size[1])?;
+                let canvas = Canvas::receive(section, byte_length(size))?;
+                let film = self.file.as_ref().filter(|file| file.has_video);
+                let (Some(film), Some((previews, _))) = (film, &mut self.previews) else {
+                    return Err(Error::new(ErrorKind::Unsupported, "there is no picture"));
+                };
+                previews.show(Wanted {
+                    id,
+                    film: film.film.clone(),
+                    ms,
+                    size,
+                    canvas,
+                })?;
+            }
+            MediaCommand::PreviewEnd => {
+                if let Some((previews, _)) = &self.previews {
+                    previews.end();
+                }
+                self.answer(id, Ok(()))?;
+            }
             // `run` ends before.
             MediaCommand::Quit => {}
         }
@@ -415,6 +495,9 @@ impl<'a, W: Write> Player<'a, W> {
             Event::Answer(QUIET, Some(error)) => trace::failure("mpv_command_failed", &error),
             Event::Answer(QUIET, None) => {}
             Event::Answer(id, error) => {
+                if self.framing == Some(id) {
+                    self.framing = None;
+                }
                 let is_load = self.loading == Some(id);
                 let is_jump = self.jumping.is_some_and(|(jump, _)| jump == id);
                 match error {
@@ -435,6 +518,11 @@ impl<'a, W: Write> Player<'a, W> {
                     let (_, wants_sound) = self.choosing.remove(place);
                     self.say_tracks(true, wants_sound)?;
                 }
+            }
+            Event::Shot(id, shot) => {
+                self.framing = None;
+                let size = shot.map(|shot| self.frame.insert(shot).size);
+                self.answer_with(id, size.map(Some))?;
             }
             Event::Loaded => self.loaded()?,
             Event::Redirected => {
@@ -499,6 +587,11 @@ impl<'a, W: Write> Player<'a, W> {
         // Several names of the same format come together.
         let is_exact = has_video || format.split(',').any(|name| EXACT_SONGS.contains(&name));
         self.file = Some(OpenFile {
+            film: Film {
+                path: self.mpv.text("path").unwrap_or_default(),
+                is_mpeg,
+                rotation: info.video.map_or(0, |video| video.rotation),
+            },
             tracks: info.tracks.clone(),
             is_mpeg,
             is_exact,
@@ -709,7 +802,12 @@ impl<'a, W: Write> Player<'a, W> {
     }
 
     fn answer(&mut self, id: u64, result: Result<(), Error>) -> io::Result<()> {
-        let outcome = Outcome::from(result.map(|()| Done {}));
+        self.answer_with(id, result.map(|()| None))
+    }
+
+    /// `size` is that of a picture, if it was asked for one.
+    fn answer_with(&mut self, id: u64, size: Result<Option<Size>, Error>) -> io::Result<()> {
+        let outcome = Outcome::from(size.map(|size| MediaDone { size }));
         write_message(&mut self.output, &Reply { id, outcome })
     }
 }
@@ -811,7 +909,7 @@ fn milliseconds(seconds: f64) -> u64 {
     (seconds.max(0.0) * 1000.0).round() as u64
 }
 
-fn seconds(milliseconds: u64) -> String {
+pub fn seconds(milliseconds: u64) -> String {
     format!("{}.{:03}", milliseconds / 1000, milliseconds % 1000)
 }
 
@@ -819,6 +917,8 @@ fn flag(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
+#[cfg(test)]
+mod picture_tests;
 #[cfg(test)]
 mod track_tests;
 
@@ -839,6 +939,11 @@ mod tests {
     fn a_position_that_waits_for_a_jump_does_not_keep_the_processor_busy() {
         let now = Instant::now();
         let file = OpenFile {
+            film: Film {
+                path: String::new(),
+                is_mpeg: false,
+                rotation: 0,
+            },
             tracks: Vec::new(),
             is_mpeg: false,
             is_exact: true,

@@ -20,6 +20,7 @@ use crate::appearance::{Accents, System};
 use crate::default_app::{DefaultApp, Tools};
 use crate::editor::{self, save_dialog::SaveTools};
 use crate::file_actions::FileTools;
+use crate::history::VideoHistory;
 use crate::i18n::{Language, Texts};
 use crate::info::source::InfoTools;
 use crate::numbers::Numbers;
@@ -138,7 +139,10 @@ pub fn start(start: Start, cx: &mut App) {
     cx.set_global(SaveTools::windows());
     cx.set_global(PrintTools::windows());
     cx.set_global(ControlTools::windows());
+    cx.set_global(VideoHistory::of_user());
     cx.on_app_quit(|cx| {
+        media::remember_videos(cx);
+        VideoHistory::of(cx).flush();
         cx.global::<Preferences>().flush();
         async {}
     })
@@ -239,6 +243,7 @@ pub fn init(language: Language, cx: &mut App) {
     cx.set_global(SaveTools::default());
     cx.set_global(PrintTools::default());
     cx.set_global(ControlTools::default());
+    cx.set_global(VideoHistory::default());
     cx.set_global(Preferences::default());
     cx.set_global(Numbers::default());
     cx.set_global(DefaultApp::default());

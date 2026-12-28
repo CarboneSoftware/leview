@@ -19,7 +19,7 @@ serde_json.workspace = true
 uiautomation = { workspace = true, features = ["screenshot"] }
 
 [dev-dependencies]
-image = { workspace = true, features = ["png"] }
+image = { workspace = true, features = ["jpeg", "png"] }
 # To read what Windows shows in its media controls, and to press the media keys.
 windows = { workspace = true, features = [
     "Foundation_Collections",

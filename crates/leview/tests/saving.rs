@@ -12,13 +12,16 @@ use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
+use common::media_worker::News;
 use common::saving::{Order, Saved, Saver, Target, follow};
-use common::{Confined, STAGE, fixture, mark, names, next_frame, sample, wait, worker};
+use common::workers::Picture;
+use common::{Confined, Media, STAGE, fixture, mark, names, next_frame, sample, wait, worker};
 use leview_core::ErrorKind;
 use leview_core::edit::EditDoc;
 use leview_core::formats::FormatId;
-use leview_core::ipc::{Attached, Unseen};
+use leview_core::ipc::{Attached, ExportMetadata, MediaCommand, MediaEvent, Unseen};
 use leview_core::picture::Size;
 use leview_core::save::{ExportOptions, OUTPUTS, QUALITY, extension};
 use leview_win::recycle::TrialFolder;
@@ -38,7 +41,12 @@ impl Original {
         let path = folder.path().join(name);
         fs::copy(sample, &path).unwrap();
         let worker = worker();
-        wait(worker.open(path.clone(), STAGE)).unwrap();
+        // A video is for another worker.
+        if name.ends_with(".mkv") {
+            assert!(wait(worker.open(path.clone(), STAGE)).is_err());
+        } else {
+            wait(worker.open(path.clone(), STAGE)).unwrap();
+        }
         Self {
             folder,
             mark: mark(&path),
@@ -376,4 +384,96 @@ fn a_video_or_the_light_of_a_photo_do_not_go_with_it() {
         assert_eq!(saved.info.attached, []);
         original.is_intact_with(&["b.jpg"]);
     }
+}
+
+/// A video on screen at that second, which does not move.
+fn film_at(path: &Path, second: u64) -> Media {
+    let mut media = Media::open(path);
+    media.until_event(|event| matches!(event, MediaEvent::FirstFrame).then_some(()));
+    media.send(MediaCommand::Pause);
+    let (ms, exact) = (second * 1000, true);
+    media.send(MediaCommand::Seek { ms, exact });
+    media.until(|news| matches!(news, News::Arrived).then_some(()));
+    media
+}
+
+fn frame_of(media: &mut Media) -> Picture {
+    media.send(MediaCommand::SaveFrame);
+    let mut frame = None;
+    while frame.is_none() {
+        match media.next(Duration::from_secs(30)).expect("no news") {
+            News::Frame(taken) => frame = Some(taken.unwrap()),
+            News::Failed(error) => panic!("it failed: {error}"),
+            _ => {}
+        }
+    }
+    frame.unwrap()
+}
+
+/// FR-31/AC-1 and P16/AC-4.
+#[test]
+fn a_frame_is_saved_beside_the_video_and_never_over_another_file() {
+    let original = Original::of(&sample("video", "long-90min.mkv"), "Film.mkv");
+    let mut media = film_at(&original.path, 2_590);
+    let picture = Arc::new(frame_of(&mut media));
+    assert_eq!(picture.size, [320, 180]);
+    let order = |format| Order {
+        picture: picture.clone(),
+        edit: EditDoc::default(),
+        options: options(format, picture.size),
+        metadata: ExportMetadata::default(),
+    };
+    let taken = original.folder.path().join("Film 43.10.png");
+    fs::write(&taken, "of the user").unwrap();
+    let exporter = original.worker.exporter();
+    let save = |folder: &Path| {
+        let name = "Film 43.10".to_owned();
+        wait(exporter.save_beside(order(FormatId::Png), folder.to_owned(), name))
+    };
+    for name in ["Film 43.10 (2).png", "Film 43.10 (3).png"] {
+        assert_eq!(
+            save(original.folder.path()).unwrap(),
+            original.folder.path().join(name)
+        );
+    }
+    assert_eq!(fs::read(&taken).unwrap(), b"of the user");
+    let gone = original.folder.path().join("gone");
+    assert_eq!(save(&gone).unwrap_err().kind, ErrorKind::NotFound);
+
+    // And as JPEG, with a name of the user.
+    let jpeg = original.target("mine.jpg");
+    assert_eq!(
+        original.save(&order(FormatId::Jpeg), &jpeg),
+        Ok(Saved::DONE)
+    );
+    for name in ["Film 43.10 (2).png", "mine.jpg"] {
+        let path = original.folder.path().join(name);
+        let opened = wait(original.worker.open(path, STAGE)).unwrap();
+        assert_eq!([opened.info.width, opened.info.height], [320, 180]);
+        assert!(!opened.info.has_alpha);
+        // 43 minutes are 129 pixels of the first bar, and 10 seconds 50 of the second one. There is one more around it.
+        let light = |x: usize, y: usize| opened.pixels.bytes[((y + 1) * 322 + x + 1) * 4 + 1];
+        for (x, y, is_bar) in [
+            (126, 5, true),
+            (133, 5, false),
+            (47, 17, true),
+            (54, 17, false),
+        ] {
+            assert_eq!(light(x, y) > 150, is_bar, "{name}: {x}, {y}");
+        }
+    }
+    drop(media);
+    original.is_intact_with(&[
+        "Film 43.10 (2).png",
+        "Film 43.10 (3).png",
+        "Film 43.10.png",
+        "mine.jpg",
+    ]);
+}
+
+/// It has the size of the video as it is seen.
+#[test]
+fn a_frame_of_a_turned_video_is_upright() {
+    let mut media = film_at(&sample("video", "rotated.mp4"), 1);
+    assert_eq!(frame_of(&mut media).size, [640, 360]);
 }

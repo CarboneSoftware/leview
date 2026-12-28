@@ -16,6 +16,11 @@ use crate::fetch_native;
 const SIZE: [u32; 2] = [640, 360];
 /// The long one has hours in its times.
 const LONG_SECONDS: u32 = 3900;
+/// The one with the time written on it, and the seconds between two of its key pictures.
+const FILM_SECONDS: u32 = 5400;
+const FILM_KEYS: u32 = 5;
+/// The font of what is written on a picture, as FFmpeg takes it.
+const FONT: &str = r"'C\:/Windows/Fonts/arialbd.ttf'";
 /// Of the one with which `bench video` measures.
 const SMOOTH_SECONDS: u32 = 62;
 pub const SMOOTH_FRAMES: u32 = SMOOTH_SECONDS * 60;
@@ -157,6 +162,7 @@ pub fn make(folder: &Path, card: &Path) -> anyhow::Result<()> {
         "-vf scale=320:200 -c:v libx264 -preset ultrafast -g 60 -pix_fmt yuv420p",
         &folder.join("long.mkv"),
     )?;
+    with_its_time(folder)?;
     ffmpeg("", &from, "-an -c:v libx264", &folder.join("silent.mp4"))?;
     // The last subtitle is much later than the end of the picture and of the sound.
     let subtitles = folder.with_file_name("late.srt");
@@ -176,6 +182,44 @@ pub fn make(folder: &Path, card: &Path) -> anyhow::Result<()> {
     with_windows(&folder.join("h264-aac.mp4"), &folder.join("vc1-wma.wmv"))?;
     fs::remove_file(master)?;
     Ok(())
+}
+
+/// Two that say on their picture at which moment they are.
+fn with_its_time(folder: &Path) -> anyhow::Result<()> {
+    // A film of an hour and a half, small and with a picture per second. For the tests that read pixels, the first bar has
+    // 3 pixels for each minute and the second one 5 for each second, and both have one more.
+    let lines: String = (0..FILM_SECONDS / 10)
+        .map(|line| {
+            let clock = |second: u32| {
+                let (hours, minutes) = (second / 3600, second / 60 % 60);
+                format!("{hours:02}:{minutes:02}:{:02},000", second % 60)
+            };
+            let at = line * 10;
+            let (from, to) = (clock(at), clock(at + 10));
+            format!("{}\n{from} --> {to}\nSubtitle {}\n\n", line + 1, line + 1)
+        })
+        .collect();
+    let subtitles = folder.with_file_name("film.srt");
+    fs::write(&subtitles, lines)?;
+    let source = format!("color=c=0x203040:size=320x180:rate=1:duration={FILM_SECONDS}");
+    ffmpeg(
+        "-f lavfi",
+        &[Path::new(&source), &subtitles],
+        &format!(
+            r"-filter_complex color=white:320x12:1[a];color=yellow:320x12:1[b];[0:v][a]overlay=x=floor(t/60)*3-319:y=0:shortest=1[c];[c][b]overlay=x=mod(floor(t)\,60)*5-319:y=12:shortest=1[d];[d]drawtext=fontfile={FONT}:text='%{{pts\:hms}}':fontsize=44:fontcolor=white:x=(w-tw)/2:y=60[v] -map [v] -map 1:s -disposition:s:0 0 -metadata:s:s:0 language=eng -c:v libx264 -preset veryfast -g {FILM_KEYS} -pix_fmt yuv420p -c:s srt"
+        ),
+        &folder.join("long-90min.mkv"),
+    )?;
+    fs::remove_file(subtitles)?;
+
+    ffmpeg(
+        "-f lavfi",
+        &[Path::new("testsrc2=size=1920x1080:rate=60:duration=30")],
+        &format!(
+            r"-f lavfi -i sine=frequency=440:sample_rate=48000:duration=30 -vf drawtext=fontfile={FONT}:text='%{{n}}':fontsize=200:fontcolor=white:box=1:boxcolor=black:x=(w-tw)/2:y=(h-th)/2 -c:v libx264 -preset veryfast -b:v 12M -pix_fmt yuv420p -c:a aac"
+        ),
+        &folder.join("counter-1080p60.mp4"),
+    )
 }
 
 /// Those that are not what they seem.
@@ -295,6 +339,28 @@ pub fn smooth(folder: &Path) -> anyhow::Result<PathBuf> {
             ),
             &part,
         )?;
+        fs::rename(part, &path)?;
+    }
+    Ok(path)
+}
+
+/// The film of `bench preview`: two hours of 1080p. It is made the first time.
+pub fn film(folder: &Path) -> anyhow::Result<PathBuf> {
+    let path = folder.join("1080p-2h.mp4");
+    if !path.exists() {
+        println!("Making the film of the measurements…");
+        fs::create_dir_all(folder)?;
+        let (minute, part) = (folder.join("minute.mp4"), folder.join("part.mp4"));
+        ffmpeg(
+            "-f lavfi",
+            &[Path::new("testsrc2=size=1920x1080:rate=24:duration=60")],
+            "-f lavfi -i sine=frequency=440:sample_rate=48000:duration=60 \
+             -c:v libx264 -preset veryfast -b:v 600k -maxrate 1200k -bufsize 2400k -pix_fmt yuv420p \
+             -c:a aac -b:a 64k",
+            &minute,
+        )?;
+        ffmpeg("-stream_loop 119", &[&minute], "-c copy", &part)?;
+        fs::remove_file(minute)?;
         fs::rename(part, &path)?;
     }
     Ok(path)

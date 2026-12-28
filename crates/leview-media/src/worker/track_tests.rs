@@ -9,14 +9,14 @@ use leview_core::ipc::WidePath;
 
 use super::*;
 
-const LIMIT: Duration = Duration::from_secs(30);
+pub(super) const LIMIT: Duration = Duration::from_secs(30);
 
-fn library() -> PathBuf {
+pub(super) fn library() -> PathBuf {
     let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../native/cache/mpv/libmpv-2.dll");
     std::path::absolute(library).unwrap()
 }
 
-fn sample(name: &str) -> PathBuf {
+pub(super) fn sample(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures");
     let path = std::path::absolute(path.join(name)).unwrap();
     assert!(
@@ -26,39 +26,39 @@ fn sample(name: &str) -> PathBuf {
     path
 }
 
-fn mpv(more: &[(&str, &str)]) -> Mpv {
+pub(super) fn mpv(more: &[(&str, &str)]) -> Mpv {
     start_mpv(&library(), &Plays::Video { cache: None }, more).unwrap()
 }
 
 /// A player without its process.
-struct Trial<'a> {
-    player: Player<'a, Vec<u8>>,
+pub(super) struct Trial<'a> {
+    pub(super) player: Player<'a, Vec<u8>>,
     last_id: u64,
 }
 
 impl<'a> Trial<'a> {
-    fn new(mpv: &'a Mpv) -> Self {
+    pub(super) fn new(mpv: &'a Mpv) -> Self {
         Self {
             player: Player::new(mpv, None, Vec::new()),
             last_id: 0,
         }
     }
 
-    fn open(mpv: &'a Mpv, path: &Path) -> Self {
+    pub(super) fn open(mpv: &'a Mpv, path: &Path) -> Self {
         let mut trial = Self::new(mpv);
         trial.obey(load(path)).unwrap();
         trial.until("it does not start", |_, file| file.started);
         trial
     }
 
-    fn obey(&mut self, command: MediaCommand) -> Result<(), Error> {
+    pub(super) fn obey(&mut self, command: MediaCommand) -> Result<(), Error> {
         self.last_id += 1;
         self.player.obey(self.last_id, command)
     }
 
     /// Goes on until that is so.
     #[track_caller]
-    fn until(&mut self, what: &str, is_so: impl Fn(&Mpv, &OpenFile) -> bool) {
+    pub(super) fn until(&mut self, what: &str, is_so: impl Fn(&Mpv, &OpenFile) -> bool) {
         let start = Instant::now();
         let mpv = self.player.mpv;
         while !self
@@ -73,17 +73,16 @@ impl<'a> Trial<'a> {
     }
 
     /// Stops it in the middle of that second.
-    fn stay_at(&mut self, second: u64) {
+    pub(super) fn stay_at(&mut self, second: u64) {
         self.obey(MediaCommand::Pause).unwrap();
         let ms = second * 1000 + 500;
         self.obey(MediaCommand::Seek { ms, exact: true }).unwrap();
-        self.until("it does not arrive", |mpv, _| {
-            mpv.number("time-pos").map(milliseconds) == Some(ms)
-        });
+        // The jump has its answer when the picture of that point is out, whichever frame it is.
+        self.until_said(&format!("{{\"id\":{},\"ok\"", self.last_id), 1);
     }
 
     #[track_caller]
-    fn shows(&mut self, text: &str) {
+    pub(super) fn shows(&mut self, text: &str) {
         self.until(&format!("it does not show {text:?}"), |mpv, _| {
             mpv.text("sub-text").unwrap_or_default() == text
         });
@@ -102,7 +101,7 @@ impl<'a> Trial<'a> {
 
     /// Goes on until it has said that, so many times since the beginning.
     #[track_caller]
-    fn until_said(&mut self, what: &str, times: usize) {
+    pub(super) fn until_said(&mut self, what: &str, times: usize) {
         let start = Instant::now();
         while self.said().matches(what).count() < times {
             assert!(
@@ -113,12 +112,12 @@ impl<'a> Trial<'a> {
         }
     }
 
-    fn said(&self) -> String {
+    pub(super) fn said(&self) -> String {
         String::from_utf8(self.player.output.clone()).unwrap()
     }
 }
 
-fn load(path: &Path) -> MediaCommand {
+pub(super) fn load(path: &Path) -> MediaCommand {
     MediaCommand::Load {
         path: WidePath::from(path),
         paused: false,

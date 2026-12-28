@@ -144,7 +144,9 @@ impl Bar {
         } else {
             playback.position_ms()
         };
+        let over = playback.preview(cx);
         let playback = self.playback.downgrade();
+        let looked = playback.clone();
         let timeline = Slider::new(
             "timeline",
             t(cx, "player-position"),
@@ -156,7 +158,16 @@ impl Bar {
                     playback.jump(ms, moved == Move::Done, cx);
                 });
             },
-        );
+        )
+        .over(over)
+        .on_hover(move |seconds, window, cx| {
+            let _ = looked.update(cx, |playback, cx| match seconds {
+                Some(seconds) => {
+                    playback.look_at((seconds * 1000.0).round() as u64, window, cx);
+                }
+                None => playback.look_away(cx),
+            });
+        });
         // GPUI paints the label apart, so it would stay when the controls hide.
         let timeline = if self.hidden {
             timeline

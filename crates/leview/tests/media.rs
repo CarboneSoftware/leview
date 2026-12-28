@@ -920,3 +920,53 @@ fn what_plays_can_be_deleted_once_its_worker_ends() {
     }
     fs::remove_dir_all(folder).unwrap();
 }
+
+/// Where the picture of the timeline near a point is asked for.
+fn look_at(media: &Media, ms: u64) {
+    media.send(MediaCommand::Preview {
+        ms,
+        size: [320, 180],
+        section: 0,
+    });
+}
+
+/// FR-24/AC-1 and AC-2, through the process.
+#[test]
+fn the_pictures_of_the_timeline_come_while_it_plays() {
+    let mut media = Media::open(&video("long-90min.mkv"));
+    started(&mut media);
+    // Of many points, only some are drawn, and the last one is.
+    for step in 0..300 {
+        look_at(&media, step * 10_000);
+    }
+    let mut drawn = 0;
+    let last = media.until(|news| match news {
+        News::Preview(ms, picture) => {
+            drawn += 1;
+            (*ms == 2_990_000).then(|| picture.is_some())
+        }
+        _ => None,
+    });
+    assert!(last && drawn < 60, "{drawn} were drawn");
+
+    look_at(&media, 2_590_000);
+    let picture = media.until(|news| match news {
+        News::Preview(2_590_000, picture) => picture.as_ref().map(|picture| picture.size),
+        _ => None,
+    });
+    assert_eq!(picture, [320, 180]);
+    // What plays has not moved from its beginning.
+    assert!(position(&mut media) < 60_000);
+
+    // When nobody looks nothing else comes, and it goes on playing.
+    look_at(&media, 1_000_000);
+    media.send(MediaCommand::PreviewEnd);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        if let Some(News::Preview(ms, picture)) = media.next(Duration::from_millis(200)) {
+            assert_eq!(ms, 1_000_000);
+            assert!(picture.is_none() || start.elapsed() < Duration::from_millis(500));
+        }
+    }
+    position(&mut media);
+}

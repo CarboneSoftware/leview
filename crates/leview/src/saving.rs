@@ -20,7 +20,7 @@ use leview_core::ipc::{
     write_message,
 };
 use leview_core::limits::EXPORT_WORKER_BYTES;
-use leview_core::save::ExportOptions;
+use leview_core::save::{ExportOptions, info_of, numbered};
 use leview_core::{Error, ErrorKind, trace};
 use leview_win::file::FileId;
 use leview_win::fonts::Fonts;
@@ -151,6 +151,9 @@ pub trait Saver: Send + Sync {
     /// How many bytes a file would have. If nobody waits for it any more, it stops.
     fn estimate(&self, order: Order) -> Pending<u64>;
     fn save(&self, order: Order, target: Target, followed: Followed) -> Pending<Saved>;
+    /// Saves a new file in that folder, with that name or with the next number if there is one already. It says which file
+    /// it is. Nothing that was there is touched.
+    fn save_beside(&self, order: Order, folder: PathBuf, name: String) -> Pending<PathBuf>;
 }
 
 /// Saves with processes of `program` in that sandbox.
@@ -195,6 +198,38 @@ impl Saver for Exporter {
                 Err(error) => trace::failure("save_failed", error),
             }
             saved
+        })
+    }
+
+    fn save_beside(&self, order: Order, folder: PathBuf, name: String) -> Pending<PathBuf> {
+        /// More files than anybody saves with the same name.
+        const MOST: u32 = 9_999;
+        let (program, sandbox) = (self.program.clone(), self.sandbox);
+        in_thread(move |_| {
+            let extension = info_of(order.options.format).extensions.first();
+            let extension = extension.copied().unwrap_or_default();
+            let (_follower, _, followed) = follow();
+            for number in 1..=MOST {
+                let path = folder.join(format!("{}.{extension}", numbered(&name, number)));
+                if save_file::identify(&path)?.is_some() {
+                    continue;
+                }
+                let target = Target {
+                    path,
+                    place: Place::Free,
+                    original: None,
+                };
+                match save(&program, sandbox, &order, &target, &followed)? {
+                    Saved::Done { .. } => {
+                        trace::event("frame_saved");
+                        return Ok(target.path);
+                    }
+                    // Another program has just taken that name.
+                    Saved::Taken(_) => {}
+                    Saved::Aside { .. } | Saved::IsOriginal | Saved::Cancelled => break,
+                }
+            }
+            Err(Error::new(ErrorKind::Internal, "there is no name for it"))
         })
     }
 }

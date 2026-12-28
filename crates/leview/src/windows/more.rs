@@ -7,7 +7,7 @@ use gpui::{
     Window, div, px,
 };
 
-use super::media::{CopyFile, DeleteFile, PrintFile, SaveAs, ShowInFolder};
+use super::media::{CopyFile, DeleteFile, PrintFile, SaveAs, SaveFrame, SaveFrameAs, ShowInFolder};
 use super::settings;
 use crate::app::OpenFiles;
 use crate::i18n::t;
@@ -19,6 +19,8 @@ use crate::ui::menu::{Entry, Item, MenuButton};
 use crate::ui::tokens::{Theme, space};
 
 const SAVE: &str = "more-save-as";
+const FRAME: &str = "more-save-frame";
+const FRAME_AS: &str = "more-save-frame-as";
 const COPY: &str = "more-copy";
 const DELETE: &str = "more-delete";
 const SHOW: &str = "more-show";
@@ -26,13 +28,27 @@ const PRINT: &str = "more-print";
 const SPEED: &str = "more-speed";
 const SEPARATOR_HEIGHT: f32 = 20.0;
 
-const ENTRIES: [Entry; 11] = [
+const ENTRIES: [Entry; 13] = [
     Entry::Item(Item {
         id: SAVE,
         icon: Icon::SaveAs,
         label: "file-save-as",
         shortcut: Some("shortcut-save"),
         act: |window, cx| window.dispatch_action(Box::new(SaveAs), cx),
+    }),
+    Entry::Item(Item {
+        id: FRAME,
+        icon: Icon::Frame,
+        label: "frame-save",
+        shortcut: Some("shortcut-save-frame"),
+        act: |window, cx| window.dispatch_action(Box::new(SaveFrame), cx),
+    }),
+    Entry::Item(Item {
+        id: FRAME_AS,
+        icon: Icon::SaveAs,
+        label: "frame-save-as",
+        shortcut: None,
+        act: |window, cx| window.dispatch_action(Box::new(SaveFrameAs), cx),
     }),
     Entry::Item(Item {
         id: COPY,
@@ -97,7 +113,7 @@ pub fn more_menu(view: &FocusHandle, window: &mut Window, cx: &mut App) -> Entit
 pub fn edit_menu(view: &FocusHandle, window: &mut Window, cx: &mut App) -> Entity<MenuButton> {
     let menu = more_menu(view, window, cx);
     menu.update(cx, |menu, _| {
-        menu.leave_out(vec![SAVE, COPY, DELETE, SPEED])
+        menu.leave_out(vec![SAVE, FRAME, FRAME_AS, COPY, DELETE, SPEED])
     });
     menu
 }
@@ -137,6 +153,8 @@ pub struct Acts<'a> {
     pub can_save: bool,
     /// It is an image, and it is on screen.
     pub can_print: bool,
+    /// It is a video, and it is on screen.
+    pub can_frame: bool,
     /// How fast it plays, if it is something that plays.
     pub speed: Option<SharedString>,
     /// The view hides its controls for now.
@@ -148,10 +166,13 @@ impl Acts<'_> {
         let is_narrow = is_narrow(window);
         let mut left_out = Vec::new();
         if !is_narrow || self.edits != Edits::Allowed {
-            left_out.extend([SAVE, COPY, DELETE]);
+            left_out.extend([SAVE, FRAME, COPY, DELETE]);
         }
         if !self.can_save {
             left_out.push(SAVE);
+        }
+        if !self.can_frame {
+            left_out.extend([FRAME, FRAME_AS]);
         }
         if !self.can_print {
             left_out.push(PRINT);
@@ -191,6 +212,15 @@ impl Acts<'_> {
                     || Box::new(SaveAs),
                 )
             });
+            let frame = self.can_frame.then(|| {
+                button(
+                    "save-frame",
+                    Icon::Frame,
+                    "frame-save",
+                    "shortcut-save-frame",
+                    || Box::new(SaveFrame),
+                )
+            });
             let others = [
                 button("copy", Icon::Copy, "file-copy", "shortcut-copy", || {
                     Box::new(CopyFile)
@@ -203,7 +233,8 @@ impl Acts<'_> {
                     || Box::new(DeleteFile),
                 ),
             ];
-            save.into_iter().chain(others).collect::<Vec<_>>()
+            let first = save.into_iter().chain(frame);
+            first.chain(others).collect::<Vec<_>>()
         });
         div()
             .flex()

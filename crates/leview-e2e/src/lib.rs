@@ -179,6 +179,32 @@ impl Leview {
         }
     }
 
+    /// Closes the only window, waits for the end of the process and starts Leview again with the same data folder. What was
+    /// recorded before is forgotten.
+    pub fn restart<A: AsRef<OsStr>>(&mut self, args: &[A]) -> anyhow::Result<()> {
+        self.close()?;
+        self.wait_for_exit()?;
+        self.reopen(args)
+    }
+
+    /// Starts Leview again with the same data folder, once its process has ended.
+    pub fn reopen<A: AsRef<OsStr>>(&mut self, args: &[A]) -> anyhow::Result<()> {
+        fs::remove_file(self.folder.join("trace.jsonl"))?;
+        self.process = Command::new(&self.exe)
+            .args(args)
+            .env("LEVIEW_DATA_DIR", self.folder.join("data"))
+            .env("LEVIEW_TRACE", self.folder.join("trace.jsonl"))
+            .env("LEVIEW_TRIAL_PRINTER", self.folder.join(PRINTED))
+            .spawn()?;
+        self.window()?.set_focus()?;
+        Ok(())
+    }
+
+    /// Where Leview keeps the positions of the long videos of this test.
+    pub fn history_file(&self) -> PathBuf {
+        self.folder.join("data/history.json")
+    }
+
     /// The process that has the windows.
     pub fn process(&self) -> u32 {
         self.process.id()

@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use futures_channel::mpsc::Receiver;
+use futures_channel::oneshot;
 use gpui::{AppContext, Context, EventEmitter, Subscription, Task};
 use leview_core::ipc::{
     MediaCommand, MediaEvent, MediaInfo, PlayState, Track, TrackKind, WidePath,
@@ -12,11 +13,13 @@ use leview_core::limits::{TRACK_LETTERS, TRACKS};
 use leview_core::text::cleaned_to;
 use leview_core::{Error, ErrorKind};
 
+use super::preview::Preview;
 use super::surface::VideoSurface;
 use crate::info::source::{Languages, languages};
 use crate::media_worker::News;
 use crate::opening::Playing;
 use crate::preferences::Preferences;
+use crate::workers::{Pending, Picture};
 
 /// How far the arrow keys move.
 pub const JUMP_MS: u64 = 5_000;
@@ -87,6 +90,8 @@ pub enum PlaybackEvent {
     Tracks,
     /// The file of subtitles cannot be read. What plays goes on.
     NotAdded,
+    /// The picture over the timeline is of this point now, or there is none.
+    Previewed(Option<u64>),
     /// Its sound cannot be decoded.
     Silent,
     /// It cannot go on from that point, because of the file.
@@ -125,6 +130,10 @@ pub struct Playback {
     asked: u64,
     heard: u64,
     news: Task<()>,
+    /// What is over the timeline.
+    pub(super) preview: Preview,
+    /// Who waits for the frame on screen.
+    taking: Option<oneshot::Sender<Result<Picture, Error>>>,
     _settings: Subscription,
 }
 
@@ -168,9 +177,12 @@ impl Playback {
             asked: 0,
             heard: 1,
             news: Task::ready(()),
+            preview: Preview::default(),
+            taking: None,
             _settings: cx.observe_global::<Preferences>(Self::take_volume),
         };
         this.use_worker(worker, news, cx);
+        cx.on_release(Self::forget_picture).detach();
         this
     }
 
@@ -212,6 +224,7 @@ impl Playback {
         self.worker = None;
         self.surface = None;
         self.ready = false;
+        self.taking = None;
     }
 
     /// Lets go of the file, so that it can be deleted, and says where it was. Only a worker ends for sure with everything
@@ -264,6 +277,7 @@ impl Playback {
         self.position_ms = from.ms;
         self.jumping = false;
         self.delay_ms = 0;
+        self.taking = None;
         self.asked += 1;
         self.send(MediaCommand::Load {
             path: WidePath::from(path),
@@ -307,6 +321,21 @@ impl Playback {
         self.ready && !self.state.paused && !self.state.ended
     }
 
+    /// Whether a video is on screen.
+    pub fn has_picture(&self) -> bool {
+        self.ready && self.info.video.is_some()
+    }
+
+    /// The picture on screen, with the size of the video and without subtitles. Only one can be asked for at a time.
+    pub fn take_frame(&mut self) -> Pending<Picture> {
+        let (sender, frame) = oneshot::channel();
+        if self.has_picture() {
+            self.taking = Some(sender);
+            self.send(MediaCommand::SaveFrame);
+        }
+        frame
+    }
+
     /// Whether it is on its way to another point.
     pub fn is_jumping(&self) -> bool {
         self.jumping
@@ -335,7 +364,7 @@ impl Playback {
         }
     }
 
-    fn send(&self, command: MediaCommand) {
+    pub(super) fn send(&self, command: MediaCommand) {
         if let Some(worker) = &self.worker {
             worker.send(command);
         }
@@ -379,6 +408,13 @@ impl Playback {
                 cx.emit(PlaybackEvent::Tracks);
             }
             News::NotAdded => cx.emit(PlaybackEvent::NotAdded),
+            News::Preview(ms, picture) => self.previewed(ms, picture, cx),
+            News::Frame(frame) => {
+                if let Some(taking) = self.taking.take() {
+                    // Whoever asked for it may have gone.
+                    let _ = taking.send(frame);
+                }
+            }
             News::Event(MediaEvent::Time { ms }) => {
                 if self.jumping || self.position_ms == ms {
                     return;
