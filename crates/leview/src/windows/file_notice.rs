@@ -1,11 +1,14 @@
 //! What happened with a file that was copied, shown in its folder, saved or deleted. Design: `image-viewer-copied`,
-//! `save-image-saved` and `message-deleted`. The window has one, and whatever it shows gives it a place.
+//! `save-image-saved`, `print-sent` and `message-deleted`. The window has one, and whatever it shows gives it a place.
 
 use gpui::{App, ClickEvent, Context, IntoElement, Render, SharedString, Window, div, prelude::*};
 
 use super::media::ShowInFolder;
 use crate::file_actions::{Fate, Reason};
+use leview_core::print::Reason as Unprinted;
+
 use crate::i18n::{t, t_with, t_with_all};
+use crate::print::text_of;
 use crate::ui::button::Button;
 use crate::ui::icon::Icon;
 use crate::ui::notice::Notice;
@@ -27,6 +30,13 @@ pub enum Said {
     SavedBefore(Option<SharedString>),
     /// The original has the new picture. The same with the old one.
     Replaced(SharedString, Option<SharedString>),
+    /// It was saved in the place of another one, and what is hidden may still be beside its content. With the name of the old
+    /// one, if it could not be deleted.
+    Exposed(SharedString, Option<SharedString>),
+    /// The printer has it.
+    Printed(SharedString),
+    /// The printer could not do it.
+    NotPrinted(SharedString, Unprinted),
     Failed {
         what: Action,
         name: SharedString,
@@ -40,6 +50,7 @@ pub enum Action {
     Show,
     Delete,
     Edit,
+    Print,
 }
 
 #[derive(Default)]
@@ -81,6 +92,14 @@ impl FileNotice {
                 let text = t_with_all(cx, "original-replaced-leftover", values);
                 Notice::warning(text, dismiss, cx)
             }
+            Said::Exposed(name, old) => {
+                let mut text = with_name("saved-exposed", name, cx).to_string();
+                if let Some(old) = old {
+                    text.push(' ');
+                    text.push_str(&with_name("saved-exposed-leftover", old, cx));
+                }
+                Notice::warning(text.into(), dismiss, cx)
+            }
             Said::Saved(None) => {
                 let show = Button::new("file-notice-show", t(cx, "file-show"))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowInFolder), cx));
@@ -100,12 +119,22 @@ impl FileNotice {
             }
             Said::NotDrawn => Notice::warning(t(cx, "edit-not-drawn"), dismiss, cx),
             Said::NotEditable => Notice::plain(Icon::Info, t(cx, "edit-animated"), dismiss, cx),
+            Said::Printed(printer) => {
+                let text = t_with(cx, "print-sent", "printer", printer.to_string());
+                Notice::plain(Icon::Print, text, dismiss, cx)
+            }
+            Said::NotPrinted(printer, reason) => {
+                let text = t_with(cx, "print-not-sent", "printer", printer.to_string());
+                let text = format!("{text} {}", t(cx, text_of(*reason)));
+                Notice::warning(text.into(), dismiss, cx)
+            }
             Said::Failed { what, name, reason } => {
                 let text = match what {
                     Action::Copy => "copy-failed",
                     Action::Show => "show-failed",
                     Action::Delete => "delete-failed",
                     Action::Edit => "edit-failed",
+                    Action::Print => "print-failed",
                 };
                 let text = format!("{} {}", with_name(text, name, cx), t(cx, reason.text()));
                 Notice::warning(text.into(), dismiss, cx)

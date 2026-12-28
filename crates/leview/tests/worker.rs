@@ -712,3 +712,20 @@ fn a_song_leaves_the_open_image_as_it_is() {
     let part = wait(worker.render([0, 0, 100, 100], [50, 50])).unwrap();
     assert_eq!(part.size, [50, 50]);
 }
+
+/// P14/AC-3: with it, a picture is printed at its actual size. Also if it was prepared before.
+#[test]
+fn a_file_says_how_many_dots_per_inch_it_has() {
+    let worker = worker();
+    let plate = fixture("plate.jpg");
+    let density = |path: &Path| {
+        let opened = wait(worker.open(path.to_owned(), STAGE)).unwrap();
+        opened.info.density
+    };
+    assert_eq!(density(&fixture("sample.jpg")), None);
+    assert_eq!(density(&plate), Some([30_000; 2]));
+    assert_eq!(density(&fixture("sample.png")), None);
+    worker.prefetch(vec![plate.clone()], STAGE);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(density(&plate), Some([30_000; 2]));
+}

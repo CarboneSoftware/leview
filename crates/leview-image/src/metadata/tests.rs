@@ -322,7 +322,7 @@ fn file(name: &str) -> Vec<u8> {
 }
 
 fn saved_from(bytes: &[u8], format: FormatId, size: Size) -> ExportMetadata {
-    Original::read(bytes, format).for_size(size)
+    Original::read(bytes, format).for_size(size, false)
 }
 
 /// P11/AC-1.
@@ -465,9 +465,9 @@ fn no_small_copy_of_the_picture_goes_with_it() {
 
     let records = b"\x1C\x01\x5A\0\x03\x1B%G\x1C\x02\x5A\0\x01V\x1C\x02\xCA\0\x03abc\x1C\x07\x0A\0\x01x\x1C\x02\x69\0\x01T";
     let original = with_blocks(None, Some(records));
-    assert!(!original.for_size([1, 1]).is_partial);
+    assert!(!original.for_size([1, 1], false).is_partial);
     assert_eq!(
-        original.for_size([1, 1]).iptc,
+        original.for_size([1, 1], false).iptc,
         b"\x1C\x01\x5A\0\x03\x1B%G\x1C\x02\x5A\0\x01V\x1C\x02\x69\0\x01T"
     );
 }
@@ -517,13 +517,13 @@ fn only_what_is_not_true_any_more_changes_in_xmp() {
         packet("6", "4032", " GCamera:MotionPhoto=\"1\"")
     );
     let after = format!("{}{end}", packet("1", "1600", " "));
-    let saved = with_blocks(Some(&before), None).for_size([1600, 1200]);
+    let saved = with_blocks(Some(&before), None).for_size([1600, 1200], false);
     assert!(!saved.is_partial);
     assert_eq!(String::from_utf8(saved.xmp).unwrap(), after);
 
     // What cannot be understood could have anything inside.
     for broken in ["<a>", "<!DOCTYPE a [<!ENTITY b \"c\">]><a>&b;</a>"] {
-        let saved = with_blocks(Some(broken), None).for_size([1, 1]);
+        let saved = with_blocks(Some(broken), None).for_size([1, 1], false);
         assert!(saved.xmp.is_empty() && saved.is_partial);
     }
     // One that goes on in other parts, and one with nothing.
@@ -535,8 +535,12 @@ fn only_what_is_not_true_any_more_changes_in_xmp() {
             " xmlns:n=\"http://ns.adobe.com/xmp/note/\" n:HasExtendedXMP=\"A1\""
         )
     );
-    assert!(with_blocks(Some(&long), None).for_size([1, 1]).is_partial);
-    let spaces = with_blocks(Some(" \n "), None).for_size([1, 1]);
+    assert!(
+        with_blocks(Some(&long), None)
+            .for_size([1, 1], false)
+            .is_partial
+    );
+    let spaces = with_blocks(Some(" \n "), None).for_size([1, 1], false);
     assert_eq!(spaces, ExportMetadata::default());
 }
 
@@ -722,4 +726,55 @@ fn what_is_saved_from_a_spoiled_file_never_fails() {
             }
         }
     }
+}
+
+/// BR-04: when something is hidden, what may be a copy of the picture goes, in whatever form it is. What people read stays.
+#[test]
+fn nothing_that_may_be_a_picture_goes_with_a_hidden_one() {
+    // As bytes are written in a text, all together or in short lines.
+    let code = "iVBORw0KGgoAAAANSUhEUgAA".repeat(60);
+    let lines: Vec<_> = code.as_bytes().chunks(76).map(<[u8]>::to_vec).collect();
+    let lines = String::from_utf8(lines.join(&b'\n')).unwrap();
+    let words = "Una tarde en la orilla del lago, con viento. ".repeat(40);
+    for hidden in [&code, &lines] {
+        let packet = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:own="http://example.com/" own:Short="{hidden}" own:Title="Orilla"><own:Copy><rdf:Seq><rdf:li>{hidden}</rdf:li></rdf:Seq></own:Copy><own:Words>{words}</own:Words></rdf:Description></rdf:RDF></x:xmpmeta>"#
+        );
+        let record = |number: u8, text: &str| {
+            let length = (text.len() as u16).to_be_bytes();
+            [&[0x1C, 2, number][..], &length, text.as_bytes()].concat()
+        };
+        let long = "x ".repeat(1500);
+        let records = [record(120, "Orilla"), record(230, &long)].concat();
+        let original = with_blocks(Some(&packet), Some(&records));
+        let whole = original.for_size([10, 10], false);
+        assert!(!whole.is_partial);
+        assert!(
+            String::from_utf8(whole.xmp)
+                .unwrap()
+                .contains(hidden.as_str())
+        );
+        assert_eq!(whole.iptc, records);
+
+        let saved = original.for_size([10, 10], true);
+        assert!(saved.is_partial);
+        let xmp = String::from_utf8(saved.xmp).unwrap();
+        assert!(!xmp.contains("iVBOR") && xmp.contains(&words) && xmp.contains("Orilla"));
+        assert_eq!(saved.iptc, record(120, "Orilla"));
+    }
+    // With nothing of that, nothing is lost.
+    let photo = file("info/photo.jpg");
+    let original = Original::read(&photo, FormatId::Jpeg);
+    let (whole, saved) = (
+        original.for_size([10, 10], false),
+        original.for_size([10, 10], true),
+    );
+    assert_eq!((&saved.xmp, &saved.iptc), (&whole.xmp, &whole.iptc));
+    assert_eq!(saved.texts, whole.texts);
+    // Only the notes of the camera, which nobody but its maker understands.
+    assert!(saved.is_partial && saved.exif.len() < whole.exif.len());
+    assert_eq!(
+        value_of(&saved.exif, ::exif::Tag::Model),
+        value_of(&whole.exif, ::exif::Tag::Model)
+    );
 }

@@ -62,7 +62,7 @@ impl MediaWindow {
             View::Music { view, .. } => Some(view.read(cx).queue().current().to_owned()),
             View::Opening | View::Failed(_) => None,
         }
-        .filter(|_| self.deletion.is_none() && self.saving.is_none())
+        .filter(|_| self.deletion.is_none() && self.saving.is_none() && self.printing.is_none())
     }
 
     pub(super) fn copy_file(&mut self, _: &CopyFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -427,11 +427,13 @@ impl MediaWindow {
     pub(super) fn dialog_focus(&self) -> Option<&FocusHandle> {
         let question = self.question.as_ref().map(|question| &question.focus);
         let saving = || self.saving.as_ref().map(|saving| &saving.focus);
+        let printing = || self.printing.as_ref().map(|printing| &printing.focus);
         let leaving = || self.editing.as_ref().and_then(Editing::question_focus);
         let deletion = || self.deletion.as_ref().and_then(Deletion::focus);
         let offer = || self.offer.as_ref().map(|offer| &offer.focus);
         question
             .or_else(saving)
+            .or_else(printing)
             .or_else(leaving)
             .or_else(deletion)
             .or_else(offer)

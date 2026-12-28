@@ -38,6 +38,9 @@ const PROGRAM: &str = "LEVIEW_E2E_EXE";
 /// is installed on this computer.
 pub const SILENT: &str = r#"{"version":1,"volume":0,"default_app_offer_done":true}"#;
 
+/// Where what is printed goes, in the folder of a test.
+const PRINTED: &str = "printed";
+
 /// A running Leview with a data folder of its own. Its process always ends with this value.
 pub struct Leview {
     process: Child,
@@ -60,18 +63,31 @@ impl Leview {
         args: &[A],
         settings: &str,
     ) -> anyhow::Result<Self> {
-        Self::start_program(executable()?, args, settings)
+        Self::start_program(executable()?, args, settings, None)
+    }
+
+    /// As a computer without printers.
+    pub fn start_without_printers<A: AsRef<OsStr>>(args: &[A]) -> anyhow::Result<Self> {
+        require_trial_printers()?;
+        Self::start_program(executable()?, args, SILENT, Some("none"))
+    }
+
+    /// With only [`TRIAL_PRINTER`], which asks the user where the file goes, as it always does.
+    pub fn start_with_printer_that_asks<A: AsRef<OsStr>>(args: &[A]) -> anyhow::Result<Self> {
+        require_trial_printers()?;
+        Self::start_program(executable()?, args, SILENT, Some("ask"))
     }
 
     /// Starts the program that users have, for what is measured: the debug one draws much more slowly.
     pub fn start_optimised<A: AsRef<OsStr>>(args: &[A]) -> anyhow::Result<Self> {
-        Self::start_program(optimised_executable()?, args, SILENT)
+        Self::start_program(optimised_executable()?, args, SILENT, None)
     }
 
     fn start_program<A: AsRef<OsStr>>(
         exe: PathBuf,
         args: &[A],
         settings: &str,
+        printers: Option<&str>,
     ) -> anyhow::Result<Self> {
         // The first image changes the permissions of the program.
         let trial = match env::var_os(PROGRAM) {
@@ -83,12 +99,16 @@ impl Leview {
             .map_or(exe, |trial| trial.program().to_owned());
         let folder = new_folder()?;
         fs::create_dir_all(folder.join("data"))?;
+        fs::create_dir_all(folder.join(PRINTED))?;
+        // Nothing of a test goes to a printer of the user. Only a debug build knows this.
+        let printers = printers.map_or_else(|| folder.join(PRINTED), PathBuf::from);
         fs::write(folder.join("data/settings.json"), settings)?;
         let automation = UIAutomation::new()?;
         let process = Command::new(&exe)
             .args(args)
             .env("LEVIEW_DATA_DIR", folder.join("data"))
             .env("LEVIEW_TRACE", folder.join("trace.jsonl"))
+            .env("LEVIEW_TRIAL_PRINTER", printers)
             .spawn()
             .with_context(|| format!("{} cannot start", exe.display()))?;
         let leview = Self {
@@ -101,6 +121,18 @@ impl Leview {
         // Windows may leave the window of a program started from a terminal behind the others.
         leview.window()?.set_focus()?;
         Ok(leview)
+    }
+
+    /// The first sheet that was printed, which is a PDF, once Windows has written it.
+    pub fn printed(&self) -> anyhow::Result<PathBuf> {
+        let path = self.folder.join(PRINTED).join("1.pdf");
+        self.wait_for("what was printed", || {
+            // Until Windows writes it, it is not opened.
+            path.metadata().ok().filter(|file| file.len() > 0)?;
+            let bytes = fs::read(&path).ok()?;
+            bytes.starts_with(b"%PDF-").then_some(())
+        })?;
+        Ok(path)
     }
 
     /// The first window of this Leview.
@@ -150,6 +182,15 @@ impl Leview {
     /// The process that has the windows.
     pub fn process(&self) -> u32 {
         self.process.id()
+    }
+
+    /// The process whose window the printer has opened to ask something, once it is in front.
+    pub fn asking_printer(&self) -> anyhow::Result<u32> {
+        self.wait_for("the window of the printer", || {
+            let (_, process) = front_program()?;
+            let workers = children(self.process.id()).ok()?;
+            workers.contains(&process).then_some(process)
+        })
     }
 
     /// What the windows of this Leview have in common. The small names that Windows shows over the buttons
@@ -1012,6 +1053,18 @@ fn poll<T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
         sleep(INTERVAL + Duration::from_millis(more));
     }
     None
+}
+
+/// The only printer that a test may use. What goes to it ends in a file.
+pub const TRIAL_PRINTER: &str = "Microsoft Print to PDF";
+
+/// Fails if the program to test may not be a debug build of this source, the only one that leaves the printers of the user
+/// alone. Every test that opens the Print dialog calls it first.
+pub fn require_trial_printers() -> anyhow::Result<()> {
+    if env::var_os(PROGRAM).is_some() {
+        bail!("{PROGRAM} is set, and that program could print with a printer of the user");
+    }
+    Ok(())
 }
 
 /// The program to test: `LEVIEW_E2E_EXE` if it is set, otherwise a debug build of this source.

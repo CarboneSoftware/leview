@@ -153,6 +153,13 @@ impl Select {
         }
     }
 
+    /// Closes the list, if it is open. It says whether it was.
+    pub fn put_away(&mut self, cx: &mut Context<Self>) -> bool {
+        let is_open = self.marked.is_some();
+        self.close(cx);
+        is_open
+    }
+
     fn mark(&mut self, place: usize, strategy: ScrollStrategy, cx: &mut Context<Self>) {
         let Some(last) = self.choices.len().checked_sub(1) else {
             return;

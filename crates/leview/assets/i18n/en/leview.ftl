@@ -129,6 +129,7 @@ image-percentage = { $percent }%
 
 menu-more = More
 menu-open = Open…
+menu-print = Print…
 menu-settings = Settings
 
 settings-title = Settings
@@ -366,13 +367,18 @@ copy-saved = Copy saved
 copy-saved-leftover = Copy saved. The file it replaced couldn’t be deleted and is still in the folder as { $name }.
 original-replaced = { $name } was replaced
 original-replaced-leftover = { $name } was replaced. Its old version couldn’t be deleted and is still in the folder as { $old }.
+saved-exposed = { $name } was saved, but it may still have a small copy of what you hid, which couldn’t be deleted. Before sharing it, save it with another name.
+# It follows the one before.
+saved-exposed-leftover = The file it replaced couldn’t be deleted and is still in the folder as { $name }.
 
 shortcut-save = Ctrl+S
+shortcut-print = Ctrl+P
 
 # Editor of an image
 edit-name = Edit
 edit-animated = Animated images can’t be edited
 edit-failed = { $name } couldn’t be edited.
+print-failed = { $name } couldn’t be printed.
 edit-not-drawn = The last change couldn’t be shown. What you see isn’t what would be saved.
 edit-undo = Undo
 edit-redo = Redo
@@ -414,6 +420,10 @@ edit-reset-saturation = Reset saturation
 edit-draw = Draw
 edit-text = Text
 edit-shapes = Shapes
+edit-pixelate = Pixelate
+edit-pixelate-help = Drag over the area to hide.
+edit-strength = Strength
+edit-area = Pixelated area
 edit-shape = Shape
 edit-rectangle = Rectangle
 edit-ellipse = Ellipse
@@ -454,11 +464,14 @@ edit-ellipse-inside = ellipse
 edit-triangle-inside = triangle
 edit-line-inside = line
 edit-arrow-inside = arrow
+edit-area-inside = area
 edit-canvas = Picture
 edit-new-text-help = Enter writes a text in the middle of what is seen.
 edit-new-shape-help = Enter puts a shape in the middle of what is seen.
+edit-new-area-help = Enter pixelates an area in the middle of what is seen.
 edit-object-help = The arrows move it. With Shift they change its size, and with Alt they turn it. Delete takes it away.
 edit-line-help = The arrows move it. With Shift they move its end. Delete takes it away.
+edit-area-help = The arrows move it. With Shift they change its size. Delete takes it away.
 edit-leave-title = Save your changes?
 edit-leave-text = { $name } has edits you haven’t saved.
 edit-leave-stay = Stay
@@ -467,3 +480,42 @@ edit-leave-save = Save…
 shortcut-edit = E
 shortcut-undo = Ctrl+Z
 shortcut-redo = Ctrl+Y
+
+# Printing. The names of the printers are those of Windows.
+print-title = Print
+print-preview = Preview
+print-printer = Printer
+print-copies = Copies
+print-copies-wrong = Write a number from 1 to { $most }.
+print-orientation = Orientation
+print-portrait = Portrait
+print-landscape = Landscape
+print-size = Size
+print-fit = Fit to page
+print-actual = Actual size
+print-accept = Print
+print-close = Close
+print-cut = At its actual size the picture is larger than the paper. Only the centre will be printed.
+print-no-printer = No printer is available.
+print-no-printer-help = Add or connect a printer in Windows, then try again.
+print-offline = The printer isn’t connected. It will print when it is.
+print-paused = The printer is paused. It will print when you resume it in Windows.
+print-no-paper = The printer has no paper.
+print-stuck = The printer needs your attention.
+print-sending = Sending to the printer…
+print-waiting = Waiting for the picture before this one to be sent to the printer…
+print-asking = The printer is asking you something in its own window…
+print-needs-user = The printer needs to ask you something. Come back to this window.
+print-needs-front = The printer needs to ask you something. Press Show to see it.
+print-show = Show
+print-leaving = The window will close when the printer has everything. Close it again to stop printing.
+print-sent = Sent to { $printer }
+# It is followed by a reason.
+print-not-sent = { $printer } couldn’t print the picture.
+print-gone = The printer is no longer available.
+print-no-service = The printing service of Windows isn’t running.
+print-no-room = There isn’t enough memory or space on the drive.
+print-no-folder = The folder for the file isn’t there.
+print-no-answer = The printer didn’t say why. Check it in Windows and try again.
+print-crashed = The printer’s driver, made by its manufacturer, stopped working.
+print-silent = The printer’s driver, made by its manufacturer, isn’t answering.

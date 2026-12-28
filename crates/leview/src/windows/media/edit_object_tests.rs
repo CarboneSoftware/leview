@@ -40,6 +40,26 @@ impl Editor<'_> {
         self.cx.run_until_parked();
     }
 
+    /// Drags from a place of the window, but the last movement does not arrive. If `is_sudden`, none does.
+    fn jump(
+        &mut self,
+        from: gpui::Point<gpui::Pixels>,
+        by: [f32; 2],
+        keys: Modifiers,
+        is_sudden: bool,
+    ) {
+        let by = point(px(by[0] / SCALE), px(by[1] / SCALE));
+        self.cx.simulate_mouse_move(from, None, keys);
+        self.cx.simulate_mouse_down(from, MouseButton::Left, keys);
+        if !is_sudden {
+            let near = from + by * 0.5;
+            self.cx.simulate_mouse_move(near, MouseButton::Left, keys);
+        }
+        self.cx
+            .simulate_mouse_up(from + by, MouseButton::Left, keys);
+        self.cx.run_until_parked();
+    }
+
     fn click_at(&mut self, at: [f32; 2], count: usize) {
         let position = self.at(at);
         for click_count in 1..=count {
@@ -863,9 +883,10 @@ fn a_drag_keeps_the_size_that_arrives_meanwhile(cx: &mut TestAppContext) {
                 .simulate_mouse_move(to, MouseButton::Left, NO_KEYS);
             assert_eq!(editor.text().extent, expected, "{handle:?}");
         }
+        let last = from + point(px(30.0), px(15.0));
         editor
             .cx
-            .simulate_mouse_up(from, MouseButton::Left, NO_KEYS);
+            .simulate_mouse_up(last, MouseButton::Left, NO_KEYS);
         assert_eq!(editor.text().extent, expected);
         editor.press("ctrl-z ctrl-z");
         assert_eq!(
@@ -1224,4 +1245,213 @@ fn any_colour_can_be_chosen(cx: &mut TestAppContext) {
             .iter()
             .any(|(role, name)| role == "RadioButton" && name == "Green")
     );
+}
+
+impl Editor<'_> {
+    fn strength(&mut self) -> u8 {
+        match self.last().kind {
+            Kind::Pixelate(area) => area.strength,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// The blocks of an area stay the same whatever is done to it, and no other one has them.
+#[gpui::test]
+fn each_area_keeps_its_own_blocks(cx: &mut TestAppContext) {
+    let seeds = |editor: &mut Editor| -> Vec<u32> {
+        let areas = editor
+            .objects()
+            .into_iter()
+            .map(|object| match object.kind {
+                Kind::Pixelate(area) => area.seed,
+                other => panic!("{other:?}"),
+            });
+        areas.collect()
+    };
+    let mut editor = edit(cx);
+    editor.click("tool-pixelate");
+    editor.draw(&[[100.0, 80.0], [220.0, 180.0]], NO_KEYS);
+    let first = seeds(&mut editor);
+    editor.drag("edit-strength", [900.0, 0.0]);
+    editor.draw(&[[150.0, 130.0], [160.0, 120.0]], NO_KEYS);
+    editor.drag("object-bottom-right", [20.0, 40.0]);
+    assert_eq!(seeds(&mut editor), first);
+    editor.press("escape");
+    editor.draw(&[[300.0, 200.0], [340.0, 240.0]], NO_KEYS);
+    let both = seeds(&mut editor);
+    assert!(both.len() == 2 && both[0] == first[0] && both[1] != first[0]);
+    editor.press("ctrl-z ctrl-z ctrl-z ctrl-z ctrl-z");
+    assert!(editor.objects().is_empty());
+    editor.press("ctrl-y ctrl-y ctrl-y ctrl-y ctrl-y");
+    assert_eq!(seeds(&mut editor), both);
+}
+
+/// Windows may not say the last movement before the button goes up. What is dragged ends where that happens, and all of it is
+/// one step.
+#[gpui::test]
+fn a_drag_ends_where_the_button_goes_up(cx: &mut TestAppContext) {
+    let mut editor = edit(cx);
+    for is_sudden in [false, true] {
+        for tool in ["tool-pixelate", "tool-shapes"] {
+            editor.click(tool);
+            let from = editor.at([100.0, 80.0]);
+            editor.jump(from, [120.0, 100.0], NO_KEYS, is_sudden);
+            assert_eq!(editor.frame(), [100, 80, 220, 180], "{tool}");
+            // From its edge, because a shape has nothing inside, and between two handles.
+            let from = editor.at([130.0, 81.0]);
+            editor.jump(from, [30.0, 20.0], NO_KEYS, is_sudden);
+            assert_eq!(editor.frame(), [130, 100, 250, 200], "{tool}");
+            let from = editor.area("object-bottom-right").center();
+            editor.jump(from, [40.0, 10.0], NO_KEYS, is_sudden);
+            assert_eq!(editor.frame(), [130, 100, 290, 210], "{tool}");
+            for expected in [[130, 100, 250, 200], [100, 80, 220, 180]] {
+                editor.press("ctrl-z");
+                assert_eq!(editor.frame(), expected, "{tool}");
+            }
+            editor.press("ctrl-z");
+            assert!(editor.objects().is_empty());
+            let from = editor.at([100.0, 80.0]);
+            editor.jump(from, [40.0, 10.0], SHIFT, is_sudden);
+            assert_eq!(editor.frame(), [100, 80, 140, 120], "{tool}");
+            editor.press("ctrl-z");
+        }
+
+        editor.click("tool-draw");
+        let from = editor.at([50.0, 60.0]);
+        editor.jump(from, [80.0, 40.0], NO_KEYS, is_sudden);
+        let points: Vec<[f32; 2]> = editor.stroke().points.into();
+        assert_eq!(points.last(), Some(&[80.0, 40.0]));
+        // From its handle, half a turn.
+        editor.click_at([90.0, 80.0], 1);
+        let handle = editor.area("object-turn").center();
+        let middle = editor.at([90.0, 80.0]);
+        let by =
+            [middle.x - handle.x, middle.y - handle.y].map(|side| f32::from(side) * 2.0 * SCALE);
+        // Not through its middle, where there is no angle.
+        editor.jump(handle, by, NO_KEYS, true);
+        let turn = editor.last().placement.turn;
+        assert!((turn[0][0] + 1.0).abs() < 0.01, "{turn:?}");
+        editor.press("ctrl-z");
+        assert_eq!(editor.last().placement.turn, Affine::shift([0.0; 2]).turn);
+        editor.press("ctrl-z");
+        assert!(editor.objects().is_empty());
+
+        // The end of what is selected in a text.
+        editor.click("tool-text");
+        editor.click_at([60.0, 200.0], 1);
+        editor.write("Lago Traful");
+        let [left, top, right, bottom] = editor.frame().map(|side| side as f32);
+        let from = editor.at([right - 1.0, f32::midpoint(top, bottom)]);
+        editor.jump(from, [left - right, 0.0], NO_KEYS, is_sudden);
+        editor.write("A");
+        assert_eq!(editor.text().content, "A");
+        while !editor.objects().is_empty() {
+            editor.press("ctrl-z");
+        }
+    }
+
+    editor.click("tool-crop");
+    for is_sudden in [false, true] {
+        let from = editor.area("crop-bottom-right").center();
+        editor.jump(from, [-100.0, -60.0], NO_KEYS, is_sudden);
+        assert_eq!(editor.size(), "300 × 240 px");
+        editor.press("ctrl-z");
+        assert_eq!(editor.size(), "400 × 300 px");
+    }
+    // Without any movement, nothing has changed.
+    editor.click("crop-bottom-right");
+    editor.click("crop-frame");
+    assert!(!editor.has_edits());
+}
+
+/// FR-17/AC-1.
+#[gpui::test]
+fn an_area_is_hidden_moved_resized_and_deleted(cx: &mut TestAppContext) {
+    let mut editor = edit(cx);
+    editor.click("tool-pixelate");
+    assert!(editor.says("Drag over the area to hide.") && !editor.sees("object-delete"));
+    editor.draw(&[[100.0, 80.0], [150.0, 90.0], [220.0, 180.0]], NO_KEYS);
+    assert_eq!(editor.frame(), [100, 80, 220, 180]);
+    assert_eq!(editor.strength(), 10);
+    assert!(editor.says("Delete area") && editor.sees("object-top-left"));
+    // It only turns with the picture.
+    assert!(!editor.sees("object-turn"));
+    editor.press("alt-right");
+    assert_eq!(editor.last().placement, Affine::shift([100.0, 80.0]));
+
+    editor.drag("edit-strength", [900.0, 0.0]);
+    assert_eq!(
+        (editor.strength(), editor.value("edit-strength")),
+        (20, "20".to_owned())
+    );
+    editor.drag("edit-strength", [-900.0, 0.0]);
+    assert_eq!(editor.strength(), 1);
+    editor.draw(&[[150.0, 130.0], [160.0, 120.0]], NO_KEYS);
+    assert_eq!(editor.frame(), [110, 70, 230, 170]);
+    editor.drag("object-bottom-right", [20.0, 40.0]);
+    assert_eq!(editor.frame(), [110, 70, 250, 210]);
+    for expected in [[110, 70, 230, 170], [100, 80, 220, 180]] {
+        editor.press("ctrl-z");
+        assert_eq!(editor.frame(), expected);
+    }
+    editor.press("ctrl-z");
+    assert_eq!(editor.strength(), 20);
+    // The next one hides as much as the last one that was chosen, and Shift makes it square.
+    editor.press("escape");
+    editor.draw(&[[300.0, 200.0], [340.0, 210.0]], SHIFT);
+    assert_eq!(
+        (editor.frame(), editor.objects().len()),
+        ([300, 200, 340, 240], 2)
+    );
+    editor.click("object-delete");
+    assert_eq!(editor.objects().len(), 1);
+    // A click hides nothing.
+    editor.click_at([20.0, 20.0], 1);
+    assert_eq!(editor.objects().len(), 1);
+}
+
+#[gpui::test]
+fn an_area_is_hidden_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut editor = edit(cx);
+    editor.go_to("Pixelate");
+    editor.press("enter");
+    editor.go_to("Picture");
+    editor.press("enter");
+    assert_announced(editor.cx, "Group", "Pixelated area");
+    assert_eq!(focused(editor.cx), "Pixelated area");
+    let [left, top, right, bottom] = editor.frame();
+    assert_eq!([left + right, top + bottom], [400, 300]);
+    editor.press("right down");
+    assert_eq!(
+        editor.frame(),
+        [left + 16, top + 16, right + 16, bottom + 16]
+    );
+    editor.press("shift-right shift-up");
+    assert_eq!(editor.frame(), [left + 16, top + 16, right + 32, bottom]);
+    editor.go_to("Strength");
+    editor.press("right right");
+    assert_eq!(editor.strength(), 12);
+    editor.go_to("Pixelated area");
+    editor.press("delete");
+    assert!(editor.objects().is_empty());
+    editor.press("ctrl-z");
+    assert_eq!(editor.objects().len(), 1);
+}
+
+/// BR-04: whoever saves it asks for metadata without any copy of what is hidden.
+#[gpui::test]
+fn what_is_hidden_is_said_when_saving(cx: &mut TestAppContext) {
+    let mut editor = edit(cx);
+    editor.drag("crop-bottom-right", [-100.0, -50.0]);
+    editor.press("ctrl-s");
+    assert!(!editor.asks_to_hide());
+    editor.press("escape");
+    editor.click("tool-pixelate");
+    editor.press("enter");
+    editor.press("ctrl-s");
+    assert!(editor.asks_to_hide());
+    editor.press("enter");
+    let edits = editor.saved_edits();
+    assert!(edits.hides());
 }

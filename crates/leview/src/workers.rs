@@ -169,6 +169,7 @@ enum Job {
     },
     ExportMetadata {
         size: Size,
+        hides: bool,
         reply: oneshot::Sender<Result<ExportMetadata, Error>>,
     },
     Animate {
@@ -263,9 +264,9 @@ impl ImageWorker {
     }
 
     /// What goes with the open file in one that is saved from it with that size.
-    pub fn export_metadata(&self, size: Size) -> Pending<ExportMetadata> {
+    pub fn export_metadata(&self, size: Size, hides: bool) -> Pending<ExportMetadata> {
         let (reply, pending) = oneshot::channel();
-        self.ask(Job::ExportMetadata { size, reply });
+        self.ask(Job::ExportMetadata { size, hides, reply });
         pending
     }
 
@@ -421,8 +422,8 @@ impl Supervisor {
                     let result = self.picture(frame, &|_| reply.is_canceled());
                     answer(reply, result)
                 }
-                Job::ExportMetadata { size, reply } => {
-                    let result = self.export_metadata(size, &|_| reply.is_canceled());
+                Job::ExportMetadata { size, hides, reply } => {
+                    let result = self.export_metadata(size, hides, &|_| reply.is_canceled());
                     answer(reply, result)
                 }
                 Job::Animate { fit, frames } => {
@@ -835,11 +836,18 @@ impl Supervisor {
     fn export_metadata(
         &mut self,
         [width, height]: Size,
+        hides: bool,
         is_needless: &dyn Fn(&Path) -> bool,
     ) -> Result<ExportMetadata, Failure> {
         self.open_again(is_needless)?;
         self.request(
-            |_| Ok(ImageCommand::ExportMetadata { width, height }),
+            |_| {
+                Ok(ImageCommand::ExportMetadata {
+                    width,
+                    height,
+                    hides,
+                })
+            },
             is_needless,
         )
     }

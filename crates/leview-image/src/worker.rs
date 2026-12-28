@@ -7,6 +7,7 @@ use std::io::{self, BufReader, Read, Seek};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
+use leview_core::formats::FormatId;
 use leview_core::ipc::{
     Done, ExportMetadata, FRAME_SLOTS, FrameInfo, HandleValue, ImageCommand, ImageEvent, ImageInfo,
     Outcome, PREFETCHED, Reply, Request, SongInfo, read_message, write_message,
@@ -72,9 +73,11 @@ pub fn run() -> io::Result<()> {
                     .and_then(metadata::read),
             )?,
             ImageCommand::Frame { index, section } => reply(id, worker.frame(index, section))?,
-            ImageCommand::ExportMetadata { width, height } => {
-                reply(id, worker.export_metadata([width, height]))?;
-            }
+            ImageCommand::ExportMetadata {
+                width,
+                height,
+                hides,
+            } => reply(id, worker.export_metadata([width, height], hides))?,
         }
     }
     Ok(())
@@ -131,14 +134,12 @@ impl ImageWorker {
         self.close();
         let bytes = read(process::receive_file(file)?)?;
         let decoded = decode(&bytes, &extension)?;
-        let info = describe(&decoded, &bytes, fit);
+        let (metadata, density) = about(&bytes, decoded.format);
+        let info = describe(&decoded, &bytes, density, fit);
         let mut canvas = Canvas::receive(section, picture::byte_length(info.rendered))?;
         draw_whole(&decoded.picture, info.rendered, canvas.bytes())?;
-        let format = info.format;
-        // Some broken files make a decoder panic, and their picture is already here.
-        let metadata = catch_unwind(AssertUnwindSafe(|| Original::read(&bytes, format)));
         self.open = Some(Opened {
-            metadata: metadata.unwrap_or_default(),
+            metadata,
             info: info.clone(),
             picture: decoded.picture,
             bytes: info.animated.then(|| Arc::new(bytes)),
@@ -171,7 +172,8 @@ impl ImageWorker {
         }
         let bytes = read(file)?;
         let decoded = decode(&bytes, &extension)?;
-        let info = describe(&decoded, &bytes, fit);
+        let (_, density) = about(&bytes, decoded.format);
+        let info = describe(&decoded, &bytes, density, fit);
         let mut pixels = Vec::new();
         let length = picture::byte_length(info.rendered);
         pixels
@@ -233,9 +235,9 @@ impl ImageWorker {
         })
     }
 
-    fn export_metadata(&self, size: Size) -> Result<ExportMetadata, Error> {
+    fn export_metadata(&self, size: Size, hides: bool) -> Result<ExportMetadata, Error> {
         let opened = self.open.as_ref().ok_or_else(nothing_open)?;
-        Ok(opened.metadata.for_size(size))
+        Ok(opened.metadata.for_size(size, hides))
     }
 
     fn release(&self, slot: usize) {
@@ -295,7 +297,18 @@ fn nothing_open() -> Error {
     failure(ErrorKind::Internal, "no picture is open")
 }
 
-fn describe(decoded: &Decoded, bytes: &[u8], fit: Size) -> ImageInfo {
+/// What goes with a picture if it is saved, and its dots per inch. Some broken files make a decoder panic, and their picture
+/// can be seen.
+fn about(bytes: &[u8], format: FormatId) -> (Original, Option<[u32; 2]>) {
+    let read = || {
+        let original = Original::read(bytes, format);
+        let density = original.density(bytes, format);
+        (original, density)
+    };
+    catch_unwind(AssertUnwindSafe(read)).unwrap_or_default()
+}
+
+fn describe(decoded: &Decoded, bytes: &[u8], density: Option<[u32; 2]>, fit: Size) -> ImageInfo {
     let [width, height] = decoded.picture.size();
     ImageInfo {
         format: decoded.format,
@@ -308,6 +321,7 @@ fn describe(decoded: &Decoded, bytes: &[u8], fit: Size) -> ImageInfo {
         animated: decoded.animated,
         unseen: decoded.unseen.clone(),
         attached: attached::find(bytes, decoded.format),
+        density,
         rendered: picture::fitted([width, height], fit),
     }
 }

@@ -16,12 +16,14 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, PostMessageW, SMTO_NORMAL, SW_RESTORE,
+    AllowSetForegroundWindow, EnumWindows, GW_OWNER, GetClassNameW, GetForegroundWindow, GetWindow,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SMTO_NORMAL, SW_RESTORE,
     SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, USER_DEFAULT_SCREEN_DPI, WM_CLOSE,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
 };
-use windows::core::PWSTR;
+use windows::core::{BOOL, PWSTR};
 
 pub(crate) fn native(window: NonZeroIsize) -> HWND {
     HWND(window.get() as *mut _)
@@ -48,6 +50,96 @@ pub fn bring_to_front(window: NonZeroIsize) {
             let _ = ShowWindowAsync(native(window), SW_RESTORE);
         }
         let _ = SetForegroundWindow(native(window));
+    }
+}
+
+/// Lets a process of ours, such as the one that prints, put its windows in front. Windows only allows it while the user is in
+/// one of Leview.
+pub fn let_in_front(process: u32) {
+    // SAFETY: Windows checks the number. If it fails, those windows open behind the others.
+    let _ = unsafe { AllowSetForegroundWindow(process) };
+}
+
+/// The windows of a process that can be seen, the one in front first.
+pub fn windows_of(process: u32) -> Vec<NonZeroIsize> {
+    let mut windows = all_windows_of(process);
+    // SAFETY: Windows checks the handle.
+    windows.retain(|window| unsafe { IsWindowVisible(native(*window)) }.as_bool());
+    windows
+}
+
+/// The same with those that cannot be seen.
+fn all_windows_of(process: u32) -> Vec<NonZeroIsize> {
+    struct Search {
+        process: u32,
+        found: Vec<NonZeroIsize>,
+    }
+    unsafe extern "system" fn look(window: HWND, search: LPARAM) -> BOOL {
+        // SAFETY: it is the search of below, which nobody else uses until the call that brings it here returns.
+        unsafe {
+            let search = &mut *(search.0 as *mut Search);
+            let mut process = 0;
+            GetWindowThreadProcessId(window, Some(&mut process));
+            if process == search.process {
+                search.found.extend(NonZeroIsize::new(window.0 as isize));
+            }
+        }
+        BOOL(1)
+    }
+    let mut search = Search {
+        process,
+        found: Vec::new(),
+    };
+    // SAFETY: `search` lives until the call returns, and `look` gets nothing else.
+    let _ = unsafe { EnumWindows(Some(look), LPARAM((&raw mut search) as isize)) };
+    search.found
+}
+
+/// Whether Windows made it to write in other languages. Each window has some of them, which are never seen.
+fn is_for_writing(window: HWND) -> bool {
+    let mut class = [0; 32];
+    // SAFETY: Windows checks the handle and writes only in the text, up to its length.
+    let length = unsafe { GetClassNameW(window, &mut class) };
+    let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
+    ["IME", "MSCTFIME UI"].contains(&class.as_str())
+}
+
+/// Those of some windows to which another one of them belongs, also through others.
+fn owners(windows: &[NonZeroIsize]) -> Vec<NonZeroIsize> {
+    let mut owners = Vec::new();
+    for window in windows {
+        let mut window = native(*window);
+        while !is_for_writing(window) {
+            // SAFETY: Windows checks the handle.
+            let owner = unsafe { GetWindow(window, GW_OWNER) }.unwrap_or_default();
+            let Some(number) = NonZeroIsize::new(owner.0 as isize) else {
+                break;
+            };
+            // Those over one that is known are known too.
+            if owners.contains(&number) {
+                break;
+            }
+            owners.push(number);
+            window = owner;
+        }
+    }
+    owners
+}
+
+/// Enables the windows of this process that were left disabled by one of another process, which has ended. One that has a
+/// window of its own, such as the one that opens files, stays as it is: that one disabled it, also if it is not seen yet, or
+/// if it waits for another one. It is for the UI thread.
+pub fn free_own() {
+    let all = all_windows_of(std::process::id());
+    let owners = owners(&all);
+    for window in all.into_iter().filter(|window| !owners.contains(window)) {
+        let window = native(window);
+        // SAFETY: Windows checks the handles, which are of this process.
+        unsafe {
+            if IsWindowVisible(window).as_bool() && !IsWindowEnabled(window).as_bool() {
+                let _ = EnableWindow(window, true);
+            }
+        }
     }
 }
 
@@ -161,7 +253,93 @@ pub fn tell_pointer(window: isize, press: Press, at: [i32; 2]) -> io::Result<()>
 
 #[cfg(test)]
 mod tests {
-    use super::main_screen;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_STYLE, WS_DISABLED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    };
+    use windows::core::{PCWSTR, w};
+
+    use super::*;
+
+    /// It is out of the screen and takes nothing from the user.
+    fn make(owner: Option<HWND>, style: WINDOW_STYLE) -> HWND {
+        make_of(w!("STATIC"), owner, style)
+    }
+
+    fn make_of(class: PCWSTR, owner: Option<HWND>, style: WINDOW_STYLE) -> HWND {
+        // SAFETY: the class is one of Windows, and the window goes away in this thread.
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                class,
+                None,
+                WS_POPUP | style,
+                -9000,
+                -9000,
+                1,
+                1,
+                owner,
+                None,
+                None,
+                None,
+            )
+        };
+        window.unwrap()
+    }
+
+    /// Only one that waits for nothing of ours is enabled.
+    #[test]
+    fn a_window_that_waits_for_a_dialog_stays_disabled() {
+        let is_enabled = |window: HWND| unsafe { IsWindowEnabled(window) }.as_bool();
+        let disabled = WS_VISIBLE | WS_DISABLED;
+        let left = make(None, disabled);
+        // A dialog with a message over it.
+        let first = make(None, disabled);
+        let dialog = make(Some(first), disabled);
+        let message = make(Some(dialog), WS_VISIBLE);
+        // One that is not seen yet, and one that is disabled too.
+        let second = make(None, disabled);
+        let opening = make(Some(second), WINDOW_STYLE(0));
+        let third = make(None, disabled);
+        let last = make(Some(third), WS_DISABLED);
+        // Windows gives one like this to those of Leview. It is never seen, and does not count.
+        let writer = make_of(w!("IME"), Some(left), WS_DISABLED);
+        assert!(is_for_writing(writer) && !is_for_writing(opening));
+
+        free_own();
+        assert!(is_enabled(left));
+        for window in [first, dialog, second, third] {
+            assert!(!is_enabled(window));
+        }
+        // SAFETY: they are ours. Those that belong to one go away with it.
+        unsafe {
+            DestroyWindow(message).unwrap();
+            free_own();
+            // The dialog is seen and nothing is over it any more, but the one below it still has it.
+            assert!(is_enabled(dialog) && !is_enabled(first));
+            DestroyWindow(dialog).unwrap();
+            DestroyWindow(opening).unwrap();
+            DestroyWindow(last).unwrap();
+            free_own();
+            for window in [first, second, third] {
+                assert!(is_enabled(window));
+            }
+            for window in [left, first, second, third] {
+                DestroyWindow(window).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn the_windows_of_a_process_are_known() {
+        let ours = || windows_of(std::process::id());
+        let window = make(None, WS_VISIBLE);
+        let number = NonZeroIsize::new(window.0 as isize).unwrap();
+        assert!(ours().contains(&number));
+        // SAFETY: it is ours, and nobody uses it after this.
+        unsafe { DestroyWindow(window).unwrap() };
+        assert!(!ours().contains(&number));
+    }
 
     #[test]
     fn the_main_screen_has_a_size_and_a_scale() {

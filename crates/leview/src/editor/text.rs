@@ -57,7 +57,7 @@ impl Typing {
     pub(super) fn text(&self) -> Option<&Text> {
         match &self.object.kind {
             Kind::Text(text) => Some(text),
-            Kind::Stroke(_) | Kind::Shape(_) => None,
+            Kind::Stroke(_) | Kind::Shape(_) | Kind::Pixelate(_) => None,
         }
     }
 }
@@ -168,7 +168,7 @@ impl ImageEditor {
             .chain(typed)
             .filter_map(|object| match &object.kind {
                 Kind::Text(text) => Some((object.id, text)),
-                Kind::Stroke(_) | Kind::Shape(_) => None,
+                Kind::Stroke(_) | Kind::Shape(_) | Kind::Pixelate(_) => None,
             });
         let texts: HashMap<u32, &Text> = texts.collect();
         self.layouts.retain(|id, _| texts.contains_key(id));

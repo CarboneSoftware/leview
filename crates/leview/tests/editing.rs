@@ -16,7 +16,8 @@ use common::saving::{Order, Saved, Saver, Target, follow};
 use common::workers::{Picture, Whole};
 use common::{Confined, STAGE, fixture, mark, names, wait, worker};
 use leview_core::edit::{
-    Adjust, Affine, Crop, EditDoc, Figure, Handle, Kind, Object, Proportion, Shape, Stroke, Text,
+    Adjust, Affine, Crop, EditDoc, Figure, Handle, Kind, Object, Pixelate, Proportion, Shape,
+    Stroke, Text,
 };
 use leview_core::formats::FormatId;
 use leview_core::picture::{PIXEL_BYTES, Size, byte_length};
@@ -84,14 +85,14 @@ impl Session {
                 width: size[0],
                 height: size[1],
             },
-            metadata: wait(self.worker.export_metadata(size)).unwrap(),
+            metadata: wait(self.worker.export_metadata(size, edit.hides())).unwrap(),
         }
     }
 
     fn save(&self, order: Order, target: &Target) {
         let (_follower, _, followed) = follow();
         let saved = self.worker.exporter().save(order, target.clone(), followed);
-        assert_eq!(wait(saved).unwrap(), Saved::Done { leftover: None });
+        assert_eq!(wait(saved).unwrap(), Saved::DONE);
     }
 
     /// Saves a copy in a format and gives its pixels.
@@ -333,4 +334,160 @@ fn an_edited_picture_is_as_large_as_it_was_said() {
     };
     session.save(order, &target);
     assert_eq!(target.path.metadata().unwrap().len(), estimated);
+}
+
+/// How many times some bytes are in a file.
+fn times(file: &[u8], bytes: &[u8]) -> usize {
+    file.windows(bytes.len())
+        .filter(|there| *there == bytes)
+        .count()
+}
+
+/// FR-17/AC-2, P14/AC-1 and BR-04: neither the picture nor anything else of the file has what was hidden, in any format, also
+/// in the place of the original.
+#[test]
+fn nothing_of_what_is_hidden_is_in_the_file() {
+    let session = Session::of("plate.jpg");
+    let original = fs::read(&session.path).unwrap();
+    const PICTURE: &[u8] = b"\xFF\xD8\xFF";
+    // The picture, a small copy in its metadata and another one after its end.
+    assert_eq!(times(&original, PICTURE), 3);
+    let start = |mark: &[u8]| {
+        let place = original.windows(mark.len()).position(|at| at == mark);
+        place.unwrap() + mark.len()
+    };
+    let copies = [
+        &original[start(b"Leview\0\0")..][..64],
+        &original[start(b"<own:Copy>")..][..64],
+    ];
+
+    let size = session.picture.size;
+    let area = |id, [left, top, right, bottom]: [f64; 4]| Object {
+        id,
+        placement: Affine::shift([left, top]),
+        kind: Kind::Pixelate(Pixelate {
+            ends: [[0.0; 2], [right - left, bottom - top]],
+            strength: 1,
+            seed: 5,
+        }),
+    };
+    let note = Object {
+        id: 1,
+        placement: Affine::shift([60.0, 60.0]),
+        kind: Kind::Text(Text {
+            content: "clave 2043".to_owned(),
+            font: "Segoe UI".to_owned(),
+            size: 40,
+            is_bold: true,
+            is_italic: false,
+            colour: 0x000000,
+            width: None,
+            extent: [300.0, 60.0],
+        }),
+    };
+    let hidden = [
+        [40.0, 50.0, 400.0, 130.0],
+        [350.0, 490.0, 790.0, 610.0],
+        [350.0, 640.0, 770.0, 680.0],
+    ];
+    let mut edit = EditDoc::default();
+    edit.objects.push(note);
+    edit.objects
+        .extend(hidden.iter().zip(2..).map(|(place, id)| area(id, *place)));
+    let (seen, _) = session.preview(&edit);
+
+    let check = |bytes: &[u8], format| {
+        let most = usize::from(format == FormatId::Jpeg);
+        assert_eq!(times(bytes, PICTURE), most, "{format:?}");
+        for copy in copies {
+            assert_eq!(times(bytes, copy), 0, "{format:?}");
+        }
+        if format == FormatId::Jpeg {
+            assert!(bytes.ends_with(b"\xFF\xD9"));
+            // The rest of what it says is still there.
+            assert!(times(bytes, "Ana Ñandú".as_bytes()) == 1 && times(bytes, b"Aurora X100") == 1);
+        }
+    };
+    // As dark as the letters, there is nothing there.
+    let has_letters = |whole: &Whole| {
+        hidden.iter().any(|area| {
+            let [left, top, right, bottom] = area.map(|side| side as u32);
+            let mut places = (top..bottom).flat_map(|y| (left..right).map(move |x| (x, y)));
+            places.any(|(x, y)| {
+                let at = (y * size[0] + x) as usize * PIXEL_BYTES;
+                whole.bytes[at..at + 3].iter().all(|level| *level < 40)
+            })
+        })
+    };
+    assert!(has_letters(&Whole {
+        size,
+        bytes: session.preview(&EditDoc::default()).0
+    }));
+
+    for format in OUTPUTS {
+        let order = session.order(&edit, format, size);
+        assert!(
+            order.metadata.is_partial,
+            "nobody says that something is lost"
+        );
+        let target = Target {
+            path: session
+                .folder
+                .path()
+                .join(format!("copy.{}", extension(format, ""))),
+            place: Place::Free,
+            original: identify(&session.path).unwrap(),
+        };
+        session.save(order, &target);
+        check(&fs::read(&target.path).unwrap(), format);
+        let reader = worker();
+        wait(reader.open(target.path.clone(), STAGE)).unwrap();
+        let saved = wait(reader.whole()).unwrap();
+        assert!(!has_letters(&saved), "{format:?}");
+        if format == FormatId::Png {
+            assert!(saved.bytes == seen);
+        }
+        drop(reader);
+        fs::remove_file(target.path).unwrap();
+    }
+
+    let beside = session.folder.path().join("plate.jpg:copy");
+    fs::write(&beside, &original).unwrap();
+    let target = Target {
+        path: session.path.clone(),
+        place: Place::Over(identify(&session.path).unwrap().unwrap()),
+        original: None,
+    };
+    session.save(session.order(&edit, FormatId::Jpeg, size), &target);
+    check(&fs::read(&session.path).unwrap(), FormatId::Jpeg);
+    assert!(!fs::exists(beside).unwrap());
+    assert_eq!(names(session.folder.path()), ["plate.jpg"]);
+}
+
+/// BR-03 and BR-04: a save that stops leaves no file, and so nothing of what it had.
+#[test]
+fn a_cancelled_save_of_a_hidden_area_leaves_nothing() {
+    let session = Session::of("plate.jpg");
+    let mut edit = EditDoc::default();
+    edit.objects.push(Object {
+        id: 1,
+        placement: Affine::shift([350.0, 490.0]),
+        kind: Kind::Pixelate(Pixelate {
+            ends: [[0.0; 2], [440.0, 120.0]],
+            strength: 10,
+            seed: 5,
+        }),
+    });
+    let order = session.order(&edit, FormatId::Png, session.picture.size);
+    let target = Target {
+        path: session.path.clone(),
+        place: Place::Over(identify(&session.path).unwrap().unwrap()),
+        original: None,
+    };
+    let (follower, _, followed) = follow();
+    let saved = session.worker.exporter().save(order, target, followed);
+    drop(follower);
+    assert_eq!(wait(saved).unwrap(), Saved::Cancelled);
+    assert_eq!(mark(&session.path), session.mark);
+    assert_eq!(names(session.folder.path()), ["plate.jpg"]);
 }

@@ -4,15 +4,18 @@
 use std::sync::Arc;
 
 use gpui::{
-    Bounds, ContentMask, Corners, Pixels, RenderImage, Window, checkerboard, fill, point, px, size,
+    Bounds, ContentMask, Corners, PathBuilder, Pixels, RenderImage, Window, checkerboard, fill,
+    point, px, size,
 };
 use leview_core::picture::Size;
 use leview_core::trace;
 
-use crate::ui::tokens::Palette;
+use crate::ui::tokens::{Palette, colour};
 
 /// Side of a cell of the grid behind a transparent image, in design pixels.
 const GRID_CELL: f32 = 12.0;
+/// What is over a part that has to be hidden until it is drawn as it should be.
+const COVER: u32 = 0x808080;
 
 /// Pixels and where they go on the stage: left, top, width and height, in real pixels.
 pub struct Painted {
@@ -20,6 +23,8 @@ pub struct Painted {
     pub place: [f64; 4],
     /// The size of the pixels without their border.
     pub out: Size,
+    /// What the pixels show and nobody has to see any more: the corners of each part, in real pixels of the stage.
+    pub covers: Vec<[[f64; 2]; 4]>,
 }
 
 /// All that is seen of an image.
@@ -71,7 +76,12 @@ pub fn on_screen(
 }
 
 fn paint_layer(
-    Painted { pixels, place, out }: &Painted,
+    Painted {
+        pixels,
+        place,
+        out,
+        covers,
+    }: &Painted,
     on_screen: &impl Fn([f64; 4]) -> Bounds<Pixels>,
     part: Bounds<Pixels>,
     window: &mut Window,
@@ -87,7 +97,21 @@ fn paint_layer(
     ]);
     let mask = Some(ContentMask { bounds: part });
     let painted = window.with_content_mask(mask, |window| {
-        window.paint_image(whole, whole, Corners::default(), pixels.clone(), 0, false)
+        let painted =
+            window.paint_image(whole, whole, Corners::default(), pixels.clone(), 0, false);
+        for corners in covers {
+            let mut path = PathBuilder::fill();
+            let corners = corners.map(|[x, y]| on_screen([x, y, 0.0, 0.0]).origin);
+            path.move_to(corners[0]);
+            for corner in &corners[1..] {
+                path.line_to(*corner);
+            }
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, colour(COVER));
+            }
+        }
+        painted
     });
     if let Err(error) = painted {
         trace::failure("paint_failed", &error);

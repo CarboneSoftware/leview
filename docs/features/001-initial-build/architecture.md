@@ -22,6 +22,7 @@ flowchart LR
   UI -- JSON --> MED["Media worker<br/>one per player window, libmpv"]
   MED -. draws video in .-> UI
   UI -- "JSON + shared memory" --> EXP["Export worker<br/>one per image save"]
+  UI -- "JSON + shared memory" --> PRN["Print worker<br/>one per question or job"]
   UI -- "arguments + progress pipe" --> FF["ffmpeg / ffprobe<br/>one per job"]
   UI -- HTTPS, daily check --> GH[GitHub Releases]
 ```
@@ -162,8 +163,11 @@ invalid field takes its default; an unreadable file is replaced by the defaults 
 - `objects`: ordered from bottom to top. Each has an id, a placement (affine from its own space to
   source space) and a kind: `stroke`, `text`, `shape` or `pixelate`. A new object is placed with the
   inverse of T, so it looks upright when created; later turns and flips move it with the picture.
-- A `pixelate` object replaces what is below it, including other objects, with a mosaic. Strength gives
-  8 to 2 blocks along the shorter side of the area, and no block is smaller than 8 output pixels.
+- A `pixelate` object covers what is below it, including other objects, with blocks that look like a
+  mosaic but are invented: random variations, from a seed stored in the object, of one general colour of
+  the area. Chosen by the user on 2026-12-28: in tests, a mosaic of averages could be read with 4 blocks
+  along the shorter side, and mostly with 3. No block depends on what is under it. Strength gives the size
+  of the blocks, and none is smaller than 8 output pixels.
 
 ### Limits
 
@@ -188,7 +192,7 @@ large for Leview".
 | `leview.exe -Embedding` | Started by COM. Waits for an activation; exits after 10 s without one |
 | `leview.exe --register` / `--unregister` | Writes or removes the file-type registration of 5.6 |
 | `leview.exe --after-update` | Reopens the windows of `reopen.json` |
-| `leview.exe --worker image\|media\|export` | Internal. Runs before any GPUI code |
+| `leview.exe --worker image\|media\|export\|print` | Internal. Runs before any GPUI code |
 
 Environment variables: `LEVIEW_DATA_DIR` (data folder; it also isolates the single-instance name),
 `LEVIEW_TRACE=<file>` (timing events, 6). The update address and public key can be overridden only in
@@ -266,6 +270,19 @@ delete, and passes the handle; the worker never receives a path.
 **Export worker**, one per image save or size estimate: receives the full-size pixels (section), the
 `EditDoc`, the output options {`format`, `quality`, `width`, `height`}, the metadata blocks and the
 handle of the output file. It sends `progress` events and ends. Cancelling ends the process.
+
+**Print worker**, one per question to a printer and one per job (decided by the user on 2026-12-27). It
+runs as the user, outside the sandbox, because it loads the driver of the printer. It receives pixels
+already decoded and the edit ready to draw, in read-only sections, never a path of the image. Commands:
+`printers`, `describe`, `print` and `forget`. Events: `started` (the job number of Windows), `progress`,
+`asking` (the driver has a window open), `wants_front`, `needs_user` and `sent`. Closing its input means
+that nobody wants the job.
+After a crash or a forced end, a new worker gets `forget`, which deletes that job only if its number,
+printer and title are the same, and answers `forgotten`. Messages go through a handle of their own,
+because drivers may write in the standard output. Windows disables the window that owns the one of a
+driver, so the worker offers an invisible window of its own, and asks to be in front (`wants_front`)
+before the job starts. The UI process never loads the printing library of
+Windows.
 
 ### 5.4 Video surface
 

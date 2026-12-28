@@ -1,4 +1,4 @@
-//! Reads, edits and writes images. It runs in the image and export workers. Only [`compose`], which reads no file, is
+//! Reads, edits and writes images. It runs in the image, export and print workers. Only [`compose`], which reads no file, is
 //! also for the UI process.
 
 mod animate;
@@ -8,11 +8,13 @@ mod decode;
 mod encode;
 mod export;
 mod metadata;
+mod print;
 mod render;
 mod song;
 mod worker;
 
 pub use export::run as run_export;
+pub use print::run as run_print;
 pub use worker::run;
 
 use leview_core::ErrorKind;

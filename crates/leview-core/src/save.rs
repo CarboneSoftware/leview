@@ -371,6 +371,7 @@ mod tests {
             animated: false,
             unseen: Vec::new(),
             attached: Vec::new(),
+            density: None,
             rendered: [1008, 756],
         }
     }

@@ -22,6 +22,9 @@ Measured on the development computer:
 - One UI process owns every window and never parses a user's file.
 - Files are read by workers: the same executable with `--worker`, or FFmpeg. One image worker per media
   window, one media worker per player window, one export worker per image save.
+- Printer drivers are loaded only in a print worker, one per question or job, which never reads the user's
+  file. Added on 2026-12-27, chosen by the user in phase 14: a driver that crashes in the UI process would
+  close every window and lose unsaved edits.
 - Messages are JSON lines over inherited pipes; pixels go through shared memory.
 - All workers belong to a job object that ends them with the UI process.
 
@@ -36,6 +39,8 @@ Measured on the development computer:
 ## Consequences
 
 - A crash or hang in a decoder affects one file.
+- A crash or hang in a printer driver affects one print. Like every worker, that one cannot start other
+  programs, so a driver that opens one of its maker will fail to.
 - A second launch has to hand its files to the first process. See 0009.
 - Contracts between processes must be kept in `architecture.md`, section 5.3.
 - A fault in our own interface code still closes every window. That code avoids `unwrap` and `unsafe`

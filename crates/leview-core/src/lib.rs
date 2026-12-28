@@ -10,6 +10,7 @@ pub mod ipc;
 pub mod limits;
 pub mod open_plan;
 pub mod picture;
+pub mod print;
 pub mod queue;
 pub mod save;
 pub mod sequence;

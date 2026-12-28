@@ -3,7 +3,7 @@
 //! the user has cut or hidden.
 
 use std::io::Cursor;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use leview_core::formats::FormatId;
 use leview_core::ipc::ExportMetadata;
@@ -13,6 +13,7 @@ use roxmltree::{Attribute, Document, Node, ParsingOptions};
 
 use super::attached::boxes;
 use super::containers;
+use super::density;
 use super::entries::{
     self, CAPTURE, Entries, Entry, INTEROP, IPTC, Order, PLACE, Part, XMP, size_of,
 };
@@ -58,6 +59,7 @@ fn is_of_pixels(number: u16) -> bool {
 }
 const ORIENTATION: u16 = 0x0112;
 const MAKER_NOTE: u16 = 0x927C;
+const COMMENT: u16 = 0x9286;
 const COLOUR_SPACE: u16 = 0xA001;
 const WIDTH: u16 = 0xA002;
 const HEIGHT: u16 = 0xA003;
@@ -173,12 +175,19 @@ impl Original {
             .unwrap_or(whole)
     }
 
-    /// Makes it ready for a picture of this size. A block that is too long is left out, and that is said.
-    pub fn for_size(&self, size: Size) -> ExportMetadata {
+    /// The dots per inch of the upright picture, in hundredths.
+    pub fn density(&self, bytes: &[u8], format: FormatId) -> Option<[u32; 2]> {
+        density::of(bytes, format, self.entries.as_ref())
+    }
+
+    /// Makes it ready for a picture of this size. A block that is too long is left out, and that is said. If the picture
+    /// `hides` something, so is all that could have a copy of it that nobody has recognised.
+    pub fn for_size(&self, size: Size, hides: bool) -> ExportMetadata {
         let mut length = 0;
         let texts: Vec<_> = self
             .texts
             .iter()
+            .filter(|(_, text)| !(hides && is_code(text)))
             .filter(|text| {
                 let bytes = serde_json::to_vec(text).map_or(usize::MAX, |text| text.len() + 1);
                 let fits = bytes <= ExportMetadata::TEXTS_BYTES - length - 2;
@@ -189,7 +198,7 @@ impl Original {
             .collect();
         let entries = self.entries.as_ref();
         let (exif, is_exif_partial) = entries
-            .and_then(|entries| exif(entries, size))
+            .and_then(|entries| exif(entries, size, hides))
             .unwrap_or_default();
         let is_long = |entries: &Entries| {
             entries.left_out.iter().any(|(part, number)| {
@@ -198,7 +207,7 @@ impl Original {
             })
         };
         let (xmp, is_xmp_partial) = match self.xmp.as_deref().filter(|packet| has_text(packet)) {
-            Some(packet) => match xmp(packet, size) {
+            Some(packet) => match xmp(packet, size, hides) {
                 Some((packet, is_partial)) if packet.len() <= ExportMetadata::XMP_BYTES => {
                     (packet, is_partial)
                 }
@@ -206,9 +215,10 @@ impl Original {
             },
             None => (Vec::new(), false),
         };
-        let mut iptc = self.iptc.as_deref().map(iptc).unwrap_or_default();
-        let is_iptc_partial = iptc.len() > ExportMetadata::IPTC_BYTES;
-        if is_iptc_partial {
+        let iptc = self.iptc.as_deref().map(|records| iptc(records, hides));
+        let (mut iptc, mut is_iptc_partial) = iptc.unwrap_or_default();
+        if iptc.len() > ExportMetadata::IPTC_BYTES {
+            is_iptc_partial = true;
             iptc.clear();
         }
         ExportMetadata {
@@ -297,7 +307,7 @@ fn is_kept_number(part: Part, number: u16) -> bool {
 }
 
 /// Nothing if the original has no values that go to another file. It also says whether some do not fit.
-fn exif(original: &Entries, [width, height]: Size) -> Option<(Vec<u8>, bool)> {
+fn exif(original: &Entries, [width, height]: Size, hides: bool) -> Option<(Vec<u8>, bool)> {
     let order = original.order;
     let mut list: Vec<Entry> = original
         .list
@@ -316,6 +326,9 @@ fn exif(original: &Entries, [width, height]: Size) -> Option<(Vec<u8>, bool)> {
     for entry in &mut list {
         hide_pictures(&mut entry.bytes);
     }
+    let count = list.len();
+    list.retain(|entry| !(hides && may_have_picture(entry)));
+    let mut is_partial = list.len() < count;
     let mut set = |part, number, kind, bytes| {
         list.retain(|entry| (entry.part, entry.number) != (part, number));
         list.push(Entry {
@@ -330,7 +343,6 @@ fn exif(original: &Entries, [width, height]: Size) -> Option<(Vec<u8>, bool)> {
     set(Part::Capture, COLOUR_SPACE, SHORT, order.short(1).to_vec());
     set(Part::Capture, WIDTH, LONG, order.long(width).to_vec());
     set(Part::Capture, HEIGHT, LONG, order.long(height).to_vec());
-    let mut is_partial = false;
     loop {
         // What the camera notes often says how far things are from the beginning of the block, so it stays where it was.
         let still = list
@@ -497,6 +509,41 @@ fn hide_pictures(bytes: &mut [u8]) {
     }
 }
 
+/// The most bytes of a value in which nobody would find a copy of the picture.
+const SMALL: usize = 1024;
+
+/// Whether a value may have a small copy of the picture, in any form. The notes of a camera often do, and only its maker
+/// knows how.
+fn may_have_picture(entry: &Entry) -> bool {
+    const TEXT: u16 = 2;
+    // Those that Windows writes are texts in UTF-16.
+    const OF_WINDOWS: RangeInclusive<u16> = 0x9C9B..=0x9C9F;
+    let is_text = entry.kind == TEXT || (entry.part, entry.number) == (Part::Capture, COMMENT);
+    if (entry.part, entry.number) == (Part::Capture, MAKER_NOTE) {
+        true
+    } else if is_text {
+        is_code(&String::from_utf8_lossy(&entry.bytes))
+    } else {
+        entry.bytes.len() > SMALL
+            && !(entry.part == Part::Image && OF_WINDOWS.contains(&entry.number))
+    }
+}
+
+/// Whether a text has bytes written as letters and not words. They may be in short lines.
+fn is_code(text: &str) -> bool {
+    /// No word that people write is this long.
+    const WORD: usize = 40;
+    let mut length = 0;
+    text.split_whitespace().any(|word| {
+        length = if word.len() >= WORD {
+            length + word.len()
+        } else {
+            0
+        };
+        length > SMALL
+    })
+}
+
 /// How long the JPEG that starts here is, up to the end if it is cut. Zero if it is not one.
 fn picture_length(bytes: &[u8]) -> usize {
     let mut at = 2;
@@ -518,7 +565,7 @@ fn picture_length(bytes: &[u8]) -> usize {
 
 /// Changes only what is not true any more, and leaves the rest letter by letter. It also says whether the packet goes on
 /// in other parts of the file, which are not read. Nothing if it cannot be understood.
-fn xmp(packet: &[u8], [width, height]: Size) -> Option<(Vec<u8>, bool)> {
+fn xmp(packet: &[u8], [width, height]: Size, hides: bool) -> Option<(Vec<u8>, bool)> {
     let text = std::str::from_utf8(packet).ok()?;
     let text = text.trim_matches(['\0', '\u{FEFF}', ' ', '\r', '\n', '\t']);
     let options = ParsingOptions {
@@ -550,7 +597,9 @@ fn xmp(packet: &[u8], [width, height]: Size) -> Option<(Vec<u8>, bool)> {
     for description in descriptions {
         for attribute in description.attributes() {
             is_partial |= goes_on(attribute.namespace(), attribute.name());
-            if is_of_file(attribute.namespace()) {
+            let is_code = hides && is_code(attribute.value());
+            is_partial |= is_code;
+            if is_code || is_of_file(attribute.namespace()) {
                 changes.push((attribute.range(), String::new()));
             } else if let Some(value) = new_value(attribute.namespace(), attribute.name()) {
                 changes.push((attribute.range_value(), value));
@@ -559,7 +608,12 @@ fn xmp(packet: &[u8], [width, height]: Size) -> Option<(Vec<u8>, bool)> {
         for property in description.children().filter(Node::is_element) {
             let name = property.tag_name();
             is_partial |= goes_on(name.namespace(), name.name());
-            if is_of_file(name.namespace()) || property.descendants().any(is_of_small_picture) {
+            let is_code = hides && property.descendants().any(has_code);
+            is_partial |= is_code;
+            if is_code
+                || is_of_file(name.namespace())
+                || property.descendants().any(is_of_small_picture)
+            {
                 changes.push((property.range(), String::new()));
             } else if let (Some(value), Some(old)) = (
                 new_value(name.namespace(), name.name()),
@@ -585,6 +639,12 @@ fn xmp(packet: &[u8], [width, height]: Size) -> Option<(Vec<u8>, bool)> {
     Some((changed.into_bytes(), is_partial))
 }
 
+fn has_code(node: Node) -> bool {
+    let mut attributes = node.attributes();
+    node.is_text() && node.text().is_some_and(is_code)
+        || attributes.any(|attribute| is_code(attribute.value()))
+}
+
 fn is_of_small_picture(node: Node) -> bool {
     let is_small = |namespace: Option<&str>| namespace == Some(SMALL_PICTURES);
     is_small(node.tag_name().namespace())
@@ -593,10 +653,13 @@ fn is_of_small_picture(node: Node) -> bool {
             .any(|attribute: Attribute| is_small(attribute.namespace()))
 }
 
-/// The records that describe the photo. The rest are about the file, and three of them are a small copy of the picture.
-fn iptc(records: &[u8]) -> Vec<u8> {
+/// The records that describe the photo. The rest are about the file, and three of them are a small copy of the picture. It
+/// also says whether something else was left out.
+fn iptc(records: &[u8], hides: bool) -> (Vec<u8>, bool) {
     const OF_SMALL_PICTURE: Range<u8> = 200..203;
-    let mut kept = Vec::new();
+    /// The longest text that the standard allows.
+    const TEXT: usize = 2000;
+    let (mut kept, mut is_partial) = (Vec::new(), false);
     let mut rest = records;
     while let [0x1C, record, number, high, low, after @ ..] = rest {
         let length = usize::from(u16::from_be_bytes([*high, *low]));
@@ -608,8 +671,12 @@ fn iptc(records: &[u8]) -> Vec<u8> {
         rest = next;
         let is_small_picture = *record == 2 && OF_SMALL_PICTURE.contains(number);
         if matches!(record, 1 | 2) && !is_small_picture {
-            kept.extend(whole);
+            if hides && length > TEXT {
+                is_partial = true;
+            } else {
+                kept.extend(whole);
+            }
         }
     }
-    kept
+    (kept, is_partial)
 }

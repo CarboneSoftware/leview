@@ -2,14 +2,19 @@
 //! for the part that is seen, and the export worker for all of it, so the file is what the user saw.
 
 mod objects;
+mod pixelate;
+#[cfg(test)]
+mod pixelate_tests;
 mod source;
 #[cfg(test)]
 mod tests;
 
 pub use objects::Over;
+pub use pixelate::{Look, Mosaics};
 pub use source::Source;
 
 use std::num::NonZero;
+use std::ops::Range;
 use std::thread;
 
 use leview_core::edit::{Adjust, Affine, EditDoc, Geometry, Projection};
@@ -152,9 +157,11 @@ impl Piece {
         })
     }
 
-    /// From the canvas to it.
-    fn shift(&self, first: [u32; 2]) -> [f64; 2] {
-        [0, 1].map(|axis| f64::from(first[axis]) - f64::from(self.from[axis]))
+    /// From the first row of the drawing to it, where the canvas begins `skipped` rows after that one. In whole numbers, so
+    /// that it is the same whatever the canvas has.
+    fn shift(&self, first: [u32; 2], skipped: u32) -> [f64; 2] {
+        let by = |axis: usize| i64::from(first[axis]) - i64::from(self.from[axis]);
+        [by(0) as f64, (by(1) - i64::from(skipped)) as f64]
     }
 
     /// Its first byte in a canvas with rows of so many bytes.
@@ -204,7 +211,7 @@ pub fn compose(
         tell(done * below);
         true
     };
-    draw(source, &part, painter, &mut canvas, &goes_on)?;
+    draw(source, &part, 0, painter, &mut canvas, &goes_on)?;
     if !doc.adjust.is_nothing() {
         let tones = doc.adjust.tones();
         canvas.rows(|_, row| tones.apply(row));
@@ -213,8 +220,22 @@ pub fn compose(
         tell(below + done * (1.0 - below));
         true
     };
-    let (place, first) = part.place(source.size());
-    over.draw(&place, first, painter, &mut canvas, &goes_on)?;
+    let place = part.place(source.size());
+    let look = Look {
+        geometry: doc.geometry,
+        shown: part.shown,
+        adjust: doc.adjust,
+    };
+    let mut mosaics = Mosaics::default();
+    mosaics.follow(source, &look, over, painter, &|| true)?;
+    over.draw(
+        &over.all(),
+        &mosaics,
+        &place,
+        painter,
+        &mut canvas,
+        &goes_on,
+    )?;
     Ok(())
 }
 
@@ -225,12 +246,17 @@ impl Part {
         [0, 1].map(|axis| f64::from(out[axis]) / f64::from(region[axis + 2]))
     }
 
-    /// From the original of this size to the canvas, and how much of the first piece is before the canvas.
-    fn place(&self, picture: Size) -> (Affine, [u32; 2]) {
+    /// Where the canvas is, for an original of this size.
+    fn place(&self, picture: Size) -> Place {
+        self.place_from(0, picture)
+    }
+
+    /// The same for a canvas that begins so many rows below the first one.
+    fn place_from(&self, skipped: u32, picture: Size) -> Place {
         let [left, top, ..] = self.drawing.region;
         let times = self.times();
-        let affine = self.shown.of(&self.geometry, picture).affine;
-        let affine = affine
+        let result = self.shown.of(&self.geometry, picture).affine;
+        let drawing = result
             .then(&Affine::shift([-f64::from(left), -f64::from(top)]))
             .then(&Affine::scale(times));
         let first = if times == [1.0; 2] && !self.is_rough {
@@ -238,8 +264,37 @@ impl Part {
         } else {
             [0; 2]
         };
-        (affine, first)
+        Place {
+            result,
+            drawing,
+            canvas: drawing.then(&Affine::shift([0.0, -f64::from(skipped)])),
+            start: [left, top].map(f64::from),
+            times,
+            skipped,
+            // The pieces are those of the whole drawing.
+            first: [first[0], (first[1] + skipped) % PART],
+            is_tilted: self.geometry.tilt() != 0,
+        }
     }
+}
+
+/// Where a canvas is.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    /// From the original to all that would be drawn with its own size.
+    result: Affine,
+    /// From the original to the first row of the drawing, and to that of the canvas.
+    drawing: Affine,
+    canvas: Affine,
+    /// The corner of the canvas in the result, and how many times its size it is drawn.
+    start: [f64; 2],
+    times: [f64; 2],
+    /// The rows of the drawing that are before the canvas.
+    skipped: u32,
+    /// How much of the first piece is before the canvas.
+    first: [u32; 2],
+    /// The pixels of the picture fall between those of the result.
+    is_tilted: bool,
 }
 
 /// A part of an edited image that is on its way to be seen: its pixels, then with other colours, and then with something over
@@ -248,9 +303,7 @@ pub struct Mixed {
     bytes: Vec<u8>,
     /// With what is around it.
     size: Size,
-    /// Those of [`Part::place`].
-    place: Affine,
-    first: [u32; 2],
+    place: Place,
 }
 
 impl Mixed {
@@ -267,6 +320,7 @@ impl Mixed {
         if !draw(
             source,
             part,
+            0,
             painter,
             &mut inside(&mut bytes, size),
             &|_| is_needed(),
@@ -274,12 +328,10 @@ impl Mixed {
             return Ok(None);
         }
         repeat_edges(&mut bytes, size);
-        let (place, first) = part.place(source.size());
         Ok(Some(Self {
             bytes,
             size,
-            place,
-            first,
+            place: part.place(source.size()),
         }))
     }
 
@@ -306,30 +358,35 @@ impl Mixed {
         }
     }
 
-    /// The same with something over it. This one stays as it is, for the next ones. Nothing if `is_needed` says that nobody
-    /// waits for it any more.
+    /// The same with some of what is over it, from the first one to the last one. This one stays as it is, for the next ones.
+    /// Nothing if `is_needed` says that nobody waits for it any more.
     pub fn with(
         &self,
         over: &Over,
+        which: Range<usize>,
+        mosaics: &Mosaics,
         painter: &mut Painter,
         is_needed: &dyn Fn() -> bool,
     ) -> Result<Option<Self>, Error> {
-        self.copy()?.cover(over, painter, is_needed)
+        self.copy()?.cover(over, which, mosaics, painter, is_needed)
     }
 
     /// The same, if nobody needs this one any more.
     pub fn cover(
         mut self,
         over: &Over,
+        which: Range<usize>,
+        mosaics: &Mosaics,
         painter: &mut Painter,
         is_needed: &dyn Fn() -> bool,
     ) -> Result<Option<Self>, Error> {
-        if over.is_empty() {
+        if which.is_empty() {
             return Ok(Some(self));
         }
         let mut canvas = inside(&mut self.bytes, self.size);
         let goes_on = |_| is_needed();
-        if !over.draw(&self.place, self.first, painter, &mut canvas, &goes_on)? {
+        let which: Vec<_> = which.collect();
+        if !over.draw(&which, mosaics, &self.place, painter, &mut canvas, &goes_on)? {
             return Ok(None);
         }
         repeat_edges(&mut self.bytes, self.size);
@@ -381,11 +438,45 @@ pub(crate) fn room(size: Size) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
-/// Draws a part in a canvas that has room for its `out`. `tell` hears how much is done, from 0 to 1, and says whether to go
+/// Draws some rows of a part, which may be too large for the memory, as they are in all of it. `canvas` has room for exactly
+/// them. `mosaics` knows the tones of the hidden areas. It says whether it has finished.
+#[allow(clippy::too_many_arguments, reason = "all of them change the result")]
+pub fn compose_rows(
+    source: &Source,
+    (part, adjust): (&Part, Adjust),
+    rows: Range<u32>,
+    over: &Over,
+    mosaics: &Mosaics,
+    painter: &mut Painter,
+    canvas: &mut [u8],
+    is_needed: &dyn Fn() -> bool,
+) -> Result<bool, Error> {
+    let size = [part.drawing.out[0], rows.len() as u32];
+    if rows.is_empty()
+        || rows.end > part.drawing.out[1]
+        || canvas.len() != picture::byte_length(size)
+    {
+        return Err(failure(ErrorKind::Internal, "those rows do not exist"));
+    }
+    let mut canvas = whole(canvas, size);
+    let goes_on = |_| is_needed();
+    if !draw(source, part, rows.start, painter, &mut canvas, &goes_on)? {
+        return Ok(false);
+    }
+    if !adjust.is_nothing() {
+        let tones = adjust.tones();
+        canvas.rows(|_, row| tones.apply(row));
+    }
+    let place = part.place_from(rows.start, source.size());
+    over.draw(&over.all(), mosaics, &place, painter, &mut canvas, &goes_on)
+}
+
+/// Draws a part in a canvas that has room for its `out`, or for some of its rows after the first `skipped` ones. `tell` hears how much is done, from 0 to 1, and says whether to go
 /// on. It says whether it has finished.
 fn draw(
     source: &Source,
     part: &Part,
+    skipped: u32,
     painter: &mut Painter,
     canvas: &mut Canvas,
     tell: &dyn Fn(f32) -> bool,
@@ -401,18 +492,26 @@ fn draw(
     let is_inside = |start: u32, length: u32, side: u32| {
         length > 0 && start.checked_add(length).is_some_and(|end| end <= side)
     };
-    let needed = (out[1] as usize).saturating_sub(1) * canvas.row + out[0] as usize * PIXEL_BYTES;
+    let [columns, rows] = canvas.size;
+    let needed = (rows as usize).saturating_sub(1) * canvas.row + columns as usize * PIXEL_BYTES;
     if !is_inside(left, width, size[0])
         || !is_inside(top, height, size[1])
         || out.contains(&0)
+        || columns != out[0]
+        || skipped.checked_add(rows).is_none_or(|end| end > out[1])
         || canvas.bytes.len() < needed
     {
         return Err(failure(ErrorKind::Internal, "that part does not exist"));
     }
     let times = part.times();
-    let (affine, first) = part.place(source.size());
+    let Place {
+        drawing: affine,
+        canvas: to_canvas,
+        first,
+        ..
+    } = part.place_from(skipped, source.size());
     let is_own_size = times == [1.0; 2];
-    if is_own_size && copy(source.original(), &affine, canvas) {
+    if is_own_size && copy(source.original(), &to_canvas, canvas) {
         return Ok(tell(1.0));
     }
     let has_corners = shown == Shown::Whole && geometry.tilt() != 0;
@@ -428,6 +527,7 @@ fn draw(
             Filter::Sharp
         },
         first,
+        skipped,
         is_transparent: source.is_transparent(),
         has_corners,
     };
@@ -481,11 +581,13 @@ fn copy(original: &Level, affine: &Affine, canvas: &mut Canvas) -> bool {
 /// A picture whose pixels fall between those of the original, which Direct2D works out.
 struct Mix<'a> {
     level: &'a Level<'a>,
-    /// From the level to the canvas.
+    /// From the level to the first row of the drawing.
     affine: Affine,
     filter: Filter,
     /// How much of the first part is before the canvas.
     first: [u32; 2],
+    /// The rows of the drawing that are before the canvas.
+    skipped: u32,
     is_transparent: bool,
     /// Out of the picture there is nothing. Otherwise its edges go on, so that nothing is seen through them.
     has_corners: bool,
@@ -504,7 +606,9 @@ impl Mix<'_> {
         let mut cut = Vec::new();
         for (number, piece) in pieces.into_iter().enumerate() {
             let out = &mut canvas.bytes[piece.start(canvas.row)..];
-            let affine = self.affine.then(&Affine::shift(piece.shift(self.first)));
+            let affine = self
+                .affine
+                .then(&Affine::shift(piece.shift(self.first, self.skipped)));
             let seen = piece.seen;
             match self.around(&affine) {
                 Some(edges) => {

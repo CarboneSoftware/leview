@@ -1,18 +1,19 @@
-//! The options of what goes over the picture: how a stroke, a text or a shape looks, and what is done with the selected one.
-//! Design: `image-editor-draw-*`, `image-editor-text-*`, `image-editor-shapes-*` and `image-editor-selected-*`.
+//! The options of what goes over the picture: how a stroke, a text or a shape looks, how much an area hides, and what is done
+//! with the selected one. Design: `image-editor-draw-*`, `image-editor-text-*`, `image-editor-shapes-*`,
+//! `image-editor-pixelate-*` and `image-editor-selected-*`.
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, Div, Entity, InteractiveElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px, text,
 };
-use leview_core::edit::{Figure, Kind, LEAST_OPACITY, MOST_THICKNESS, TEXT_SIZES};
+use leview_core::edit::{Figure, Kind, LEAST_OPACITY, MOST_THICKNESS, STRENGTHS, TEXT_SIZES};
 use leview_core::trace;
 
 use super::ImageEditor;
 use super::canvas::Canvas;
 use super::panel::{CONTROL_HEAD, caption, column, wide};
-use super::selection::{figure_name, name_of};
+use super::selection::{figure_name, help_of, name_of};
 use super::session::{Look, Part};
 use crate::i18n::{t, t_with};
 use crate::ui::button::{Button, IconButton};
@@ -168,9 +169,11 @@ impl ImageEditor {
                 }
             });
         }
-        self.controls
-            .picker
-            .update(cx, |picker, cx| picker.follow(style.colour(), cx));
+        if let Some(colour) = style.colour() {
+            self.controls
+                .picker
+                .update(cx, |picker, cx| picker.follow(colour, cx));
+        }
     }
 
     /// Writes in the size field, and says what it has when it is drawn again.
@@ -207,8 +210,12 @@ impl ImageEditor {
             return div();
         };
         let gap = if is_narrow { space::S8 } else { space::S16 };
-        let colours = self.colours(&style, is_narrow, cx);
-        if is_narrow && self.is_picking {
+        let colours = style.colour();
+        let colours = colours.map(|colour| self.colours(colour, is_narrow, cx));
+        if is_narrow
+            && self.is_picking
+            && let Some(colours) = colours
+        {
             // There is no room for the rest until the user has chosen.
             return colours;
         }
@@ -217,7 +224,7 @@ impl ImageEditor {
                 let thickness = self.thickness("edit-thickness", stroke.thickness, cx);
                 let opacity = self.opacity(stroke.opacity, cx);
                 column(gap)
-                    .child(colours)
+                    .children(colours)
                     .map(|options| pair(options, thickness, opacity, is_narrow))
             }
             Kind::Shape(shape) => {
@@ -235,7 +242,7 @@ impl ImageEditor {
                 } else {
                     column(gap).child(figures).children(style)
                 };
-                let options = column(gap).child(head).child(colours);
+                let options = column(gap).child(head).children(colours);
                 match thickness {
                     Some(thickness) => pair(options, opacity, thickness, is_narrow),
                     None => options.child(opacity),
@@ -282,7 +289,13 @@ impl ImageEditor {
                 } else {
                     column(gap).child(font).child(size)
                 };
-                column(gap).child(head).child(colours)
+                column(gap).child(head).children(colours)
+            }
+            Kind::Pixelate(pixelate) => {
+                let help = div().text_color(Theme::of(cx).colours.text_2);
+                column(gap)
+                    .child(help.child(text!(t(cx, "edit-pixelate-help"))))
+                    .child(self.strength(pixelate.strength, cx))
             }
         };
         let is_selected = self.session.selected().is_some();
@@ -293,8 +306,7 @@ impl ImageEditor {
             .children(self.help(&style, is_narrow, window, cx))
     }
 
-    fn colours(&self, style: &Kind, is_narrow: bool, cx: &mut Context<Self>) -> Div {
-        let now = style.colour();
+    fn colours(&self, now: u32, is_narrow: bool, cx: &mut Context<Self>) -> Div {
         let offered = COLOURS.iter().position(|(_, _, value)| *value == now);
         let chosen = offered.filter(|_| !self.is_picking);
         let colours = COLOURS
@@ -420,6 +432,20 @@ impl ImageEditor {
         )
     }
 
+    fn strength(&self, now: u8, cx: &mut Context<Self>) -> Div {
+        let [least, most] = STRENGTHS;
+        let look = |value: f64| Look::Strength((value.round() as u8).max(STRENGTHS[0]));
+        self.measure(
+            "edit-strength",
+            "edit-strength",
+            [now.max(least).into(), most.into()],
+            now.to_string().into(),
+            Part::Strength,
+            look,
+            cx,
+        )
+    }
+
     /// A value from nothing to the most, with its name and its text over the rail.
     #[allow(clippy::too_many_arguments, reason = "each one is of the control")]
     fn measure(
@@ -540,10 +566,10 @@ impl ImageEditor {
         let focused = focused.and_then(|id| self.session.object(id));
         let canvas = focus_handle("edit-canvas", TabOrder::Content, window, cx);
         let key = match style {
-            _ if focused.is_some_and(|object| object.kind.has_ends()) => "edit-line-help",
-            _ if focused.is_some() => "edit-object-help",
+            _ if let Some(object) = focused => help_of(&object.kind),
             Kind::Text(_) if canvas.is_focused(window) => "edit-new-text-help",
             Kind::Shape(_) if canvas.is_focused(window) => "edit-new-shape-help",
+            Kind::Pixelate(_) if canvas.is_focused(window) => "edit-new-area-help",
             _ => return None,
         };
         Some(caption(t(cx, key), cx))

@@ -109,6 +109,11 @@ impl ImageEditor {
                 self.object_options(is_narrow, window, cx),
                 None,
             ),
+            Tool::Pixelate => (
+                "edit-pixelate",
+                self.object_options(is_narrow, window, cx),
+                None,
+            ),
         };
         let colours = Theme::of(cx).colours;
         let title = t(cx, title);

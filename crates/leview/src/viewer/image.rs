@@ -56,7 +56,7 @@ pub trait ImageSource: Send + Sync {
     /// The same for a worker that saves it, or that frame if it moves.
     fn picture(&self, frame: Option<u32>) -> Pending<workers::Picture>;
     /// What goes with it in a file that is saved with that size.
-    fn export_metadata(&self, size: Size) -> Pending<ExportMetadata>;
+    fn export_metadata(&self, size: Size, hides: bool) -> Pending<ExportMetadata>;
     /// Frees the image that is open.
     fn close(&self);
 }
@@ -86,8 +86,8 @@ impl ImageSource for ImageWorker {
         Self::picture(self, frame)
     }
 
-    fn export_metadata(&self, size: Size) -> Pending<ExportMetadata> {
-        Self::export_metadata(self, size)
+    fn export_metadata(&self, size: Size, hides: bool) -> Pending<ExportMetadata> {
+        Self::export_metadata(self, size, hides)
     }
 
     fn close(&self) {
@@ -444,6 +444,7 @@ impl ImageView {
                 pixels: layer.pixels.clone(),
                 place,
                 out: layer.drawing.out,
+                covers: Vec::new(),
             }
         };
         let base = layer(&self.base);
@@ -647,6 +648,8 @@ pub mod testing {
         /// The pictures do not arrive until this is empty.
         pub hold_pictures: bool,
         pub waiting_pictures: Vec<oneshot::Sender<Result<workers::Picture, Error>>>,
+        /// The dots per inch that the files say, in hundredths.
+        pub density: Option<[u32; 2]>,
         /// What goes with the picture.
         pub carried: ExportMetadata,
         /// It cannot be read.
@@ -655,6 +658,8 @@ pub mod testing {
         pub info: Option<ImageInfo>,
         /// The sizes for which the metadata was asked for.
         pub metadata: Vec<Size>,
+        /// Whether the last time it was for a picture with something hidden.
+        pub hides: bool,
         /// The same with files.
         pub opening: Vec<(oneshot::Sender<Answer>, Answer)>,
         pub hold_opening: bool,
@@ -706,6 +711,7 @@ pub mod testing {
                 animated,
                 unseen: Vec::new(),
                 attached: Vec::new(),
+                density: None,
                 rendered,
             },
             pixels: pixels(rendered),
@@ -732,6 +738,9 @@ pub mod testing {
                     rendered: opened.info.rendered,
                     ..info.clone()
                 };
+            }
+            if let (Ok(opened), Some(density)) = (&mut answer, asked.density) {
+                opened.info.density = Some(density);
             }
             if !asked.hold_opening {
                 return now(answer);
@@ -790,9 +799,10 @@ pub mod testing {
             })
         }
 
-        fn export_metadata(&self, size: Size) -> Pending<ExportMetadata> {
+        fn export_metadata(&self, size: Size, hides: bool) -> Pending<ExportMetadata> {
             let mut asked = self.0.lock().unwrap();
             asked.metadata.push(size);
+            asked.hides = hides;
             now(if asked.no_metadata {
                 Err(Error::new(ErrorKind::Damaged, "a test"))
             } else {

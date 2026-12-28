@@ -10,6 +10,9 @@ pub mod media_worker;
 #[path = "../../src/saving.rs"]
 pub mod saving;
 
+#[path = "../../src/printing.rs"]
+pub mod printing;
+
 use std::future::Future;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};

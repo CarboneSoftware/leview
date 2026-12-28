@@ -5,6 +5,7 @@
 
 pub mod attached;
 mod containers;
+mod density;
 pub mod entries;
 mod exif;
 mod iptc;

@@ -1,5 +1,5 @@
-//! What the user puts over an image: strokes, texts and shapes (FR-13 to FR-15). Each one stays apart until the image is
-//! saved, so it can be selected and changed.
+//! What the user puts over an image: strokes, texts, shapes and areas that hide what is below them (FR-13 to FR-15 and
+//! FR-17). Each one stays apart until the image is saved, so it can be selected and changed.
 //!
 //! An object is described in a space of its own, whose unit is a pixel of the original, and its placement takes it to the
 //! original. A new one is placed the other way round of how the image is turned, so that it is upright for the user. From
@@ -26,6 +26,12 @@ const HEAD_ANGLE: f64 = 0.567;
 pub const TEXT_ROOM: [f64; 2] = [0.18, 0.14];
 /// No object is made smaller than this with a handle.
 const LEAST_SIDE: f64 = 1.0;
+/// The least that a block of a hidden area measures, in pixels of the image.
+pub const LEAST_BLOCK: f64 = 8.0;
+/// How large the blocks of an area are: from the finest to the coarsest ones. With all of them it hides the same.
+pub const STRENGTHS: [u8; 2] = [1, 20];
+/// How many there are along the shorter side.
+const BLOCKS: [f64; 2] = [16.0, 2.0];
 /// Straight pieces with which it is worked out whether the pointer is on an ellipse.
 const PIECES: u32 = 72;
 
@@ -183,12 +189,88 @@ pub struct Shape {
     pub thickness: u32,
 }
 
+/// An area that looks like a mosaic of what is below it, also of other objects, but whose blocks are invented (FR-17).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pixelate {
+    /// Where the user began to draw it, and where it ended.
+    pub ends: [Point; 2],
+    /// One of [`STRENGTHS`].
+    pub strength: u8,
+    /// Where the colours of its blocks come from. It is by chance, and has nothing to do with the picture.
+    pub seed: u32,
+}
+
+/// The blocks of a hidden area, in its own space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blocks {
+    pub area: Area,
+    /// Across and down.
+    pub count: [u32; 2],
+    /// The side of all of them but the last ones, which have what is left.
+    side: f64,
+}
+
+impl Blocks {
+    /// The number of the block at a point, counted by rows. A point out of the area is in the nearest one.
+    ///
+    /// They are counted from the same corner, so that those that are there stay while the area grows or shrinks.
+    pub fn at(&self, point: Point) -> usize {
+        let [column, row] = [0, 1].map(|axis| {
+            let place = ((point[axis] - self.area[axis]) / self.side).floor();
+            place.clamp(0.0, f64::from(self.count[axis] - 1)) as usize
+        });
+        row * self.count[0] as usize + column
+    }
+
+    /// How many there are.
+    pub fn total(&self) -> usize {
+        self.count[0] as usize * self.count[1] as usize
+    }
+}
+
+impl Pixelate {
+    /// The rectangle that it hides, which always has room for a block.
+    fn area(&self) -> Area {
+        let [from, to] = self.ends;
+        let sides = [0, 1].map(|axis| {
+            let (first, last) = (from[axis].min(to[axis]), from[axis].max(to[axis]));
+            let more = (LEAST_BLOCK - (last - first)).max(0.0) / 2.0;
+            [first - more, last + more]
+        });
+        [sides[0][0], sides[1][0], sides[0][1], sides[1][1]]
+    }
+
+    pub fn blocks(&self) -> Blocks {
+        let area = self.area();
+        let sides = [area[2] - area[0], area[3] - area[1]];
+        let [weakest, strongest] = STRENGTHS;
+        let strength = self.strength.clamp(weakest, strongest) - weakest;
+        let part = f64::from(strength) / f64::from(strongest - weakest);
+        // The finest and the coarsest ones. Also in a small area there is something between them, if it has room.
+        let shorter = sides[0].min(sides[1]);
+        let [finest, coarsest] = BLOCKS.map(|along| shorter / along);
+        let finest = finest.max(LEAST_BLOCK);
+        let coarsest = coarsest.max(shorter.min(2.0 * LEAST_BLOCK));
+        // Each step is as many times larger than the one before.
+        let side = finest * (coarsest / finest).powf(part);
+        let count = sides.map(|length| {
+            // What the arithmetic loses must not take a block away.
+            let whole = (length / side + 1e-9).floor();
+            // What is left is another one if it is not much smaller, or else it is of the last one.
+            let is_another = length - whole * side >= LEAST_BLOCK.max(side / 2.0);
+            (whole as u32 + u32::from(is_another)).max(1)
+        });
+        Blocks { area, count, side }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Stroke(Stroke),
     Text(Text),
     Shape(Shape),
+    Pixelate(Pixelate),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -307,6 +389,68 @@ pub fn regular(figure: Figure, from: Point, to: Point) -> Point {
     // The nearest point of that line.
     let length = by[0] * cos + by[1] * sin;
     [from[0] + length * cos, from[1] + length * sin]
+}
+
+/// What the areas of `now` hide and those of `before` do not: the corners of each part, in the original. `more` is how far it
+/// goes over the edges.
+pub fn uncovered(now: &[Object], before: &[Object], more: f64) -> Vec<[Point; 4]> {
+    let mut parts = Vec::new();
+    let areas = now.iter().enumerate();
+    for (place, object) in areas.filter(|(_, object)| matches!(object.kind, Kind::Pixelate(_))) {
+        let [left, top, right, bottom] = object.kind.area();
+        let old = before.iter().position(|old| old.id == object.id);
+        // What it had above then is seen, although it hides it now.
+        let old = old.filter(|old| {
+            let is_above = |other: &Object| before[*old..].iter().any(|above| above.id == other.id);
+            !now[..place].iter().any(is_above)
+        });
+        let old = old.map(|old| &before[old]);
+        if old.is_some_and(|old| {
+            old.placement == object.placement && old.kind.area() == object.kind.area()
+        }) {
+            continue;
+        }
+        let old = old.filter(|old| old.placement.turn == object.placement.turn);
+        // What is hidden already, in the space of the new one.
+        let hole = old.map_or([left; 4], |old| {
+            let between = old.placement.then(&object.placement.inverse());
+            let area = old.kind.area();
+            let [first, last] =
+                [[area[0], area[1]], [area[2], area[3]]].map(|corner| between.apply(corner));
+            [
+                first[0] + more,
+                first[1] + more,
+                last[0] - more,
+                last[1] - more,
+            ]
+        });
+        let hole = [
+            hole[0].clamp(left, right),
+            hole[1].clamp(top, bottom),
+            hole[2].clamp(left, right),
+            hole[3].clamp(top, bottom),
+        ];
+        let is_hole = hole[0] < hole[2] && hole[1] < hole[3];
+        let around = if is_hole {
+            vec![
+                [left, top, right, hole[1]],
+                [left, hole[3], right, bottom],
+                [left, hole[1], hole[0], hole[3]],
+                [hole[2], hole[1], right, hole[3]],
+            ]
+        } else {
+            vec![[left, top, right, bottom]]
+        };
+        let around = around
+            .into_iter()
+            .filter(|[left, top, right, bottom]| left < right && top < bottom);
+        parts.extend(around.map(|[left, top, right, bottom]| {
+            let (left, top, right, bottom) = (left - more, top - more, right + more, bottom + more);
+            [[left, top], [right, top], [right, bottom], [left, bottom]]
+                .map(|corner| object.placement.apply(corner))
+        }));
+    }
+    parts
 }
 
 impl Stroke {
@@ -430,20 +574,22 @@ impl Shape {
 }
 
 impl Kind {
-    /// The lines that it is made of. A text has none.
+    /// The lines that it is made of. A text and a hidden area have none.
     pub fn paths(&self) -> (Vec<Path>, Pen) {
         match self {
             Self::Stroke(stroke) => stroke.paths(),
             Self::Shape(shape) => shape.paths(),
-            Self::Text(_) => (Vec::new(), Pen::Fill),
+            Self::Text(_) | Self::Pixelate(_) => (Vec::new(), Pen::Fill),
         }
     }
 
-    pub fn colour(&self) -> u32 {
+    /// The one that the user has chosen. A hidden area has those of what is below it.
+    pub fn colour(&self) -> Option<u32> {
         match self {
             Self::Stroke(Stroke { colour, .. })
             | Self::Text(Text { colour, .. })
-            | Self::Shape(Shape { colour, .. }) => *colour,
+            | Self::Shape(Shape { colour, .. }) => Some(*colour),
+            Self::Pixelate(_) => None,
         }
     }
 
@@ -451,7 +597,7 @@ impl Kind {
     pub fn opacity(&self) -> u8 {
         match self {
             Self::Stroke(Stroke { opacity, .. }) | Self::Shape(Shape { opacity, .. }) => *opacity,
-            Self::Text(_) => 100,
+            Self::Text(_) | Self::Pixelate(_) => 100,
         }
     }
 
@@ -478,6 +624,7 @@ impl Kind {
                 area
             }
             Self::Shape(shape) => shape.area(),
+            Self::Pixelate(pixelate) => pixelate.area(),
         }
     }
 
@@ -485,6 +632,8 @@ impl Kind {
     pub fn reach(&self) -> Area {
         let more = match self {
             Self::Stroke(_) => 0.0,
+            // The pixels that are only partly of it.
+            Self::Pixelate(_) => 2.0,
             Self::Text(text) => f64::from(text.size),
             Self::Shape(shape) if shape.figure.has_inside() => 0.0,
             Self::Shape(shape) => f64::from(shape.thickness) * (HEAD + 1.0),
@@ -519,6 +668,11 @@ impl Kind {
         matches!(self, Self::Shape(shape) if !shape.figure.has_inside())
     }
 
+    /// Whether the user can turn it. A hidden area only turns with the picture.
+    pub fn can_turn(&self) -> bool {
+        !self.has_ends() && !matches!(self, Self::Pixelate(_))
+    }
+
     fn is_at(&self, at: Point, near: f64) -> bool {
         let [left, top, right, bottom] = self.area();
         let is_in_area = |more: f64| {
@@ -526,7 +680,7 @@ impl Kind {
                 && (top - more..=bottom + more).contains(&at[1])
         };
         match self {
-            Self::Text(_) => is_in_area(near),
+            Self::Text(_) | Self::Pixelate(_) => is_in_area(near),
             Self::Stroke(stroke) => {
                 if !is_in_area(near) {
                     return false;
@@ -631,7 +785,8 @@ impl Object {
         let is_corner = handle.across != 0 && handle.down != 0;
         let least = match &self.kind {
             Kind::Stroke(stroke) => f64::from(stroke.thickness),
-            _ => LEAST_SIDE,
+            Kind::Pixelate(_) => LEAST_BLOCK,
+            Kind::Text(_) | Kind::Shape(_) => LEAST_SIDE,
         };
         if is_corner && is_regular && sides.iter().all(|side| *side > 0.0) {
             let part = (grown[0] / sides[0]).max(grown[1] / sides[1]);
@@ -667,6 +822,9 @@ impl Object {
                 for axis in (0..2).filter(|axis| is_flat[*axis]) {
                     shape.ends[1][axis] = after[axis][1];
                 }
+            }
+            Kind::Pixelate(pixelate) => {
+                pixelate.ends = [0, 1].map(|end| [after[0][end], after[1][end]]);
             }
             Kind::Stroke(stroke) => {
                 let half = f64::from(stroke.thickness) / 2.0;
@@ -757,6 +915,8 @@ impl Object {
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
     use super::*;
     use crate::edit::Geometry;
 
@@ -1079,5 +1239,121 @@ mod tests {
             let text = serde_json::to_string(&object).unwrap();
             assert_eq!(serde_json::from_str::<Object>(&text).unwrap(), object);
         }
+    }
+
+    fn hidden(sides: Point, strength: u8) -> Pixelate {
+        Pixelate {
+            ends: [sides, [0.0; 2]],
+            strength,
+            seed: 1,
+        }
+    }
+
+    /// From 16 to 2 blocks along the shorter side, none smaller than 8 pixels.
+    #[test]
+    fn the_blocks_of_an_area_go_from_fine_to_coarse() {
+        let count = |sides, strength| hidden(sides, strength).blocks().count;
+        assert_eq!(count([400.0, 160.0], 1), [40, 16]);
+        assert_eq!(count([400.0, 160.0], 10), [15, 6]);
+        assert_eq!(count([400.0, 160.0], 20), [5, 2]);
+        assert_eq!(count([160.0, 400.0], 20), [2, 5]);
+        // Nobody should write these.
+        assert_eq!(count([400.0, 160.0], 0), [40, 16]);
+        assert_eq!(count([400.0, 160.0], 255), [5, 2]);
+        // Small ones.
+        assert_eq!(
+            [1, 20].map(|one| count([80.0, 24.0], one)),
+            [[10, 3], [5, 2]]
+        );
+        assert_eq!(
+            [1, 20].map(|one| count([64.0, 16.0], one)),
+            [[8, 2], [4, 1]]
+        );
+        assert_eq!(count([3.0, 0.0], 1), [1, 1]);
+        for side in 1..400 {
+            let sides = [f64::from(side) * 1.7, f64::from(side)];
+            let mut before = 0.0;
+            for strength in STRENGTHS[0]..=STRENGTHS[1] {
+                let blocks = hidden(sides, strength).blocks();
+                let [left, top, right, bottom] = blocks.area;
+                for (axis, side) in [right - left, bottom - top].into_iter().enumerate() {
+                    let last = side - f64::from(blocks.count[axis] - 1) * blocks.side;
+                    assert!(blocks.side >= LEAST_BLOCK - 1e-9 && last >= LEAST_BLOCK - 1e-6);
+                    assert!(last < 2.0 * blocks.side, "{side} {strength} {last}");
+                }
+                // Each strength is coarser than the one before, if there is room for that.
+                let is_coarser = blocks.side > before;
+                assert!(is_coarser || side <= 8, "{side} {strength}");
+                before = blocks.side;
+            }
+        }
+    }
+
+    /// The blocks that were there stay where they are, so that nothing dances while the user pulls from it.
+    #[test]
+    fn the_blocks_stay_while_an_area_grows() {
+        let place = |length: f64, point: Point| {
+            let blocks = hidden([length, 60.0], 10).blocks();
+            let number = blocks.at(point) as u32;
+            [number % blocks.count[0], number / blocks.count[0]]
+        };
+        for length in 100..300 {
+            for x in 0..80 {
+                let point = [f64::from(x), 25.0];
+                assert_eq!(
+                    place(length.into(), point),
+                    place(300.0, point),
+                    "{length} {x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_area_is_never_smaller_than_a_block() {
+        let mut area = object(Kind::Pixelate(hidden([60.0, 40.0], 10)));
+        area.pull(Handle::LAST, [-900.0, -900.0], false);
+        assert_eq!(area.kind.area(), [0.0, 0.0, 8.0, 8.0]);
+        area.pull(Handle::LAST, [20.0, 10.0], false);
+        assert_eq!(area.kind.area(), [0.0, 0.0, 28.0, 18.0]);
+        assert!(!area.kind.can_turn() && !area.kind.has_ends());
+        assert!(area.is_at(area.placement.apply([14.0, 9.0]), 0.0));
+        assert!(!area.is_at(area.placement.apply([40.0, 9.0]), 2.0));
+    }
+
+    /// The parts that a drawing of before still shows, and nothing of what it hid already.
+    #[test]
+    fn what_was_not_hidden_before_is_known() {
+        let new = |id, at, sides| Object {
+            id,
+            placement: Affine::shift(at),
+            kind: Kind::Pixelate(hidden(sides, 10)),
+        };
+        let surface = |parts: Vec<[Point; 4]>| -> f64 {
+            let side = |part: &[Point; 4]| (part[2][0] - part[0][0]) * (part[2][1] - part[0][1]);
+            parts.iter().map(side).sum()
+        };
+        let old = new(1, [10.0, 10.0], [100.0, 50.0]);
+        let letters = Object {
+            id: 2,
+            ..object(Kind::Text(text()))
+        };
+        let shown = |now: &[Object], before: &[Object]| surface(uncovered(now, before, 0.0));
+        assert_eq!(shown(slice::from_ref(&old), slice::from_ref(&old)), 0.0);
+        assert_eq!(shown(slice::from_ref(&old), &[]), 5000.0);
+        assert_eq!(shown(&[], slice::from_ref(&old)), 0.0);
+        // It has moved 10 to the right, and it has grown.
+        let moved = new(1, [20.0, 10.0], [100.0, 50.0]);
+        assert_eq!(shown(&[moved], slice::from_ref(&old)), 500.0);
+        let grown = new(1, [5.0, 5.0], [110.0, 60.0]);
+        assert_eq!(shown(&[grown], slice::from_ref(&old)), 1600.0);
+        // It was below the text, and now it is over it.
+        let (over, under) = ([letters.clone(), old.clone()], [old, letters]);
+        assert_eq!(shown(&over, &under), 5000.0);
+        assert_eq!(shown(&under, &over), 0.0);
+        // Another strength hides the same.
+        let mut weak = over.clone();
+        weak[1].kind = Kind::Pixelate(hidden([100.0, 50.0], 1));
+        assert_eq!(shown(&weak, &over), 0.0);
     }
 }

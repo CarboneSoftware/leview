@@ -1,7 +1,7 @@
 //! Changes to a file, and how they are saved. This is the editor of an image (FR-11): its tools, what is done with them and
 //! the picture that they give. It covers the whole window. Design: `image-editor-*`.
 
-mod canvas;
+pub mod canvas;
 mod options;
 mod panel;
 pub mod save_dialog;
@@ -23,8 +23,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EventEmitter,
     FocusHandle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, ModifiersChangedEvent,
-    ParentElement, Pixels, Render, RenderImage, Role, SharedString, StatefulInteractiveElement,
-    Styled, Task, Window, actions, div, px,
+    ParentElement, Pixels, Point, Render, RenderImage, Role, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, actions, div, px,
 };
 use leview_core::edit::{EditDoc, Text};
 use leview_core::ipc::ImageInfo;
@@ -54,7 +54,7 @@ use crate::ui::tokens::{StyledText, Theme, size as sizes, space};
 use crate::viewer::image::{ImageSource, LOADING_DELAY, real_pixels, to_image};
 use crate::windows::file_notice::{FileNotice, Said};
 use crate::windows::media::{
-    Next, PanDown, PanLeft, PanRight, PanUp, Previous, SaveAs, ZoomIn, ZoomOut,
+    Next, PanDown, PanLeft, PanRight, PanUp, Previous, PrintFile, SaveAs, ZoomIn, ZoomOut,
 };
 use crate::windows::more::{edit_menu, separator};
 use crate::workers::{self, Pending, Picture};
@@ -88,6 +88,7 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-y", Redo, view),
         KeyBinding::new("ctrl-shift-z", Redo, view),
         KeyBinding::new("ctrl-s", SaveAs, view),
+        KeyBinding::new("ctrl-p", PrintFile, view),
         KeyBinding::new("enter", Accept, Some(&outside)),
         KeyBinding::new("pageup", Previous, free),
         KeyBinding::new("pagedown", Next, free),
@@ -215,6 +216,8 @@ pub struct ImageEditor {
     /// Until it ends, the picture may be about to change again.
     moving: Option<Task<()>>,
     drag: Option<Drag>,
+    /// Where the pointer was the last time that it moved something, or when it took it.
+    pointer: Point<Pixels>,
     window: AnyWindowHandle,
     turns: Turns,
     /// Where the letters of each text are, what it takes, and of which text that is. Nothing if it cannot be worked out.
@@ -299,6 +302,7 @@ impl ImageEditor {
             has_said_failure: false,
             moving: None,
             drag: None,
+            pointer: Point::default(),
             window: window.window_handle(),
             turns: Turns::default(),
             layouts: HashMap::new(),
@@ -392,6 +396,11 @@ impl ImageEditor {
             doc: self.session.edited(),
         };
         Some((edited, self.session.size()))
+    }
+
+    /// What there is to print, as it is on screen, and the pixels if they have arrived. Nothing changes in the editor.
+    pub fn to_print(&self) -> (EditDoc, Option<Arc<Canvas>>) {
+        (self.session.edited(), self.canvas.clone())
     }
 
     #[cfg(test)]
@@ -877,6 +886,12 @@ impl ImageEditor {
             (Tool::Text, "tool-text", Icon::Text, "edit-text"),
             (Tool::Shapes, "tool-shapes", Icon::Shapes, "edit-shapes"),
             (Tool::Adjust, "tool-adjust", Icon::Adjust, "edit-adjust"),
+            (
+                Tool::Pixelate,
+                "tool-pixelate",
+                Icon::Pixelate,
+                "edit-pixelate",
+            ),
         ];
         let tools = tools.map(|(tool, id, icon, label)| {
             let label = t(cx, label);

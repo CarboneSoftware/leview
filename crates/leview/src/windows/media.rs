@@ -49,10 +49,12 @@ use crate::workers::{Opened, Pending};
 
 mod edit;
 mod files;
+mod print;
 mod save;
 
 use edit::{Editing, Intent};
 use files::Deletion;
+use print::Printing;
 use save::Saving;
 
 gpui::actions!(
@@ -70,6 +72,7 @@ gpui::actions!(
         DeleteFile,
         ShowInFolder,
         SaveAs,
+        PrintFile,
         EditFile
     ]
 );
@@ -96,6 +99,7 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("e", EditFile, view),
         KeyBinding::new("ctrl-c", CopyFile, Some(&copy)),
         KeyBinding::new("ctrl-s", SaveAs, Some(&delete)),
+        KeyBinding::new("ctrl-p", PrintFile, Some(&delete)),
         KeyBinding::new("delete", DeleteFile, Some(&delete)),
         KeyBinding::new("left", Previous, outside),
         KeyBinding::new("right", Next, outside),
@@ -224,6 +228,7 @@ pub struct MediaWindow {
     question: Option<Question>,
     deletion: Option<Deletion>,
     saving: Option<Saving>,
+    printing: Option<Printing>,
     /// The image is being edited, over its view.
     editing: Option<Editing>,
     offer: Option<Offer>,
@@ -340,6 +345,7 @@ impl MediaWindow {
             question: None,
             deletion: None,
             saving: None,
+            printing: None,
             editing: None,
             offer: None,
             notice: cx.new(|_| FileNotice::default()),
@@ -532,6 +538,9 @@ impl MediaWindow {
         if self.question.is_none() {
             if let Some(saving) = &self.saving {
                 return Some(saving.dialog.clone().into_any_element());
+            }
+            if let Some(printing) = &self.printing {
+                return Some(printing.dialog.clone().into_any_element());
             }
             if let Some(leaving) = self.leaving_dialog(cx) {
                 return Some(leaving.into_any_element());
@@ -983,7 +992,8 @@ impl MediaWindow {
 
     /// Goes that many files further on in the folder, or back.
     pub fn browse(&mut self, steps: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving.is_some() || self.deletion.as_ref().is_some_and(Deletion::is_working) {
+        let is_busy = self.saving.is_some() || self.printing.is_some();
+        if is_busy || self.deletion.as_ref().is_some_and(Deletion::is_working) {
             return;
         }
         if self.editing.is_some() {
@@ -1287,6 +1297,7 @@ impl Render for MediaWindow {
             edits,
             can_show: self.can_show(),
             can_save: matches!(file.view, View::Image(_) | View::Opening),
+            can_print: matches!(file.view, View::Image(_)),
             unseen: false,
         };
         let title = TitleBar::new(name).actions(acts.bar(window, cx));
@@ -1353,6 +1364,7 @@ impl MediaWindow {
                     .on_action(cx.listener(Self::copy_file))
                     .on_action(cx.listener(Self::delete_file))
                     .on_action(cx.listener(Self::save_as))
+                    .on_action(cx.listener(Self::print_file))
                     .on_action(cx.listener(Self::edit_file))
                     .on_action(cx.listener(Self::show_in_folder))
             })
@@ -1404,6 +1416,8 @@ mod folder_tests;
 mod info_tests;
 #[cfg(test)]
 mod offer_tests;
+#[cfg(test)]
+mod print_tests;
 #[cfg(test)]
 mod save_tests;
 #[cfg(test)]

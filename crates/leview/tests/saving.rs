@@ -52,7 +52,7 @@ impl Original {
             picture: Arc::new(wait(self.worker.picture(None)).unwrap()),
             edit: EditDoc::default(),
             options: options(format, size),
-            metadata: wait(self.worker.export_metadata(size)).unwrap(),
+            metadata: wait(self.worker.export_metadata(size, false)).unwrap(),
         }
     }
 

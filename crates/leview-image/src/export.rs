@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{PixelType, ResizeOptions, Resizer};
+use leview_core::edit::EditDoc;
 use leview_core::ipc::{
     Block, Edits, ExportCommand, ExportEvent, ExportMetadata, Exported, HandleValue, Outcome,
     Reply, Request, read_message, write_message,
@@ -146,6 +147,29 @@ fn export(
     }
 }
 
+/// What the user has done to a picture, ready to be drawn. The letters come with it, because there may be no fonts here.
+pub(crate) fn receive_edits(edit: Block, fonts: Vec<Block>) -> Result<(EditDoc, Over), Error> {
+    let receive = |Block { section, length }| Lent::receive(section, length);
+    // First, so that all of them close whatever happens.
+    let fonts: Vec<_> = fonts.into_iter().map(receive).collect();
+    let edit = receive(edit)?;
+    let Edits { doc, lettering } = serde_json::from_slice(edit.bytes())
+        .map_err(|error| failure(ErrorKind::Internal, error))?;
+    let fonts = fonts.into_iter().collect::<io::Result<Vec<_>>>()?;
+    let mut texts: HashMap<_, _> = lettering.texts.into_iter().collect();
+    // Without texts, DirectWrite is not needed.
+    let fonts = (!texts.is_empty())
+        .then(|| OwnFonts::lent(&fonts, &lettering.faces))
+        .transpose()?;
+    let over = Over::new(&doc.objects, |object, _| {
+        let letters = fonts.as_ref().zip(texts.remove(&object.id));
+        let (fonts, runs) =
+            letters.ok_or_else(|| failure(ErrorKind::Internal, "letters are missing"))?;
+        Ok(Arc::new(fonts.letters(runs)?))
+    })?;
+    Ok((doc, over))
+}
+
 /// All of an edited picture, with its own size.
 fn draw(
     lent: &Lent,
@@ -154,26 +178,7 @@ fn draw(
     fonts: Vec<Block>,
     tell: &dyn Fn(f32),
 ) -> Result<(Vec<u8>, Size), Error> {
-    let receive = |Block { section, length }| Lent::receive(section, length);
-    // First, so that all of them close whatever happens.
-    let fonts: Vec<_> = fonts.into_iter().map(receive).collect();
-    let edit = receive(edit)?;
-    let Edits { doc, lettering } = serde_json::from_slice(edit.bytes())
-        .map_err(|error| failure(ErrorKind::Internal, error))?;
-    let over = {
-        let fonts = fonts.into_iter().collect::<io::Result<Vec<_>>>()?;
-        let mut texts: HashMap<_, _> = lettering.texts.into_iter().collect();
-        // Without texts, DirectWrite is not needed.
-        let fonts = (!texts.is_empty())
-            .then(|| OwnFonts::lent(&fonts, &lettering.faces))
-            .transpose()?;
-        Over::new(&doc.objects, |object, _| {
-            let letters = fonts.as_ref().zip(texts.remove(&object.id));
-            let (fonts, runs) =
-                letters.ok_or_else(|| failure(ErrorKind::Internal, "letters are missing"))?;
-            Ok(Arc::new(fonts.letters(runs)?))
-        })?
-    };
+    let (doc, over) = receive_edits(edit, fonts)?;
     let is_transparent = Pixels::new(size, lent.bytes())?.is_transparent();
     let source = Source::new(lent.bytes(), size, is_transparent)?;
     let new = doc.size(size);

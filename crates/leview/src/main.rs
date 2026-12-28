@@ -15,6 +15,8 @@ mod media_worker;
 mod opening;
 mod player;
 mod preferences;
+mod print;
+mod printing;
 mod saving;
 mod ui;
 mod viewer;
@@ -77,6 +79,15 @@ fn work(kind: &OsString, trace: Option<&OsString>) -> anyhow::Result<()> {
         Some("export") => {
             confined("export", trace);
             leview_image::run_export().map_err(Error::from)
+        }
+        // It runs as the user: the program of the maker of the printer works in it.
+        Some("print") => {
+            trace::init("print");
+            trace::event("process_start");
+            // For it, the number is that of the handle for its messages.
+            let messages = trace.and_then(|number| number.to_str()?.parse().ok());
+            let messages = messages.ok_or_else(|| anyhow::anyhow!("it has nowhere to answer"))?;
+            leview_image::run_print(messages).map_err(Error::from)
         }
         Some("media") => {
             trace::init("media");

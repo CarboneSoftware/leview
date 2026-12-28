@@ -3,13 +3,15 @@ use std::sync::Arc;
 
 use fast_image_resize::images::{Image as Reduced, ImageRef};
 use fast_image_resize::{PixelType, Resizer};
-use leview_core::edit::{Adjust, Crop, Figure, Geometry, Kind, Object, Shape, Stroke, Text};
+use leview_core::edit::{
+    Adjust, Crop, Figure, Geometry, Kind, Object, Pixelate, Shape, Stroke, Text,
+};
 use leview_win::fonts::Fonts;
 
 use super::*;
 
 /// A picture in which every pixel is different from those next to it, but not by much.
-fn smooth([width, height]: Size) -> Vec<u8> {
+pub(super) fn smooth([width, height]: Size) -> Vec<u8> {
     let wave =
         |at: u32, length: f64| ((f64::from(at) / length).sin() * 110.0 + 128.0).round() as u8;
     (0..height)
@@ -27,7 +29,7 @@ fn sharp([width, height]: Size) -> Vec<u8> {
         .collect()
 }
 
-fn geometry(turns: i8, is_flipped: bool, tilt: i16, crop: Option<Crop>) -> EditDoc {
+pub(super) fn geometry(turns: i8, is_flipped: bool, tilt: i16, crop: Option<Crop>) -> EditDoc {
     let mut geometry = Geometry::default();
     geometry.turn(turns);
     if is_flipped {
@@ -42,41 +44,37 @@ fn geometry(turns: i8, is_flipped: bool, tilt: i16, crop: Option<Crop>) -> EditD
 }
 
 /// What the tests need of what is over the picture.
-fn over(doc: &EditDoc) -> Over {
+pub(super) fn over(doc: &EditDoc) -> Over {
     let fonts = Fonts::new().unwrap();
     let letters = |_: &Object, text: &Text| Ok(Arc::new(fonts.letters(text)?));
     Over::new(&doc.objects, letters).unwrap()
 }
 
 /// As the editor does it: what is under the last object is kept apart.
-fn finished(mixed: &Mixed, doc: &EditDoc) -> Vec<u8> {
+fn finished(source: &Source, mixed: &Mixed, part: &Part, doc: &EditDoc) -> Vec<u8> {
     let mut painter = Painter::new().unwrap();
+    let over = over(doc);
+    let look = Look {
+        geometry: part.geometry,
+        shown: part.shown,
+        adjust: doc.adjust,
+    };
+    let mut mosaics = Mosaics::default();
+    let is_done = mosaics.follow(source, &look, &over, &mut painter, &|| true);
+    assert!(is_done.unwrap());
     let coloured = mixed.with_colours(doc.adjust).unwrap();
-    let below = EditDoc {
-        objects: doc.objects[..doc.objects.len().saturating_sub(1)].to_vec(),
-        ..doc.clone()
-    };
-    let last = EditDoc {
-        objects: doc
-            .objects
-            .iter()
-            .next_back()
-            .cloned()
-            .into_iter()
-            .collect(),
-        ..doc.clone()
-    };
-    let below = coloured.with(&over(&below), &mut painter, &|| true);
-    let all = below.unwrap().unwrap();
-    let all = all.with(&over(&last), &mut painter, &|| true);
+    let (all, last) = (doc.objects.len(), doc.objects.len().saturating_sub(1));
+    let below = coloured.with(&over, 0..last, &mosaics, &mut painter, &|| true);
+    let below = below.unwrap().unwrap();
+    let all = below.with(&over, last..all, &mosaics, &mut painter, &|| true);
     all.unwrap().unwrap().into_bytes()
 }
 
 /// What the editor shows, without the pixels around it.
-fn drawn(source: &Source, doc: &EditDoc, shown: Shown, drawing: Drawing) -> Vec<u8> {
+pub(super) fn drawn(source: &Source, doc: &EditDoc, shown: Shown, drawing: Drawing) -> Vec<u8> {
     let part = exact(doc, shown, drawing);
     let mixed = Mixed::draw(source, &part, &mut Painter::new().unwrap(), &|| true);
-    let bytes = finished(&mixed.unwrap().unwrap(), doc);
+    let bytes = finished(source, &mixed.unwrap().unwrap(), &part, doc);
     let [width, height] = drawing.out;
     self::part(&bytes, width + 2, [1, 1, width, height])
 }
@@ -91,7 +89,7 @@ fn exact(doc: &EditDoc, shown: Shown, drawing: Drawing) -> Part {
 }
 
 /// All of the result with its own size, as it is saved.
-fn saved(source: &Source, doc: &EditDoc) -> (Vec<u8>, Size) {
+pub(super) fn saved(source: &Source, doc: &EditDoc) -> (Vec<u8>, Size) {
     let size = doc.size(source.size());
     let mut canvas = room(size).unwrap();
     let mut painter = Painter::new().unwrap();
@@ -99,14 +97,14 @@ fn saved(source: &Source, doc: &EditDoc) -> (Vec<u8>, Size) {
     (canvas, size)
 }
 
-fn furthest(one: &[u8], other: &[u8]) -> u8 {
+pub(super) fn furthest(one: &[u8], other: &[u8]) -> u8 {
     assert_eq!(one.len(), other.len());
     let far = one.iter().zip(other).map(|(a, b)| a.abs_diff(*b));
     far.max().unwrap_or(0)
 }
 
 /// The rows of a part of a picture.
-fn part(bytes: &[u8], width: u32, [left, top, columns, rows]: [u32; 4]) -> Vec<u8> {
+pub(super) fn part(bytes: &[u8], width: u32, [left, top, columns, rows]: [u32; 4]) -> Vec<u8> {
     let row = |y: u32| (y * width + left) as usize * PIXEL_BYTES;
     (top..top + rows)
         .flat_map(|y| &bytes[row(y)..][..columns as usize * PIXEL_BYTES])
@@ -310,7 +308,7 @@ fn a_rough_drawing_is_the_same_picture() {
     let mut painter = Painter::new().unwrap();
     let mut draw = |part: &Part| {
         let mixed = Mixed::draw(&source, part, &mut painter, &|| true).unwrap();
-        finished(&mixed.unwrap(), &EditDoc::default())
+        finished(&source, &mixed.unwrap(), part, &EditDoc::default())
     };
     let is_rough = true;
     let (one, other) = (draw(&part), draw(&Part { is_rough, ..part }));
@@ -357,7 +355,7 @@ fn other_colours_need_no_other_drawing() {
     let mixed = mixed.unwrap();
     for contrast in [-60, 0, 80] {
         doc.adjust.contrast = contrast;
-        let bytes = finished(&mixed, &doc);
+        let bytes = finished(&source, &mixed, &part, &doc);
         let inside = self::part(&bytes, whole[0] + 2, [1, 1, whole[0], whole[1]]);
         assert!(inside == saved(&source, &doc).0, "{contrast}");
     }
@@ -466,7 +464,7 @@ fn the_edges_are_repeated_around_it() {
     let mut painter = Painter::new().unwrap();
     let part_of_it = exact(&doc, Shown::Result, drawing);
     let mixed = Mixed::draw(&source, &part_of_it, &mut painter, &|| true).unwrap();
-    let bordered = finished(&mixed.unwrap(), &doc);
+    let bordered = finished(&source, &mixed.unwrap(), &part_of_it, &doc);
     let [width, height] = drawing.out;
     let row = width + 2;
     assert_eq!(bordered.len(), picture::byte_length([row, height + 2]));
@@ -524,6 +522,13 @@ fn put_objects(doc: &mut EditDoc, picture: Size, at: [f64; 2]) {
             thickness: 14,
         })
     };
+    let area = |ends, strength| {
+        Kind::Pixelate(Pixelate {
+            ends,
+            strength,
+            seed: 3,
+        })
+    };
     let points = (0..300_u16).map(|at| {
         let at = f32::from(at) / 20.0;
         [at * 40.0 - 300.0, at.sin() * 150.0]
@@ -553,6 +558,9 @@ fn put_objects(doc: &mut EditDoc, picture: Size, at: [f64; 2]) {
             opacity: 90,
             thickness: 9,
         }),
+        // Over another one, and with a text over both.
+        area([[-280.0, -120.0], [200.0, 140.0]], 1),
+        area([[60.5, -60.25], [330.0, 230.0]], 14),
         Kind::Text(Text {
             content: "Ñandú, ¿qué tal? 🙂\nprimera mañana".to_owned(),
             font: "Georgia".to_owned(),
@@ -619,7 +627,7 @@ fn what_is_over_a_part_is_as_in_the_same_part_of_the_file() {
 }
 
 /// The colour of the middle of a small part.
-fn colour_at(pixels: &[u8], [width, _]: Size, [x, y]: [f64; 2]) -> [u8; 4] {
+pub(super) fn colour_at(pixels: &[u8], [width, _]: Size, [x, y]: [f64; 2]) -> [u8; 4] {
     let at = (y as usize * width as usize + x as usize) * PIXEL_BYTES;
     pixels[at..at + 4].try_into().unwrap()
 }
@@ -776,7 +784,7 @@ fn speed() {
                     let mixed = Mixed::draw(&source, &part, &mut painter, &|| true).unwrap();
                     times.push(start.elapsed().as_millis());
                     let start = std::time::Instant::now();
-                    finished(&mixed.unwrap(), &doc);
+                    finished(&source, &mixed.unwrap(), &part, &doc);
                     colours.push(start.elapsed().as_millis());
                 }
                 println!(
@@ -785,5 +793,59 @@ fn speed() {
                 );
             }
         }
+    }
+}
+
+/// To print it, a picture is drawn in bands. Nobody can see where one ends.
+#[test]
+fn some_rows_are_as_in_all_of_it() {
+    let size = [900, 1300];
+    let source = Source::new(smooth(size), size, false)
+        .unwrap()
+        .with_smaller()
+        .unwrap();
+    for (tilt, out) in [
+        (0, None),
+        (40, None),
+        (0, Some([500, 723])),
+        (40, Some([1300, 1880])),
+    ] {
+        let mut doc = geometry(1, true, tilt, None);
+        doc.adjust.contrast = 30;
+        put_objects(&mut doc, size, [450.0, 600.0]);
+        let whole = doc.size(size);
+        // Not from its corner.
+        let region = [3, 7, whole[0] - 3, whole[1] - 7];
+        let out = out.unwrap_or([region[2], region[3]]);
+        let drawing = Drawing { region, out };
+        let all = drawn(&source, &doc, Shown::Result, drawing);
+        let part = exact(&doc, Shown::Result, drawing);
+        let look = Look {
+            geometry: doc.geometry,
+            shown: Shown::Result,
+            adjust: doc.adjust,
+        };
+        let (over, mut painter) = (over(&doc), Painter::new().unwrap());
+        let mut mosaics = Mosaics::default();
+        let is_done = mosaics.follow(&source, &look, &over, &mut painter, &|| true);
+        assert!(is_done.unwrap());
+        let mut bands = Vec::new();
+        for start in (0..out[1]).step_by(300) {
+            let rows = start..(start + 300).min(out[1]);
+            let mut band = vec![7; picture::byte_length([out[0], rows.len() as u32])];
+            let done = compose_rows(
+                &source,
+                (&part, doc.adjust),
+                rows,
+                &over,
+                &mosaics,
+                &mut painter,
+                &mut band,
+                &|| true,
+            );
+            assert!(done.unwrap());
+            bands.extend(band);
+        }
+        assert!(bands == all, "{tilt} {out:?}");
     }
 }

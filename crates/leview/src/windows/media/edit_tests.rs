@@ -276,6 +276,17 @@ impl Editor<'_> {
         })
     }
 
+    /// The images that are opened from now on say that they have so many hundredths of dots per inch.
+    pub(super) fn set_density(&mut self, density: Option<[u32; 2]>) {
+        self.images.lock().unwrap().density = density;
+    }
+
+    /// Whether the last metadata that was asked for is that of a picture with something hidden.
+    pub(super) fn asks_to_hide(&mut self) -> bool {
+        self.cx.run_until_parked();
+        self.images.lock().unwrap().hides
+    }
+
     /// Whether something would be lost.
     pub(super) fn has_edits(&mut self) -> bool {
         self.cx.run_until_parked();

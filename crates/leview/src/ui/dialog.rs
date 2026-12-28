@@ -67,6 +67,8 @@ pub struct Dialog {
     notes: Option<(SharedString, Vec<AnyElement>)>,
     /// What goes just over the buttons.
     foot: Option<AnyElement>,
+    /// What is at the left of all the rest, with the width that the rest has then and the least height of both.
+    beside: Option<(AnyElement, [f32; 2])>,
     on_accept: Handler,
     on_cancel: Handler,
 }
@@ -99,6 +101,7 @@ impl Dialog {
             is_form: false,
             notes: None,
             foot: None,
+            beside: None,
             on_accept: std::rc::Rc::new(on_accept),
             on_cancel: std::rc::Rc::new(on_cancel),
         }
@@ -182,6 +185,12 @@ impl Dialog {
         self
     }
 
+    /// Something to look at, at the left of all the rest or, without room for both, over it.
+    pub fn beside(mut self, picture: impl IntoElement, width: f32, height: f32) -> Self {
+        self.beside = Some((picture.into_any_element(), [width, height]));
+        self
+    }
+
     /// What goes just over the buttons, always in sight.
     pub fn foot(mut self, foot: impl IntoElement) -> Self {
         self.foot = Some(foot.into_any_element());
@@ -224,6 +233,7 @@ impl RenderOnce for Dialog {
             is_form,
             notes,
             foot,
+            beside,
             on_accept,
             on_cancel,
         } = self;
@@ -316,7 +326,6 @@ impl RenderOnce for Dialog {
                 move_focus(&previous, false, window, cx);
             })
             .flex()
-            .flex_col()
             .map(|dialog| {
                 if is_narrow {
                     dialog.w_full()
@@ -332,27 +341,69 @@ impl RenderOnce for Dialog {
             .rounded(px(radius::PANEL))
             .shadow(theme.shadow())
             .text(BODY)
-            .text_color(colours.text)
-            .child(body)
-            .children(notes)
-            .children(foot.map(|foot| {
-                let area = div().flex_none().px(px(space::S24)).pb(px(space::S16));
-                area.child(foot)
-            }))
-            .child(
-                div()
+            .text_color(colours.text);
+        let foot = foot.map(|foot| {
+            let area = div().flex_none().px(px(space::S24)).pb(px(space::S16));
+            area.child(foot)
+        });
+        let buttons = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .justify_end()
+            .gap(px(space::S8))
+            .pt(px(space::S8))
+            .px(px(space::S24))
+            .pb(px(space::S24))
+            .children(aside.map(|aside| div().mr_auto().child(aside)))
+            .children(other)
+            .child(accept);
+        let dialog = match beside {
+            None => dialog
+                .flex_col()
+                .child(body)
+                .children(notes)
+                .children(foot)
+                .child(buttons),
+            Some((picture, [least_width, least_height])) => {
+                let window = window.viewport_size();
+                // Without room for a picture as wide as the rest, it goes over it.
+                let is_low = window.width < px(2.0 * (least_width + space::S16));
+                let most = window.height - px(size::TITLE_BAR + 2.0 * space::S16);
+                let picture = div()
                     .flex()
-                    .flex_none()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap(px(space::S8))
-                    .pt(px(space::S8))
-                    .px(px(space::S24))
-                    .pb(px(space::S24))
-                    .children(aside.map(|aside| div().mr_auto().child(aside)))
-                    .children(other)
-                    .child(accept),
-            );
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .bg(colours.stage)
+                    .p(px(space::S24))
+                    .child(picture);
+                let rest = div()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(body)
+                    .children(notes)
+                    // The buttons are at the bottom also when there is little to say.
+                    .child(div().flex_1())
+                    .children(foot)
+                    .child(buttons);
+                // Inside the edge of the dialog.
+                let corner = px(radius::PANEL - 1.0);
+                if is_low {
+                    let picture = picture.flex_none().rounded_t(corner);
+                    dialog.flex_col().child(picture).child(rest)
+                } else {
+                    let rest = rest
+                        .flex_none()
+                        .w(px(least_width))
+                        .min_h(px(least_height).min(most))
+                        .max_h(most);
+                    let picture = picture.flex_1().min_w_0().rounded_l(corner);
+                    dialog.child(picture).child(rest)
+                }
+            }
+        };
         div()
             .absolute()
             .inset_0()

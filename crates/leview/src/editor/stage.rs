@@ -4,12 +4,12 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, Bounds, ContentMask, Context, CursorStyle, DispatchPhase, FocusHandle, HitboxBehavior,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Rgba, Role, ScrollEvent,
-    StatefulInteractiveElement, Styled, Window, canvas, div, fill, px,
+    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Rgba, Role,
+    ScrollEvent, StatefulInteractiveElement, Styled, Window, canvas, div, fill, px,
 };
-use leview_core::edit::{Crop, Handle, Object};
-use leview_core::viewport::ZOOM_STEP;
+use leview_core::edit::{Crop, Handle, Object, uncovered};
+use leview_core::viewport::{Viewport, ZOOM_STEP};
 
 use super::selection::{Grip, paint_inks, ring};
 use super::session::{Session, Tool};
@@ -163,12 +163,14 @@ impl ImageEditor {
     fn take_picture(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.viewport.is_cut() {
             self.drag = Some(Drag::Picture(at));
+            self.pointer = at;
             cx.notify();
         }
     }
 
     fn take_frame(&mut self, handle: Handle, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.session.settle();
+        self.pointer = at;
         self.drag = Some(Drag::Frame {
             handle,
             start: self.session.frame(),
@@ -183,20 +185,41 @@ impl ImageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.pressed_button.is_none() {
+            self.let_go(window, cx);
+        } else {
+            self.drag_to(event.position, event.modifiers, window, cx);
+        }
+    }
+
+    /// The button goes up. The last movement may not have arrived, so what is taken goes first to where that happens.
+    fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Without any movement it is only a click.
+        if event.position != self.pointer {
+            self.drag_to(event.position, event.modifiers, window, cx);
+        }
+        self.let_go(window, cx);
+    }
+
+    fn drag_to(
+        &mut self,
+        at: Point<Pixels>,
+        keys: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(drag) = self.drag.clone() else {
             return;
         };
-        if event.pressed_button.is_none() {
-            return self.let_go(window, cx);
-        }
+        self.pointer = at;
         let scale = window.scale_factor();
         let far = |from: Point<Pixels>| {
-            let by = event.position - from;
+            let by = at - from;
             [by.x, by.y].map(|side| f64::from(f32::from(side) * scale))
         };
         match drag {
             Drag::Picture(from) => {
-                self.drag = Some(Drag::Picture(event.position));
+                self.drag = Some(Drag::Picture(at));
                 if self.viewport.pan(far(from)) {
                     cx.notify();
                 }
@@ -209,7 +232,7 @@ impl ImageEditor {
                 let by = far(from).map(|side| side / self.viewport.zoom());
                 self.act(|session| session.pull(start, handle, by), cx);
             }
-            drag => self.drag_object(drag, event.position, event.modifiers, window, cx),
+            drag => self.drag_object(drag, at, keys, window, cx),
         }
     }
 
@@ -291,6 +314,7 @@ impl ImageEditor {
                 pixels: layer.pixels.clone(),
                 place: view.place(layer.drawing),
                 out: layer.drawing.out,
+                covers: self.covers(layer, view),
             }
         };
         let detail = self.detail.as_ref();
@@ -307,6 +331,19 @@ impl ImageEditor {
             detail: detail.map(painted),
             is_transparent: self.info.has_alpha,
         }
+    }
+
+    /// What a drawing of before shows and a hidden area has to cover now. Until the new one is there, nobody can read it.
+    pub(super) fn covers(&self, layer: &Layer, view: &Viewport) -> Vec<[[f64; 2]; 4]> {
+        let (doc, shown) = &layer.look;
+        let place = shown.of(&doc.geometry, [self.info.width, self.info.height]);
+        // A pixel of the screen, so that nothing is seen at the edges.
+        let covers = uncovered(self.session.objects(), &doc.objects, 1.0 / view.zoom());
+        let on_stage = |corner| view.on_stage(place.affine.apply(corner));
+        covers
+            .into_iter()
+            .map(|corners| corners.map(on_stage))
+            .collect()
     }
 
     /// The lines over the picture, each one with its colour. In real pixels of the stage.
@@ -416,10 +453,13 @@ impl ImageEditor {
                         });
                     }
                 });
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture {
+                        let event = event.clone();
                         let _ = this.update(cx, |this, cx| {
-                            this.in_turn(false, window, cx, Self::let_go);
+                            this.in_turn(false, window, cx, move |this, window, cx| {
+                                this.release(&event, window, cx);
+                            });
                         });
                     }
                 });

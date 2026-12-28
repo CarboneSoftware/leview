@@ -19,7 +19,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 11 Save, convert and resize | done | pass | pass | review: general only; 3 review rounds (2 fixes), then a review of the fix of the dialogs, whose blocking finding was fixed without another review; 2 test rounds (1 fix). A 12-megapixel photo is saved in 0.35 s (JPEG), 1.3 s (WebP) and about 2 s (PNG, TIFF). Bench: image 389 ms closed, 354 ms with a window open, 160 MB. Whole end-to-end suite 95 of 96 in 22 min 45 s; the failure was fixed, and afterwards only the tests that open dialogs ran, 39 of 39 |
 | 12 Image editor | done | pass | pass | review: general, performance; 2 review rounds (1 fix), then three small display fixes without a new review; 1 test round, no criterion failed. `bench edit`: slowest of 1,040 slider changes 70 ms, and 75 ms when the tester repeated it; limited to 4 cores, 81 ms, before the last three fixes. Bench: image 385 ms closed, 360 ms with a window open, 160 MB, also before them. Whole end-to-end suite 115 of 115 in about 25 min |
 | 13 Draw, text and shapes | done | pass | pass | review: general only; 4 review rounds (3 fixes; the user authorised the third); 1 test round, no criterion failed. `bench edit`: slowest stroke 70 ms, slowest slider change 94 ms, not repeated after the last fixes. From here on the user wants only the tests relevant to each phase: draw_image 10 of 10, edit_image 19 of 19, 2 of settings and 3 of save_image. The whole end-to-end suite did not run |
-| 14 Pixelate and print | pending | — | — | |
+| 14 Pixelate and print | done | pass | pass | review: general only; 4 reviews, none with blocking findings, and the last small fixes (end of a drag, coarse tone, texts of the waiting printer) without a new review; 2 test rounds (1 fix). Only the relevant end-to-end tests ran; on the final code pixelate_print 7 of 7, draw_image 10 of 10 and 4 of edit_image. A real printer was never used: this computer only has Microsoft Print to PDF |
 | 15 Player extras | pending | — | — | |
 | 16 Timeline preview, resume and frames | pending | — | — | |
 | 17 Trim, rotate and mute a video | pending | — | — | |
@@ -171,6 +171,16 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 13: thickness goes from 1 to 50 px, opacity from 10 to 100 %, and letters from 4 to 2000 px. Fonts with a face made of several files are not offered; this computer has none.
 - 13: after a cancelled save the text is selected, not in writing mode. Pressing the square of the colour picker with the pointer no longer leaves the focus on it, also in Settings.
 - 13: `serde_json` has the feature `float_roundtrip`. The comparison of every font in the sandbox takes 4 minutes, so it is an ignored test (`every_font_is_drawn_in_the_sandbox_as_outside`); it passed with 137 fonts.
+- 14: the user decided on 2026-12-28 that the blocks of a hidden area are invented, because a mosaic of averages could be read, first with 8 blocks along the shorter side and then with 4. Section 4 of the architecture says so; the risk notes of the phase document are out of date.
+- 14: what comes from the content is one coarse colour (median of the light in 9 steps, and the tint in steps of 32) and one of 3 kinds of variation. The rest comes from a 32-bit seed stored in the object. Strength goes from 1 to 20 and gives 16 to 2 blocks along the shorter side, never under 8 px. Blocks are always opaque; with fewer than 64 visible pixels they are grey. A hidden area has no handle to turn it.
+- 14: until a new drawing arrives, what an old one still shows of a hidden area is covered with grey.
+- 14: with a hidden area, saving also drops MakerNote, long values of EXIF, XMP, PNG texts and IPTC that are not plain text, and the named streams of a replaced file, except the Internet mark. If a stream stays, the notice says so.
+- 14: the user decided on 2026-12-27 that printing runs in a process of its own, outside the sandbox. Decision 0002 and sections 1, 5 and 5.3 of the architecture say so. As every worker, it cannot start other programs, so a driver that opens one of its maker will fail to.
+- 14: the window of a driver belongs to an invisible window of the worker, so that Windows never disables one of Leview or of another program. If the user is in another program, the printer waits until they come back. New button "Show" ("Mostrar").
+- 14: one job at a time for each printer. A job whose worker crashed or was ended is taken out of the queue of Windows, only if its number, printer and title are the same.
+- 14: `ImageInfo` has `density`; what JPEG, PNG or BMP say goes before EXIF. Fit to page leaves 8 mm of white; actual size uses all that the printer reaches. The first orientation follows the picture. Copies go from 1 to 99.
+- 14: the doubles for printers are in `leview`, not in `leview-win`. Variables LEVIEW_TRIAL_PRINTER and LEVIEW_TRIAL_NOISE exist only in debug builds. New sample `plate.jpg` (samples version 17).
+- 14: every drag of the editor and of the colour picker ends where the button goes up, also if the last movement does not arrive.
 
 ## Non-blocking review notes
 
@@ -243,4 +253,10 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 13 (test): cosmetic: the caret covers part of the last letter at low zoom; a sliver of the chosen swatch shows beside the open font list; in a very small window the handles almost cover a short text.
 - 13 (test): the handles of objects are not in UI Automation, as those of the crop frame.
 - 13 (test): not checked: input methods and the emoji panel of Windows, other scales than 175 %, dark theme in a narrow window, the focus after "Stay" in a real window (it has interface tests), a font on a slow disk, and the first version of Windows 11, which draws flat emoji.
+- 14: before the first public release, print on paper with a real printer: margins, copies, offline, paused or without paper, a network one, and a driver of another maker, which may need to open its own program.
+- 14: the tone of a hidden area can still split candidate texts in two groups in a noisy photo, or if the letters cover about half of the area.
+- 14: with five very large hidden areas that overlap, or four in a picture of 192 megapixels, and an angle, moving one takes 110 to 178 ms.
+- 14: selecting text in text fields and in the information panel, and moving the picture in the viewer, still ignore the position where the button goes up.
+- 14: if a process ends inside `StartDocW`, or if a shared printer changes its name or title, the job stays in the queue of Windows.
+- 14 (test): not checked: a person reading the hidden areas (a model did it), a driver that hangs with its window open, closing with unsaved edits while the printer asks, and printing near 268 megapixels.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

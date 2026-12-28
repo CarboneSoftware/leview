@@ -45,6 +45,8 @@ pub struct ColourPicker {
     code: Entity<TextField>,
     focus: FocusHandle,
     dragging: bool,
+    /// Where the pointer was the last time that it chose a colour.
+    pointer: Point<Pixels>,
     /// The user is writing a code.
     is_writing: bool,
     /// Whether one part is under the other. Without it, only if the window is narrow.
@@ -74,6 +76,7 @@ impl ColourPicker {
                 code,
                 focus: cx.focus_handle().tab_stop(true),
                 dragging: false,
+                pointer: Point::default(),
                 is_writing: false,
                 is_stacked: None,
             }
@@ -122,6 +125,7 @@ impl ColourPicker {
     }
 
     fn choose_at(&mut self, at: Point<Pixels>, square: Bounds<Pixels>, cx: &mut Context<Self>) {
+        self.pointer = at;
         let part = |from: Pixels, whole: Pixels| f64::from((from / whole).clamp(0.0, 1.0));
         let chosen = Hsv {
             saturation: part(at.x - square.left(), square.size.width),
@@ -247,7 +251,13 @@ impl ColourPicker {
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                        let _ = this.update(cx, |this, _| this.dragging = false);
+                        let _ = this.update(cx, |this, cx| {
+                            // The last movement may not have arrived.
+                            if this.dragging && event.position != this.pointer {
+                                this.choose_at(event.position, bounds, cx);
+                            }
+                            this.dragging = false;
+                        });
                     }
                 });
             },
@@ -406,6 +416,10 @@ mod tests {
         assert_eq!(Hsv::from_rgb(picked).brightness, 1.0);
         cx.simulate_mouse_move(square.center(), None, Modifiers::default());
         assert_eq!(state(&form, cx).0, picked, "nothing is pressed");
+        // The last movement does not arrive.
+        cx.simulate_mouse_down(square.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(corner, MouseButton::Left, Modifiers::default());
+        assert_eq!(state(&form, cx).0, picked);
 
         let rail = cx.debug_bounds("colour-hue").unwrap();
         let third = point(rail.left() + rail.size.width / 3.0, rail.center().y);

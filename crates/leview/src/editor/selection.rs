@@ -1,7 +1,7 @@
-//! What the pointer and the keyboard do to the strokes, texts and shapes, and what is drawn around the one that is selected
-//! (FR-11/AC-4). Design: `image-editor-selected-*` and `image-editor-text-*`.
+//! What the pointer and the keyboard do to the strokes, texts, shapes and hidden areas, and what is drawn around the one that is selected
+//! (FR-11/AC-4). Design: `image-editor-selected-*`, `image-editor-text-*` and `image-editor-pixelate-*`.
 //!
-//! A click selects what is seen there, with any of the three tools. Dragging the selected one moves it. Dragging from
+//! A click selects what is seen there, with any of their tools. Dragging the selected one moves it. Dragging from
 //! anywhere else draws another one, also over the others.
 
 use gpui::{
@@ -108,6 +108,16 @@ pub(super) fn name_of(kind: &Kind) -> &'static str {
         Kind::Stroke(_) => "edit-stroke",
         Kind::Text(_) => "edit-text",
         Kind::Shape(shape) => figure_name(shape.figure),
+        Kind::Pixelate(_) => "edit-area",
+    }
+}
+
+/// The key of what its keys do.
+pub(super) fn help_of(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Pixelate(_) => "edit-area-help",
+        kind if kind.has_ends() => "edit-line-help",
+        _ => "edit-object-help",
     }
 }
 
@@ -247,6 +257,7 @@ impl ImageEditor {
                     1 => {
                         self.put_cursor(inside, event.modifiers.shift, window, cx);
                         self.drag = Some(Drag::Letters);
+                        self.pointer = event.position;
                     }
                     clicks => self.select_around(inside, clicks == 2, window, cx),
                 }
@@ -275,6 +286,7 @@ impl ImageEditor {
             return self.take_object(Grip::Body, object, event.position, window, cx);
         }
         if self.session.tool() != Tool::Text {
+            self.pointer = event.position;
             self.drag = Some(Drag::Press {
                 from: event.position,
                 there: there.map(|object| object.id),
@@ -307,6 +319,7 @@ impl ImageEditor {
         cx: &mut Context<Self>,
     ) {
         self.session.settle();
+        self.pointer = from;
         self.drag = Some(Drag::Object {
             grip,
             start,
@@ -340,10 +353,10 @@ impl ImageEditor {
                 let mut id = 0;
                 self.act(
                     |session| {
-                        id = if session.tool() == Tool::Draw {
-                            session.begin_stroke(from)
-                        } else {
-                            session.begin_shape(from)
+                        id = match session.tool() {
+                            Tool::Draw => session.begin_stroke(from),
+                            Tool::Pixelate => session.begin_area(from),
+                            _ => session.begin_shape(from),
                         };
                         session.draw_to(id, to, step, keys.shift);
                     },
@@ -422,14 +435,14 @@ impl ImageEditor {
             }
             // The next stroke may begin over this one, and so it is not selected.
             Drag::New { id, .. } => {
-                let id = (self.session.tool() == Tool::Shapes).then_some(id);
+                let id = (self.session.tool() != Tool::Draw).then_some(id);
                 self.select(id, window, cx);
             }
             _ => {}
         }
     }
 
-    /// Shift goes down or up while a shape is drawn.
+    /// Shift goes down or up while a shape or an area is drawn.
     pub(super) fn change_keys(
         &mut self,
         event: &ModifiersChangedEvent,
@@ -437,7 +450,7 @@ impl ImageEditor {
         cx: &mut Context<Self>,
     ) {
         if let Some(Drag::New { id, last }) = self.drag
-            && self.session.tool() == Tool::Shapes
+            && matches!(self.session.tool(), Tool::Shapes | Tool::Pixelate)
         {
             let drag = Drag::New { id, last };
             self.drag_object(drag, last, event.modifiers, window, cx);
@@ -462,14 +475,18 @@ impl ImageEditor {
                 let text = self.session.new_text(middle);
                 self.begin_typing(text, None, window, cx);
             }
-            Tool::Shapes => {
+            tool @ (Tool::Shapes | Tool::Pixelate) => {
                 let stage = self.viewport.stage().map(f64::from);
                 let half = stage[0].min(stage[1]) * NEW_PART / 2.0 / self.viewport.zoom();
                 let ends = [-half, half].map(|by| [middle[0] + by * 1.5, middle[1] + by]);
                 let mut id = 0;
                 self.act(
                     |session| {
-                        id = session.begin_shape(ends[0]);
+                        id = if tool == Tool::Pixelate {
+                            session.begin_area(ends[0])
+                        } else {
+                            session.begin_shape(ends[0])
+                        };
                         session.draw_to(id, ends[1], 0.0, false);
                     },
                     cx,
@@ -535,7 +552,7 @@ impl ImageEditor {
         let by = towards.map(|side: f64| side * step.round().max(1.0));
         if keys.alt {
             let angle = (towards[0] * TURN_STEP).to_radians();
-            if angle != 0.0 && !object.kind.has_ends() {
+            if angle != 0.0 && object.kind.can_turn() {
                 self.act(|session| session.turn_object(&object, angle, false), cx);
             }
         } else if keys.shift {
@@ -586,7 +603,7 @@ impl ImageEditor {
             })
             .map(|(id, handle)| (*id, Grip::Side(*handle), at(*handle)))
             .collect();
-        if self.typing.is_none() {
+        if self.typing.is_none() && object.kind.can_turn() {
             let [_, end] = self.turn_line(object, &place, scale);
             grips.push(("object-turn", Grip::Turn, end));
         }
@@ -595,7 +612,11 @@ impl ImageEditor {
 
     /// Where the frame of an object is in its own space.
     fn framed(&self, object: &Object, scale: f64) -> [f64; 4] {
-        let gap = GAP * scale / self.viewport.zoom();
+        // The user has to see exactly what an area hides.
+        let gap = match object.kind {
+            Kind::Pixelate(_) => 0.0,
+            _ => GAP * scale / self.viewport.zoom(),
+        };
         let [left, top, right, bottom] = object.kind.area();
         [left - gap, top - gap, right + gap, bottom + gap]
     }
@@ -650,7 +671,7 @@ impl ImageEditor {
                 [left, top],
             ];
             line(corners.map(|corner| place.apply(corner)).to_vec());
-            if self.typing.is_none() {
+            if self.typing.is_none() && object.kind.can_turn() {
                 line(self.turn_line(object, &place, scale.into()).to_vec());
             }
         }
@@ -777,6 +798,7 @@ impl ImageEditor {
         let help = match self.session.tool() {
             Tool::Text => "edit-new-text-help",
             Tool::Shapes => "edit-new-shape-help",
+            Tool::Pixelate => "edit-new-area-help",
             _ => return None,
         };
         let focus = focus_handle("edit-canvas", TabOrder::Content, window, cx);
@@ -849,11 +871,7 @@ impl ImageEditor {
             .session
             .selected()
             .is_some_and(|one| one.id == object.id);
-        let help = if object.kind.has_ends() {
-            "edit-line-help"
-        } else {
-            "edit-object-help"
-        };
+        let help = help_of(&object.kind);
         let focus = self.objects.get(&object.id).cloned();
         div()
             .absolute()

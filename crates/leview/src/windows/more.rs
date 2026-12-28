@@ -7,7 +7,7 @@ use gpui::{
     px,
 };
 
-use super::media::{CopyFile, DeleteFile, SaveAs, ShowInFolder};
+use super::media::{CopyFile, DeleteFile, PrintFile, SaveAs, ShowInFolder};
 use super::settings;
 use crate::app::OpenFiles;
 use crate::i18n::t;
@@ -21,9 +21,10 @@ const SAVE: &str = "more-save-as";
 const COPY: &str = "more-copy";
 const DELETE: &str = "more-delete";
 const SHOW: &str = "more-show";
+const PRINT: &str = "more-print";
 const SEPARATOR_HEIGHT: f32 = 20.0;
 
-const ENTRIES: [Entry; 8] = [
+const ENTRIES: [Entry; 9] = [
     Entry::Item(Item {
         id: SAVE,
         icon: Icon::SaveAs,
@@ -59,6 +60,13 @@ const ENTRIES: [Entry; 8] = [
         label: "file-show",
         shortcut: None,
         act: |window, cx| window.dispatch_action(Box::new(ShowInFolder), cx),
+    }),
+    Entry::Item(Item {
+        id: PRINT,
+        icon: Icon::Print,
+        label: "menu-print",
+        shortcut: Some("shortcut-print"),
+        act: |window, cx| window.dispatch_action(Box::new(PrintFile), cx),
     }),
     Entry::Separator,
     Entry::Item(Item {
@@ -115,6 +123,8 @@ pub struct Acts<'a> {
     pub can_show: bool,
     /// It is an image, or may turn out to be one.
     pub can_save: bool,
+    /// It is an image, and it is on screen.
+    pub can_print: bool,
     /// The view hides its controls for now.
     pub unseen: bool,
 }
@@ -128,6 +138,9 @@ impl Acts<'_> {
         }
         if !self.can_save {
             left_out.push(SAVE);
+        }
+        if !self.can_print {
+            left_out.push(PRINT);
         }
         if !self.can_show {
             left_out.push(SHOW);

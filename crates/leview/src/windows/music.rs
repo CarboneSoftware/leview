@@ -794,6 +794,7 @@ impl Render for MusicView {
             edits: Edits::Allowed,
             can_show: true,
             can_save: false,
+            can_print: false,
             unseen: false,
         };
         let title = TitleBar::new(file_name(self.queue.current())).actions(acts.bar(window, cx));

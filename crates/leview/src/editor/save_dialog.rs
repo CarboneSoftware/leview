@@ -132,6 +132,8 @@ pub enum SaveEvent {
         is_copy: bool,
         /// The file that was there before, if it could not be deleted.
         leftover: Option<PathBuf>,
+        /// It may still have a small copy of what is hidden.
+        is_exposed: bool,
     },
     /// The save has ended, and the user wanted the window to close.
     CloseWindow,
@@ -351,6 +353,12 @@ impl SaveDialog {
         .detach();
     }
 
+    /// Whether something of the picture is hidden.
+    fn hides(&self) -> bool {
+        let edited = self.subject.edited.as_ref();
+        edited.is_some_and(|edited| edited.doc.hides())
+    }
+
     /// Asks for what has to be known only once.
     fn load(&mut self, cx: &mut Context<Self>) {
         match &self.subject.edited {
@@ -358,7 +366,8 @@ impl SaveDialog {
             None => self.load_picture(cx),
         }
         // Its size hardly changes with that of the picture, so what is lost is known from now on.
-        let metadata = self.subject.images.export_metadata(self.subject.size);
+        let images = &self.subject.images;
+        let metadata = images.export_metadata(self.subject.size, self.hides());
         cx.spawn(async move |this, cx| {
             let metadata = received(metadata.await);
             let _ = this.update(cx, |this, cx| match metadata {
@@ -806,15 +815,29 @@ impl SaveDialog {
             }
         );
         // What happened to the files has to be told, whatever the user wanted.
-        if is_leaving && !matches!(saved, Ok(Saved::Aside { .. })) {
+        let is_news = |saved: &Saved| {
+            matches!(
+                saved,
+                Saved::Aside { .. }
+                    | Saved::Done {
+                        is_exposed: true,
+                        ..
+                    }
+            )
+        };
+        if is_leaving && !saved.as_ref().is_ok_and(is_news) {
             return cx.emit(SaveEvent::CloseWindow);
         }
         let is_copy = target.original.is_some();
         match saved {
-            Ok(Saved::Done { leftover }) => cx.emit(SaveEvent::Saved {
+            Ok(Saved::Done {
+                leftover,
+                is_exposed,
+            }) => cx.emit(SaveEvent::Saved {
                 path: target.path,
                 is_copy,
                 leftover,
+                is_exposed,
             }),
             Ok(Saved::Aside {
                 old,
@@ -970,7 +993,7 @@ async fn order(
     let metadata = match carried {
         Carried::Known(metadata) => metadata,
         Carried::Asked(known, is_edited) => {
-            let asked = received(images.export_metadata(options.size()).await);
+            let asked = received(images.export_metadata(options.size(), edit.hides()).await);
             match (asked, known) {
                 (Ok(metadata), _) | (Err(_), Some(metadata)) => metadata,
                 (Err(error), None) if is_edited => return Err(NoOrder::Metadata(error)),
@@ -1412,11 +1435,11 @@ impl SaveDialog {
     }
 }
 
-fn part() -> Div {
+pub(crate) fn part() -> Div {
     div().flex().flex_col().gap(px(space::S4))
 }
 
-fn caption(text: SharedString, cx: &App) -> Div {
+pub(crate) fn caption(text: SharedString, cx: &App) -> Div {
     div()
         .text(CAPTION)
         .text_color(Theme::of(cx).colours.text_2)
@@ -1424,7 +1447,7 @@ fn caption(text: SharedString, cx: &App) -> Div {
 }
 
 /// Why what is written over it cannot be.
-fn mistake(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn mistake(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement + use<> {
     div()
         .id(id)
         .debug_selector(|| id.to_owned())
@@ -1437,7 +1460,7 @@ fn mistake(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement +
 }
 
 /// Something to know before saving.
-fn hint(id: &'static str, image: Icon, text: SharedString, cx: &App) -> Div {
+pub(crate) fn hint(id: &'static str, image: Icon, text: SharedString, cx: &App) -> Div {
     let colours = Theme::of(cx).colours;
     let tone = if image == Icon::Warning {
         colours.warning
@@ -1615,5 +1638,23 @@ mod tests {
         ] {
             assert_eq!(drive_of(Path::new(path)), drive);
         }
+    }
+
+    /// BR-04: what cannot be deleted beside the new picture is not only written in the trace.
+    #[test]
+    fn a_copy_that_stays_beside_the_picture_is_known() {
+        let folder = leview_win::recycle::TrialFolder::new("save-exposed").unwrap();
+        let path = folder.path().join("a.jpg");
+        let beside = folder.path().join("a.jpg:copy");
+        std::fs::write(&path, "new").unwrap();
+        std::fs::write(&beside, "of the original").unwrap();
+        let mut options = std::fs::OpenOptions::new();
+        // Others can only read it.
+        std::os::windows::fs::OpenOptionsExt::share_mode(options.read(true), 1);
+        let held = options.open(&beside).unwrap();
+        assert!(crate::saving::keeps_copies(&path));
+        drop(held);
+        assert!(!crate::saving::keeps_copies(&path));
+        assert!(!std::fs::exists(beside).unwrap());
     }
 }

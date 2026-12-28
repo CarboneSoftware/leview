@@ -38,7 +38,7 @@ pub(crate) fn open(address: &str) -> io::Result<()> {
 }
 
 /// Runs `work` in a thread of its own where COM is ready, as the shell of Windows wants it.
-pub(crate) fn in_apartment<T: Send + 'static>(
+pub fn in_apartment<T: Send + 'static>(
     work: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
     let thread = thread::Builder::new()

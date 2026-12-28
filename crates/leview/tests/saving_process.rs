@@ -42,7 +42,7 @@ fn a_save_whose_process_is_ended_leaves_nothing() {
         picture: Arc::new(wait(worker.picture(None)).unwrap()),
         edit: EditDoc::default(),
         options,
-        metadata: wait(worker.export_metadata(options.size())).unwrap(),
+        metadata: wait(worker.export_metadata(options.size(), false)).unwrap(),
     };
     let others = children(std::process::id()).unwrap();
     let the_new_one = || {

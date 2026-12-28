@@ -127,6 +127,7 @@ image-percentage = { $percent } %
 
 menu-more = Más
 menu-open = Abrir…
+menu-print = Imprimir…
 menu-settings = Configuración
 
 settings-title = Configuración
@@ -364,13 +365,18 @@ copy-saved = Copia guardada
 copy-saved-leftover = Copia guardada. El archivo que reemplazó no se pudo eliminar y sigue en la carpeta como { $name }.
 original-replaced = Se reemplazó { $name }
 original-replaced-leftover = Se reemplazó { $name }. Su versión anterior no se pudo eliminar y sigue en la carpeta como { $old }.
+saved-exposed = Se guardó { $name }, pero puede tener todavía una copia pequeña de lo que ocultaste, que no se pudo eliminar. Antes de compartirlo, guárdalo con otro nombre.
+# Va después del anterior.
+saved-exposed-leftover = El archivo que reemplazó no se pudo eliminar y sigue en la carpeta como { $name }.
 
 shortcut-save = Ctrl+S
+shortcut-print = Ctrl+P
 
 # Editor de una imagen
 edit-name = Editar
 edit-animated = Las imágenes animadas no se pueden editar
 edit-failed = No se pudo editar { $name }.
+print-failed = No se pudo imprimir { $name }.
 edit-not-drawn = No se pudo mostrar el último cambio. Lo que ves no es lo que se guardaría.
 edit-undo = Deshacer
 edit-redo = Rehacer
@@ -412,6 +418,10 @@ edit-reset-saturation = Restablecer saturación
 edit-draw = Dibujar
 edit-text = Texto
 edit-shapes = Formas
+edit-pixelate = Pixelar
+edit-pixelate-help = Arrastra sobre la zona que quieras ocultar.
+edit-strength = Intensidad
+edit-area = Zona pixelada
 edit-shape = Forma
 edit-rectangle = Rectángulo
 edit-ellipse = Elipse
@@ -452,11 +462,14 @@ edit-ellipse-inside = elipse
 edit-triangle-inside = triángulo
 edit-line-inside = línea
 edit-arrow-inside = flecha
+edit-area-inside = zona
 edit-canvas = Imagen
 edit-new-text-help = Intro escribe un texto en el centro de lo que se ve.
 edit-new-shape-help = Intro pone una forma en el centro de lo que se ve.
+edit-new-area-help = Intro pixela una zona en el centro de lo que se ve.
 edit-object-help = Las flechas lo mueven. Con Mayús cambian su tamaño y con Alt lo giran. Supr lo elimina.
 edit-line-help = Las flechas la mueven. Con Mayús mueven su extremo. Supr la elimina.
+edit-area-help = Las flechas la mueven. Con Mayús cambian su tamaño. Supr la elimina.
 edit-leave-title = ¿Guardar los cambios?
 edit-leave-text = { $name } tiene cambios sin guardar.
 edit-leave-stay = Quedarse
@@ -465,3 +478,42 @@ edit-leave-save = Guardar…
 shortcut-edit = E
 shortcut-undo = Ctrl+Z
 shortcut-redo = Ctrl+Y
+
+# Impresión. Los nombres de las impresoras son los de Windows.
+print-title = Imprimir
+print-preview = Vista previa
+print-printer = Impresora
+print-copies = Copias
+print-copies-wrong = Escribe un número del 1 al { $most }.
+print-orientation = Orientación
+print-portrait = Vertical
+print-landscape = Horizontal
+print-size = Tamaño
+print-fit = Ajustar a la página
+print-actual = Tamaño real
+print-accept = Imprimir
+print-close = Cerrar
+print-cut = A tamaño real la imagen es más grande que el papel. Solo se imprimirá el centro.
+print-no-printer = No hay ninguna impresora disponible.
+print-no-printer-help = Agrega o conecta una impresora en Windows y vuelve a intentarlo.
+print-offline = La impresora no está conectada. Imprimirá cuando lo esté.
+print-paused = La impresora está en pausa. Imprimirá cuando la reanudes en Windows.
+print-no-paper = La impresora no tiene papel.
+print-stuck = La impresora necesita tu atención.
+print-sending = Enviando a la impresora…
+print-waiting = Esperando a que se envíe a la impresora la imagen anterior…
+print-asking = La impresora te está preguntando algo en su propia ventana…
+print-needs-user = La impresora necesita preguntarte algo. Vuelve a esta ventana.
+print-needs-front = La impresora necesita preguntarte algo. Pulsa Mostrar para verlo.
+print-show = Mostrar
+print-leaving = La ventana se cerrará cuando la impresora tenga todo. Ciérrala otra vez para no imprimir.
+print-sent = Se envió a { $printer }
+# Le sigue un motivo.
+print-not-sent = { $printer } no pudo imprimir la imagen.
+print-gone = La impresora ya no está disponible.
+print-no-service = El servicio de impresión de Windows no está activo.
+print-no-room = No hay suficiente memoria o espacio en la unidad.
+print-no-folder = La carpeta del archivo no existe.
+print-no-answer = La impresora no dijo por qué. Revísala en Windows y vuelve a intentarlo.
+print-crashed = El controlador de la impresora, que es de su fabricante, dejó de funcionar.
+print-silent = El controlador de la impresora, que es de su fabricante, no responde.

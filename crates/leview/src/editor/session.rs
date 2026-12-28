@@ -1,8 +1,11 @@
 //! What the user is doing to an image: each change is a step that can be undone (FR-11). It draws nothing.
 
+use std::hash::{BuildHasher, RandomState};
+
 use leview_core::edit::{
     Adjust, Affine, Crop, EditDoc, Figure, Geometry, Handle, History, Kind, LEAST_OPACITY,
-    MOST_THICKNESS, Object, Points, Proportion, Shape, Stroke, TEXT_SIZES, Text, regular,
+    MOST_THICKNESS, Object, Pixelate, Points, Proportion, STRENGTHS, Shape, Stroke, TEXT_SIZES,
+    Text, regular,
 };
 use leview_core::picture::Size;
 use leview_image::compose::Shown;
@@ -15,12 +18,16 @@ pub enum Tool {
     Text,
     Shapes,
     Adjust,
+    Pixelate,
 }
 
 impl Tool {
     /// Whether it puts something over the picture.
     pub fn has_objects(self) -> bool {
-        matches!(self, Self::Draw | Self::Text | Self::Shapes)
+        matches!(
+            self,
+            Self::Draw | Self::Text | Self::Shapes | Self::Pixelate
+        )
     }
 }
 
@@ -40,6 +47,7 @@ pub enum Part {
     Colour,
     Opacity,
     Thickness,
+    Strength,
     LetterSize,
     /// A piece of a text that is written, with its number.
     Words(u32),
@@ -52,6 +60,8 @@ pub enum Look {
     /// In percent.
     Opacity(u8),
     Thickness(u32),
+    /// How large the blocks of an area are.
+    Strength(u8),
     Solid(bool),
     Font(String),
     LetterSize(u32),
@@ -65,6 +75,7 @@ struct Styles {
     stroke: Stroke,
     shape: Shape,
     text: Text,
+    pixelate: Pixelate,
 }
 
 impl Styles {
@@ -96,6 +107,11 @@ impl Styles {
                 width: None,
                 extent: [0.0; 2],
             },
+            pixelate: Pixelate {
+                ends: [[0.0; 2]; 2],
+                strength: 10,
+                seed: 0,
+            },
         }
     }
 }
@@ -115,6 +131,9 @@ fn restyle(kind: &mut Kind, look: &Look) {
             *thickness = (*new).clamp(1, MOST_THICKNESS);
         }
         (Kind::Shape(shape), Look::Solid(new)) => shape.is_solid = *new,
+        (Kind::Pixelate(pixelate), Look::Strength(new)) => {
+            pixelate.strength = (*new).clamp(STRENGTHS[0], STRENGTHS[1]);
+        }
         (Kind::Text(text), look) => match look {
             Look::Font(new) => text.font.clone_from(new),
             Look::LetterSize(new) => {
@@ -146,6 +165,7 @@ fn tool_of(object: &Object) -> Tool {
         Kind::Stroke(_) => Tool::Draw,
         Kind::Text(_) => Tool::Text,
         Kind::Shape(_) => Tool::Shapes,
+        Kind::Pixelate(_) => Tool::Pixelate,
     }
 }
 
@@ -402,6 +422,16 @@ impl Session {
         self.begin(Kind::Shape(self.styles.shape), at)
     }
 
+    /// Begins an area that hides what is below it, with blocks that no other one has.
+    pub fn begin_area(&mut self, at: [f64; 2]) -> u32 {
+        let area = Pixelate {
+            // Each state has other keys, which come from Windows.
+            seed: RandomState::new().hash_one(self.next) as u32,
+            ..self.styles.pixelate
+        };
+        self.begin(Kind::Pixelate(area), at)
+    }
+
     fn begin(&mut self, kind: Kind, at: [f64; 2]) -> u32 {
         self.settle();
         self.selected = None;
@@ -428,6 +458,15 @@ impl Session {
                     to
                 };
                 shape.ends[1] = back.apply(to);
+            }
+            Kind::Pixelate(area) => {
+                let from = back.inverse().apply(area.ends[0]);
+                let to = if is_regular {
+                    regular(Figure::Rectangle, from, to)
+                } else {
+                    to
+                };
+                area.ends[1] = back.apply(to);
             }
             Kind::Text(_) => {}
         }
@@ -548,6 +587,7 @@ impl Session {
             Tool::Draw => Kind::Stroke(self.styles.stroke.clone()),
             Tool::Text => Kind::Text(self.styles.text.clone()),
             Tool::Shapes => Kind::Shape(self.styles.shape),
+            Tool::Pixelate => Kind::Pixelate(self.styles.pixelate),
             Tool::Crop | Tool::Rotate | Tool::Adjust => return None,
         };
         let selected = self.selected();
@@ -560,6 +600,7 @@ impl Session {
             Tool::Draw => Kind::Stroke(self.styles.stroke.clone()),
             Tool::Text => Kind::Text(self.styles.text.clone()),
             Tool::Shapes => Kind::Shape(self.styles.shape),
+            Tool::Pixelate => Kind::Pixelate(self.styles.pixelate),
             Tool::Crop | Tool::Rotate | Tool::Adjust => return,
         };
         restyle(&mut next, look);
@@ -567,6 +608,7 @@ impl Session {
             Kind::Stroke(stroke) => self.styles.stroke = stroke,
             Kind::Text(text) => self.styles.text = text,
             Kind::Shape(shape) => self.styles.shape = shape,
+            Kind::Pixelate(pixelate) => self.styles.pixelate = pixelate,
         }
         if let Some(mut object) = self.selected().cloned() {
             restyle(&mut object.kind, look);
@@ -1108,7 +1150,10 @@ mod tests {
         session.restyle(&Look::Colour(0x2A9D4A), None);
         session.restyle(&Look::Opacity(0), None);
         session.restyle(&Look::Thickness(900), None);
-        assert_eq!(session.object(stroke).unwrap().kind.colour(), 0xFFD60A);
+        assert_eq!(
+            session.object(stroke).unwrap().kind.colour(),
+            Some(0xFFD60A)
+        );
         let next = session.begin_stroke([0.0, 0.0]);
         let Kind::Stroke(next) = &session.object(next).unwrap().kind else {
             unreachable!()
@@ -1118,7 +1163,7 @@ mod tests {
             (0x2A9D4A, LEAST_OPACITY, MOST_THICKNESS)
         );
         session.select(Some(arrow));
-        assert_eq!(session.style().unwrap().colour(), 0xE5383B);
+        assert_eq!(session.style().unwrap().colour(), Some(0xE5383B));
         session.restyle(&Look::Opacity(40), None);
         assert_eq!(shape_of(&session, arrow).opacity, 40);
         // Another kind of shape is for the next one.

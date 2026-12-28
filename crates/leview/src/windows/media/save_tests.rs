@@ -44,6 +44,7 @@ const JPEG: ImageInfo = ImageInfo {
     animated: false,
     unseen: Vec::new(),
     attached: Vec::new(),
+    density: None,
     rendered: [0, 0],
 };
 
@@ -599,6 +600,7 @@ fn an_old_version_that_stays_is_told(cx: &mut TestAppContext) {
     let leftover = || {
         Some(Ok(Saved::Done {
             leftover: Some(r"C:\Fotos\.a.1.leview-tmp".into()),
+            is_exposed: false,
         }))
     };
     let mut window = open("40x30.png", png(), cx);
@@ -622,6 +624,35 @@ fn an_old_version_that_stays_is_told(cx: &mut TestAppContext) {
             "Copy saved. The file it replaced couldn’t be deleted and is still in the folder as .a.1.leview-tmp."
         ]
     );
+}
+
+/// BR-04: a user who has hidden something has to know that it may still be in the file.
+#[gpui::test]
+fn what_may_still_show_what_is_hidden_is_told(cx: &mut TestAppContext) {
+    let png = ImageInfo {
+        format: FormatId::Png,
+        ..JPEG
+    };
+    let mut window = open("40x30.png", png, cx);
+    let told = "40x30.png was saved, but it may still have a small copy of what you hid, which couldn’t be deleted. Before sharing it, save it with another name.";
+    let old =
+        "The file it replaced couldn’t be deleted and is still in the folder as .a.1.leview-tmp.";
+    for (leftover, expected) in [
+        (None, told.to_owned()),
+        (
+            Some(r"C:\Fotos\.a.1.leview-tmp".into()),
+            format!("{told} {old}"),
+        ),
+    ] {
+        window.saver.lock().unwrap().ending = Some(Ok(Saved::Done {
+            leftover,
+            is_exposed: true,
+        }));
+        window.press("ctrl-s");
+        window.click("save-replace");
+        window.press("enter");
+        assert_eq!(window.notices(), [expected]);
+    }
 }
 
 #[gpui::test]

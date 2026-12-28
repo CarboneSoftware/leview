@@ -14,8 +14,9 @@ pub use crop::{Handle, Proportion};
 pub use geometry::{Affine, Crop, Geometry, MOST_TILT, Projection};
 pub use history::History;
 pub use objects::{
-    Area, Figure, Kind, LEAST_OPACITY, MOST_THICKNESS, Object, Path, Pen, Points, Shape, Step,
-    Stroke, TEXT_ROOM, TEXT_SIZES, Text, regular,
+    Area, Blocks, Figure, Kind, LEAST_BLOCK, LEAST_OPACITY, MOST_THICKNESS, Object, Path, Pen,
+    Pixelate, Points, STRENGTHS, Shape, Step, Stroke, TEXT_ROOM, TEXT_SIZES, Text, regular,
+    uncovered,
 };
 
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,12 @@ pub struct EditDoc {
 }
 
 impl EditDoc {
+    /// Whether something of the picture is hidden, and then nothing of it can be anywhere else in what is saved (BR-04).
+    pub fn hides(&self) -> bool {
+        let is_area = |object: &Object| matches!(object.kind, Kind::Pixelate(_));
+        self.objects.iter().any(is_area)
+    }
+
     /// The size of what an image of this size turns into.
     pub fn size(&self, picture: Size) -> Size {
         self.geometry.result(picture).size

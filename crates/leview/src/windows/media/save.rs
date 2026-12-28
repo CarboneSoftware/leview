@@ -9,6 +9,7 @@ use super::edit::Intent;
 use super::{MediaWindow, SaveAs};
 use crate::editor::save_dialog::{SaveDialog, SaveEvent, Subject};
 use crate::opening::Opening;
+use crate::print::PrintDialog;
 use crate::viewer::file_error::file_name;
 use crate::windows::file_notice::Said;
 
@@ -115,10 +116,12 @@ impl MediaWindow {
                 path,
                 is_copy,
                 leftover,
+                is_exposed,
             } => {
                 let after = this.saving.take().and_then(|saving| saving.after);
                 let leftover = leftover.as_deref().map(file_name);
-                this.go_on_after_saving(path, *is_copy, leftover, after, window, cx);
+                let remains = (leftover, *is_exposed);
+                this.go_on_after_saving(path, *is_copy, remains, after, window, cx);
             }
         });
         self.saving = Some(Saving {
@@ -136,13 +139,15 @@ impl MediaWindow {
         &mut self,
         path: &Path,
         is_copy: bool,
-        leftover: Option<SharedString>,
+        (leftover, is_exposed): (Option<SharedString>, bool),
         after: Option<Intent>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let said = |copy: fn(Option<SharedString>) -> Said| {
-            if is_copy {
+            if is_exposed {
+                Said::Exposed(file_name(path), leftover.clone())
+            } else if is_copy {
                 copy(leftover.clone())
             } else {
                 Said::Replaced(file_name(path), leftover.clone())
@@ -150,7 +155,7 @@ impl MediaWindow {
         };
         match after {
             // Nobody would see what has to be said of the old file.
-            Some(Intent::Close) if leftover.is_none() => window.remove_window(),
+            Some(Intent::Close) if leftover.is_none() && !is_exposed => window.remove_window(),
             Some(Intent::Browse(steps)) if self.can_browse(steps) => {
                 self.carry_out(Intent::Browse(steps), window, cx);
                 self.say(Some(said(Said::SavedBefore)), cx);
@@ -184,11 +189,17 @@ impl MediaWindow {
                 return false;
             }
         }
+        if let Some(printing) = &self.printing
+            && !printing.dialog.clone().update(cx, PrintDialog::may_close)
+        {
+            return false;
+        }
         if !self.has_edits(cx) {
             return true;
         }
         // The question takes the place of the dialog that was saving them.
         self.saving = None;
+        self.printing = None;
         self.finish_editing(Intent::Close, window, cx);
         false
     }

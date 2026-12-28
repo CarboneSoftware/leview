@@ -14,15 +14,17 @@ use std::time::{Duration, Instant};
 
 use leview_core::trace;
 use windows::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_LOCK_VIOLATION,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_HANDLE_EOF,
+    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NOT_SUPPORTED,
     ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, ERROR_UNABLE_TO_REMOVE_REPLACED,
     GENERIC_READ, GENERIC_WRITE,
 };
 use windows::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FileDispositionInfo, MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW,
+    FileDispositionInfo, FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
+    MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW, WIN32_FIND_STREAM_DATA,
 };
-use windows::core::PCWSTR;
+use windows::core::{HRESULT, PCWSTR};
 
 use crate::file::{FileId, id_of, mark_as_deleted, open_link, plain, set};
 use crate::wide;
@@ -330,6 +332,69 @@ fn replace(old: &Path, new: &Path, aside: &Path) -> io::Result<()> {
     .map_err(plain)
 }
 
+/// Takes away what a file has beside its content, which some programs use for a small copy of the picture. Windows gives it
+/// to the file that takes the place of another one. The mark of those that come from the Internet stays. If one cannot be
+/// deleted it goes on with the others, and then it is an error.
+pub fn forget_streams(path: &Path) -> io::Result<()> {
+    const MARK: &str = "Zone.Identifier";
+    let path = verbatim(&target_of(path));
+    let name = wide(&path);
+    let mut found = WIN32_FIND_STREAM_DATA::default();
+    // SAFETY: the name ends with a zero, and the structure is the one that the level asks for. Both live until the call
+    // returns.
+    let search = unsafe {
+        FindFirstStreamW(
+            PCWSTR(name.as_ptr()),
+            FindStreamInfoStandard,
+            (&raw mut found).cast(),
+            None,
+        )
+    };
+    let search = match search {
+        Ok(search) => search,
+        // The drive does not know of them.
+        Err(error)
+            if [
+                ERROR_HANDLE_EOF,
+                ERROR_INVALID_PARAMETER,
+                ERROR_INVALID_FUNCTION,
+                ERROR_NOT_SUPPORTED,
+            ]
+            .map(HRESULT::from)
+            .contains(&error.code()) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(plain(error)),
+    };
+    let mut names = Vec::new();
+    loop {
+        names.push(found.cStreamName);
+        // SAFETY: the search is open, and the structure is ours.
+        if unsafe { FindNextStreamW(search, (&raw mut found).cast()) }.is_err() {
+            break;
+        }
+    }
+    // SAFETY: it is open, and nobody uses it after this.
+    unsafe {
+        let _ = FindClose(search);
+    }
+    let mut result = Ok(());
+    for name in names {
+        let end = name.iter().position(|unit| *unit == 0);
+        let name = OsString::from_wide(&name[..end.unwrap_or(name.len())]);
+        // `:name:$DATA`, and without a name it is the content.
+        let text = name.to_string_lossy();
+        if text.starts_with("::") || text.starts_with(&format!(":{MARK}:")) {
+            continue;
+        }
+        let mut whole = path.as_os_str().to_owned();
+        whole.push(name);
+        result = result.and(patiently(&HELD, || fs::remove_file(&whole)));
+    }
+    result
+}
+
 /// What Windows says while another program is using a file.
 const BUSY: [u32; 3] = [
     ERROR_SHARING_VIOLATION.0,
@@ -479,6 +544,59 @@ mod tests {
         assert_eq!(new.finish(Place::Over(there)).unwrap(), Outcome::DONE);
         assert_eq!(read(&target), "new");
         assert_eq!(names(&folder), ["a.jpg"]);
+    }
+
+    /// Windows puts in the new file what the old one had beside its content (BR-04).
+    #[test]
+    fn what_a_file_has_beside_its_content_can_be_taken_away() {
+        let folder = folder("streams");
+        let target = folder.path().join("a.jpg");
+        let beside = |name: &str| folder.path().join(format!("a.jpg:{name}"));
+        fs::write(&target, "original").unwrap();
+        fs::write(beside("small copy"), "of the original").unwrap();
+        fs::write(beside("Zone.Identifier"), "[ZoneTransfer]").unwrap();
+        let known = identify(&target).unwrap().unwrap();
+        let new = begin(&target, "new");
+        assert_eq!(new.finish(Place::Over(known)).unwrap(), Outcome::DONE);
+        assert!(fs::exists(beside("small copy")).unwrap());
+        forget_streams(&target).unwrap();
+        assert!(!fs::exists(beside("small copy")).unwrap());
+        assert_eq!(read(&beside("Zone.Identifier")), "[ZoneTransfer]");
+        assert_eq!(read(&target), "new");
+        forget_streams(&target).unwrap();
+    }
+
+    #[test]
+    fn what_cannot_be_taken_away_is_told_and_the_rest_goes() {
+        let folder = folder("held-streams");
+        let target = folder.path().join("a.jpg");
+        let beside = |name: &str| folder.path().join(format!("a.jpg:{name}"));
+        fs::write(&target, "new").unwrap();
+        for name in ["first", "held", "last"] {
+            fs::write(beside(name), "of the original").unwrap();
+        }
+        // Nobody can delete it meanwhile.
+        let hold = || {
+            let mut options = OpenOptions::new();
+            options.read(true).share_mode(FILE_SHARE_READ.0);
+            options.open(beside("held")).unwrap()
+        };
+        let held = hold();
+        assert!(forget_streams(&target).is_err());
+        let is_there = |name| fs::exists(beside(name)).unwrap();
+        assert!(!is_there("first") && !is_there("last"));
+        drop(held);
+        assert!(is_there("held"));
+        // One that is let go soon is waited for.
+        let held = hold();
+        let letting_go = std::thread::spawn(move || {
+            sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        forget_streams(&target).unwrap();
+        letting_go.join().unwrap();
+        assert!(!is_there("held"));
+        assert_eq!(read(&target), "new");
     }
 
     #[test]

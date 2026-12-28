@@ -1,6 +1,6 @@
 //! Which drawings begin and which ones stop.
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use leview_core::formats::FormatId;
 
 use super::*;
@@ -25,6 +25,7 @@ fn zoomed(cx: &mut TestAppContext) -> (Entity<ImageEditor>, &mut VisualTestConte
         animated: false,
         unseen: Vec::new(),
         attached: Vec::new(),
+        density: None,
         rendered: PICTURE,
     };
     let (editor, cx) = show(cx, |window, cx| {
@@ -156,4 +157,79 @@ fn a_stroke_in_progress_draws_nothing_else_again(cx: &mut TestAppContext) {
         assert_eq!(editor.base.as_ref().unwrap().look, editor.session.shown());
         assert!(editor.running.is_none());
     });
+}
+
+/// Also if the last movement does not arrive.
+#[gpui::test]
+fn the_picture_goes_where_the_button_goes_up(cx: &mut TestAppContext) {
+    let (editor, cx) = zoomed(cx);
+    let (middle, scale) = editor.update_in(cx, |editor, window, _| {
+        (editor.place.center(), f64::from(window.scale_factor()))
+    });
+    let corner = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.viewport.on_stage([0.0; 2]))
+    };
+    let before = corner(cx);
+    let to = middle + point(px(-60.0), px(-40.0));
+    cx.simulate_mouse_down(middle, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    let after = corner(cx);
+    assert!(
+        (after[0] - before[0] + 60.0 * scale).abs() < 1.0,
+        "{before:?} {after:?}"
+    );
+    assert!(
+        (after[1] - before[1] + 40.0 * scale).abs() < 1.0,
+        "{before:?} {after:?}"
+    );
+}
+
+/// Parts of what is on screen that have to be hidden until they are drawn again.
+fn covers(editor: &ImageEditor) -> usize {
+    let layers = [&editor.base, &editor.detail].into_iter().flatten();
+    layers
+        .map(|layer| editor.covers(layer, &editor.viewport).len())
+        .sum()
+}
+
+/// Nobody reads what is hidden while the drawing with its blocks is on its way, also in the parts that are not seen yet.
+#[gpui::test]
+fn what_is_hidden_is_covered_until_it_is_drawn(cx: &mut TestAppContext) {
+    let (editor, cx) = zoomed(cx);
+    let mut id = 0;
+    editor.update(cx, |editor, cx| {
+        editor.act(|session| session.choose(Tool::Pixelate), cx);
+        editor.act(
+            |session| {
+                id = session.begin_area([500.0, 300.0]);
+                session.draw_to(id, [900.0, 700.0], 1.0, false);
+                session.settle();
+            },
+            cx,
+        );
+        assert!(covers(editor) > 0);
+    });
+    rest(cx);
+    editor.update(cx, |editor, cx| {
+        assert_eq!(covers(editor), 0);
+        assert!(
+            editor
+                .detail
+                .iter()
+                .chain(&editor.base)
+                .all(|layer| !layer.is_rough)
+        );
+        let start = editor.session.object(id).cloned().unwrap();
+        editor.act(|session| session.move_object(&start, [30.0, 0.0]), cx);
+        // Only what it did not hide before.
+        assert!(covers(editor) > 0);
+        editor.act(|session| session.move_object(&start, [0.0, 0.0]), cx);
+        assert_eq!(covers(editor), 0);
+        // Another picture below is another drawing, and the old one hides the same.
+        editor.act(|session| session.turn(|geometry| geometry.turn(1)), cx);
+        assert_eq!(covers(editor), 0);
+        editor.act(|session| session.move_object(&start, [0.0, 30.0]), cx);
+    });
+    rest(cx);
+    editor.read_with(cx, |editor, _| assert_eq!(covers(editor), 0));
 }

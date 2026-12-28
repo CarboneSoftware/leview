@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use leview_core::Error;
 use leview_core::edit::{Adjust, EditDoc, Object, Text};
-use leview_image::compose::{Mixed, Over, Part, Source};
+use leview_image::compose::{Look, Mixed, Mosaics, Over, Part, Source};
 use leview_win::drawing::Painter;
 use leview_win::fonts::{Family, Fonts};
 use leview_win::letters::Letters;
@@ -37,6 +37,7 @@ pub struct Canvas {
     /// The same part with its colours and the objects that were not changing the last time. While one is drawn or moved, only
     /// that one and those over it are drawn again.
     below: Mutex<Option<Below>>,
+    mosaics: Mutex<Mosaics>,
     fonts: Arc<Fonts>,
     families: Vec<Family>,
     /// The letters of the texts that were drawn last, by their objects.
@@ -57,6 +58,7 @@ impl Canvas {
             painter: Mutex::default(),
             kept: Mutex::default(),
             below: Mutex::default(),
+            mosaics: Mutex::default(),
             families: fonts.families(),
             fonts: Arc::new(fonts),
             letters: Mutex::default(),
@@ -106,8 +108,7 @@ impl Canvas {
         kept.map(|(_, mixed)| mixed.clone())
     }
 
-    /// Draws a part of an edited image. Nothing if `stop` is set before it ends. With `keeps`, the part is kept in the place
-    /// of the one before.
+    /// Draws a part of an edited image. Nothing if `stop` is set before it ends. With `keeps`, the part is kept in the place of the one before.
     pub fn draw(
         &self,
         part: &Part,
@@ -119,6 +120,23 @@ impl Canvas {
         if self.fails.load(Ordering::Relaxed) {
             return Err(Error::new(leview_core::ErrorKind::TooLarge, "a test"));
         }
+        let is_needed = || !stop.load(Ordering::Relaxed);
+        let mut painter = self.painter.lock().unwrap_or_else(PoisonError::into_inner);
+        let painter = match &mut *painter {
+            Some(painter) => painter,
+            none => none.insert(Painter::new()?),
+        };
+        let over = self.over(&doc.objects)?;
+        let look = Look {
+            geometry: part.geometry,
+            shown: part.shown,
+            adjust: doc.adjust,
+        };
+        let mut mosaics = self.mosaics.lock().unwrap_or_else(PoisonError::into_inner);
+        if !mosaics.follow(&self.source, &look, &over, painter, &is_needed)? {
+            return Ok(None);
+        }
+        let all = doc.objects.len();
         let pixels = |mixed: Option<Mixed>| {
             let size = part.drawing.out;
             Ok(mixed.map(|mixed| Pixels {
@@ -126,19 +144,12 @@ impl Canvas {
                 bytes: mixed.into_bytes(),
             }))
         };
-        let is_needed = || !stop.load(Ordering::Relaxed);
-        let mut painter = self.painter.lock().unwrap_or_else(PoisonError::into_inner);
-        let painter = match &mut *painter {
-            Some(painter) => painter,
-            none => none.insert(Painter::new()?),
-        };
         if !keeps {
             let Some(mut mixed) = Mixed::draw(&self.source, part, painter, &is_needed)? else {
                 return Ok(None);
             };
             mixed.change_colours(doc.adjust);
-            let over = self.over(&doc.objects)?;
-            return pixels(mixed.cover(&over, painter, &is_needed)?);
+            return pixels(mixed.cover(&over, 0..all, &mosaics, painter, &is_needed)?);
         }
         let mixed = match self.kept(part) {
             Some(mixed) => mixed,
@@ -169,8 +180,8 @@ impl Canvas {
         if below.as_mut().filter(is_same).filter(is_right).is_none() {
             let mut mixed = mixed.with_colours(doc.adjust)?;
             if first > 0 {
-                let over = self.over(&doc.objects[..first])?;
-                let Some(covered) = mixed.cover(&over, painter, &is_needed)? else {
+                let covered = mixed.cover(&over, 0..first, &mosaics, painter, &is_needed)?;
+                let Some(covered) = covered else {
                     return Ok(None);
                 };
                 mixed = covered;
@@ -186,8 +197,9 @@ impl Canvas {
         let Some(below) = &mut *below else {
             return Ok(None);
         };
-        let over = self.over(&doc.objects[first..])?;
-        let mixed = below.mixed.with(&over, painter, &is_needed)?;
+        let mixed = below
+            .mixed
+            .with(&over, first..all, &mosaics, painter, &is_needed)?;
         below.last.clone_from(&doc.objects);
         pixels(mixed)
     }

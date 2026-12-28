@@ -50,6 +50,7 @@ fn picture() -> ImageInfo {
         animated: false,
         unseen: Vec::new(),
         attached: Vec::new(),
+        density: None,
         rendered: [1, 1],
     }
 }

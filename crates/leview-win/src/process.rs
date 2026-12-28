@@ -1,7 +1,7 @@
 //! Worker processes: this same program, started to do one kind of work (decision 0002).
 
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, PipeReader, PipeWriter, Read};
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -13,7 +13,7 @@ use std::{ffi::c_void, mem, ptr, thread};
 use leview_core::ipc::HandleValue;
 use windows::Win32::Foundation::{
     DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, FILETIME, GetHandleInformation, HANDLE,
-    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_TIMEOUT,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, NTSTATUS, SetHandleInformation, WAIT_TIMEOUT,
 };
 use windows::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_WRITE_DATA};
 use windows::Win32::System::Diagnostics::Debug::{
@@ -35,9 +35,9 @@ use windows::Win32::System::Threading::{
     PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_FORCEOFFFEEDBACK,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE,
+    STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -115,6 +115,24 @@ impl Worker {
         Ok((worker, Pipes { requests, replies }))
     }
 
+    /// The same for a worker in which programs of others work, such as the driver of a printer. Its standard output and error go
+    /// nowhere from its first moment, for Windows and for every C runtime that is loaded later, so nothing that they write gets
+    /// among its messages. The worker learns the number of the handle for those as its last argument.
+    pub fn start_apart(program: &Path, kind: &str, memory: usize) -> io::Result<(Self, Pipes)> {
+        let (worker_input, requests) = io::pipe()?;
+        let (replies, worker_output) = io::pipe()?;
+        let nowhere = OpenOptions::new().write(true).open("NUL")?;
+        let number = (worker_output.as_raw_handle() as HandleValue).to_string();
+        let worker = Self::launch_with(
+            program,
+            &[WORKER_ARGUMENT, kind, &number],
+            [worker_input.as_handle(), nowhere.as_handle()],
+            Some(worker_output.as_handle()),
+            &Confinement::of_memory(memory),
+        )?;
+        Ok((worker, Pipes { requests, replies }))
+    }
+
     /// Starts a program that is not Leview, with no input. What it writes is the only thing that it can give.
     pub(crate) fn tool(
         program: &Path,
@@ -135,7 +153,18 @@ impl Worker {
         pipes: [BorrowedHandle; 2],
         confinement: &Confinement,
     ) -> io::Result<Self> {
-        let launch = || Self::try_launch(program, arguments, pipes, confinement);
+        Self::launch_with(program, arguments, pipes, None, confinement)
+    }
+
+    /// With `messages`, the process gets that handle too, and its error output is the same as the other one.
+    fn launch_with(
+        program: &Path,
+        arguments: &[&str],
+        pipes: [BorrowedHandle; 2],
+        messages: Option<BorrowedHandle>,
+        confinement: &Confinement,
+    ) -> io::Result<Self> {
+        let launch = || Self::try_launch(program, arguments, pipes, messages, confinement);
         let result = launch();
         let Some(sandbox) = confinement.sandbox else {
             return result;
@@ -163,6 +192,7 @@ impl Worker {
         program: &Path,
         arguments: &[&str],
         pipes: [BorrowedHandle; 2],
+        messages: Option<BorrowedHandle>,
         confinement: &Confinement,
     ) -> io::Result<Self> {
         let job = Job::new(confinement.memory)?;
@@ -171,6 +201,7 @@ impl Worker {
         }
         let mut inherited = pipes.map(raw).to_vec();
         inherited.extend(confinement.trace.map(|file| raw(file.as_handle())));
+        inherited.extend(messages.map(raw));
         for &handle in &inherited {
             // SAFETY: all of them are open while they are borrowed.
             unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)? };
@@ -200,7 +231,7 @@ impl Worker {
                 dwFlags: STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK,
                 hStdInput: inherited[0],
                 hStdOutput: inherited[1],
-                hStdError: INVALID_HANDLE_VALUE,
+                hStdError: messages.map_or(INVALID_HANDLE_VALUE, |_| inherited[1]),
                 ..Default::default()
             },
             lpAttributeList: attributes.list(),
@@ -456,6 +487,26 @@ pub fn prepare_worker() {
     unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
 }
 
+/// Writes in the standard output in all the ways in which a program of others may do it, for the tests.
+#[cfg(any(debug_assertions, test))]
+pub fn babble() -> io::Result<()> {
+    type Write = unsafe extern "C" fn(i32, *const c_void, u32) -> i32;
+    const NOISE: &[u8] = b"noise of a driver\n{\"id\":1,\"ok\":\"printed\"}\n";
+    let folder = crate::system_folder()?;
+    for runtime in ["ucrtbase.dll", "msvcrt.dll"] {
+        let library = crate::library::Library::load(&folder.join(runtime))?;
+        // SAFETY: `_write` of the C runtime has these parameters, and gets as many bytes as there are.
+        unsafe {
+            let write = mem::transmute::<*const c_void, Write>(library.function(c"_write")?);
+            for output in [1, 2] {
+                write(output, NOISE.as_ptr().cast(), NOISE.len() as u32);
+            }
+        }
+    }
+    io::Write::write_all(&mut io::stdout(), NOISE)?;
+    io::Write::write_all(&mut io::stderr(), NOISE)
+}
+
 /// In a worker, the file that a request brings.
 pub fn receive_file(value: HandleValue) -> io::Result<File> {
     Ok(receive(value)?.into())
@@ -492,6 +543,18 @@ pub fn children(parent: u32) -> io::Result<Vec<u32>> {
         }
     }
     Ok(children)
+}
+
+/// Stops all the threads of a process, for the tests: from then on it neither answers nor ends by itself.
+pub fn freeze(process: u32) -> io::Result<()> {
+    windows::core::link!("ntdll.dll" "system" fn NtSuspendProcess(process: HANDLE) -> i32);
+    // SAFETY: a new handle that nobody else owns, with the right that the call needs.
+    unsafe {
+        let process = OpenProcess(PROCESS_SUSPEND_RESUME, false, process)?;
+        let process = OwnedHandle::from_raw_handle(process.0);
+        NTSTATUS(NtSuspendProcess(HANDLE(process.as_raw_handle()))).ok()?;
+    }
+    Ok(())
 }
 
 /// Memory of a process, in bytes, for the tests and `xtask bench`.
@@ -682,6 +745,40 @@ mod tests {
             io::ErrorKind::Interrupted
         );
         assert!(start.elapsed() < Duration::from_secs(20));
+    }
+
+    /// It runs again as the worker. The program of the tests also writes by itself in its output.
+    #[test]
+    fn what_others_write_does_not_get_among_the_messages() {
+        const MARK: &str = "leview messages";
+        let name = "process::tests::what_others_write_does_not_get_among_the_messages";
+        let arguments: Vec<_> = std::env::args().collect();
+        if let Some(mark) = arguments.iter().position(|text| text == MARK) {
+            let number = arguments[mark + 1].parse().unwrap();
+            let mut messages = receive_file(number).unwrap();
+            babble().unwrap();
+            io::Write::write_all(&mut messages, b"one\n").unwrap();
+            babble().unwrap();
+            io::Write::write_all(&mut messages, b"two\n").unwrap();
+            return;
+        }
+        let (input, _) = io::pipe().unwrap();
+        let (mut answer, output) = io::pipe().unwrap();
+        let nowhere = OpenOptions::new().write(true).open("NUL").unwrap();
+        let number = (output.as_raw_handle() as HandleValue).to_string();
+        let worker = Worker::launch_with(
+            &std::env::current_exe().unwrap(),
+            &["--exact", name, "--nocapture", "--", MARK, &number],
+            [input.as_handle(), nowhere.as_handle()],
+            Some(output.as_handle()),
+            &Confinement::of_memory(1 << 30),
+        )
+        .unwrap();
+        drop(output);
+        let mut text = String::new();
+        answer.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "one\ntwo\n");
+        worker.end();
     }
 
     #[test]

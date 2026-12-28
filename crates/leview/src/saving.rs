@@ -65,6 +65,8 @@ pub enum Saved {
     Done {
         /// The file that was there before, with another name, if Windows did not let it be deleted.
         leftover: Option<PathBuf>,
+        /// Something of the picture is hidden, and the new file may still have a small copy of the old one beside its content.
+        is_exposed: bool,
     },
     /// Windows failed halfway: the file that was there and the new one are whole, with these names, and neither has its
     /// own.
@@ -85,7 +87,10 @@ pub enum Saved {
 #[cfg(test)]
 impl Saved {
     /// Everything is as it should be.
-    pub const DONE: Self = Self::Done { leftover: None };
+    pub const DONE: Self = Self::Done {
+        leftover: None,
+        is_exposed: false,
+    };
 }
 
 /// Who follows a save. When it goes away, the save is cancelled.
@@ -239,7 +244,10 @@ fn save(
         return Ok(Saved::Cancelled);
     }
     Ok(match new.finish(target.place)? {
-        save_file::Outcome::Done { leftover } => Saved::Done { leftover },
+        save_file::Outcome::Done { leftover } => Saved::Done {
+            leftover,
+            is_exposed: order.edit.hides() && keeps_copies(&target.path),
+        },
         save_file::Outcome::Aside {
             old,
             new,
@@ -252,6 +260,15 @@ fn save(
         save_file::Outcome::Taken(there) if is_original(Some(there)) => Saved::IsOriginal,
         save_file::Outcome::Taken(there) => Saved::Taken(there),
     })
+}
+
+/// Takes away what may be a small copy of the old picture in the file that has taken its place. It says whether one may
+/// still be there.
+pub fn keeps_copies(path: &std::path::Path) -> bool {
+    let forgotten = save_file::forget_streams(path);
+    forgotten
+        .inspect_err(|error| trace::failure("streams_stay", error))
+        .is_err()
 }
 
 /// A line of the worker.
@@ -280,7 +297,7 @@ fn letter(edit: &EditDoc) -> io::Result<(Lettering, Vec<FontFile>)> {
 
 /// Gives a worker what the user has done to a picture, if there is something, and the files of the fonts of its texts. Each
 /// letter already has its font and its place, which are those that the editor shows (decision 0006).
-fn lend_edits(worker: &Worker, edit: &EditDoc) -> Result<(Option<Block>, Vec<Block>), Error> {
+pub fn lend_edits(worker: &Worker, edit: &EditDoc) -> Result<(Option<Block>, Vec<Block>), Error> {
     if *edit == EditDoc::default() {
         return Ok((None, Vec::new()));
     }

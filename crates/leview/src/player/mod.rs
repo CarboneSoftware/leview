@@ -423,6 +423,7 @@ impl PlayerView {
                 edits: Edits::Allowed,
                 can_show: true,
                 can_save: false,
+                can_print: false,
                 unseen: self.controls_hidden,
             };
             TitleBar::new(self.name.clone()).actions(acts.bar(window, cx))

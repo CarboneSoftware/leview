@@ -13,6 +13,7 @@ use crate::formats::FormatId;
 use crate::glyphs::Lettering;
 use crate::limits::MESSAGE_BYTES;
 use crate::picture::Size;
+use crate::print::{Details, Fit, Options, Printer, Reason};
 use crate::save::ExportOptions;
 use crate::{Error, ErrorKind};
 
@@ -147,7 +148,13 @@ pub enum ImageCommand {
         section: HandleValue,
     },
     /// Gives the metadata of the open file for a saved picture of this size, which is upright.
-    ExportMetadata { width: u32, height: u32 },
+    ExportMetadata {
+        width: u32,
+        height: u32,
+        /// Something of the picture is hidden, so all that may have a copy of it is left out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hides: bool,
+    },
 }
 
 /// Sections in which the frames of an animation come.
@@ -190,6 +197,9 @@ pub struct ImageInfo {
     pub unseen: Vec<Unseen>,
     /// What a phone has left in it besides its picture, each thing once.
     pub attached: Vec<Attached>,
+    /// How many dots per inch the file says that it has, in hundredths. Across and down of the upright picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<[u32; 2]>,
     /// Size of what was written in the section.
     pub rendered: Size,
 }
@@ -334,6 +344,77 @@ pub enum ExportEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exported {
     pub bytes: u64,
+}
+
+/// What a print worker can do. It does it once and ends. If its input ends before, nobody wants it any more.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum PrintCommand {
+    /// The printers of the user.
+    Printers,
+    /// How one of them is, and its paper.
+    Describe { printer: String },
+    /// Prints a picture. The worker gets it already decoded, and knows nothing of its file.
+    Print {
+        printer: String,
+        options: Options,
+        fit: Fit,
+        /// What Windows calls it while it waits.
+        title: String,
+        /// Where it goes, if it is not where the printer says.
+        output: Option<WidePath>,
+        /// Dots per inch of what comes out of `edit`, across and down.
+        density: [f64; 2],
+        /// As in [`ExportCommand::Export`]. The worker only reads all of it.
+        pixels: HandleValue,
+        size: Size,
+        edit: Option<Block>,
+        fonts: Vec<Block>,
+        /// The one of Leview where the user is. What the printer asks opens for it, but does not belong to it.
+        window: Option<i64>,
+    },
+    /// Takes out of the queue of a printer a job whose worker ended without stopping it, if it is still the same one.
+    Forget {
+        printer: String,
+        job: u32,
+        title: String,
+    },
+}
+
+/// What a print worker says while it prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum PrintEvent {
+    /// The job is in the queue of the printer, with this number of Windows.
+    Started {
+        job: u32,
+    },
+    Progress {
+        percent: u8,
+    },
+    /// The printer is about to ask something, and needs the permission of the process where the user is to be in front.
+    WantsFront,
+    /// It has something to ask and has waited to be in front, because the user is in another program or Windows does not let
+    /// it. It goes on waiting.
+    NeedsUser,
+    /// Whether the printer has a window open, such as the one that asks for the name of a file.
+    Asking {
+        is_asking: bool,
+    },
+    /// Windows has all of it. Whatever happens to the worker from here on, it is printed.
+    Sent,
+}
+
+/// What a print worker answers. A printer that says no is an answer too.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrintAnswer {
+    Printers(Vec<Printer>),
+    Details(Details),
+    Printed,
+    /// Whether the job was still in the queue.
+    Forgotten(bool),
+    Refused(Reason),
 }
 
 /// What the tags of a song say. The texts are in one line and never empty.
@@ -576,8 +657,17 @@ mod tests {
                 ImageCommand::ExportMetadata {
                     width: 1600,
                     height: 1200,
+                    hides: false,
                 },
                 r#"{"id":7,"cmd":"export_metadata","width":1600,"height":1200}"#,
+            ),
+            (
+                ImageCommand::ExportMetadata {
+                    width: 16,
+                    height: 12,
+                    hides: true,
+                },
+                r#"{"id":7,"cmd":"export_metadata","width":16,"height":12,"hides":true}"#,
             ),
         ] {
             let request = Request { id: 7, command };

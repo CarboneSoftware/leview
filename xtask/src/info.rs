@@ -11,7 +11,7 @@ use serde_json::json;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
 
-use crate::fixtures::{card, crc32, jpeg};
+use crate::fixtures::{card, crc32, jpeg, photo};
 use crate::videos::ffmpeg;
 
 const XMP: &str = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
@@ -552,6 +552,80 @@ impl Exif {
         }
         all.extend(far);
         all
+    }
+}
+
+/// A photo of 300 dots per inch with a number plate and a line of small letters that somebody will want to hide. It has
+/// several smaller copies of itself: in its metadata, in the notes of the camera and after its end.
+pub fn plate(path: &Path) -> anyhow::Result<()> {
+    let mut picture = photo(1200, 900);
+    let mut box_of = |[left, top, width, height]: [u32; 4], colour| {
+        for y in top..top + height {
+            for x in left..left + width {
+                picture.put_pixel(x, y, image::Rgb(colour));
+            }
+        }
+    };
+    box_of([360, 500, 420, 100], [235, 235, 230]);
+    box_of([360, 640, 400, 40], [250, 250, 250]);
+    write(&mut picture, [390, 518], 9, "LV 2043");
+    // 21 pixels high, as printed letters.
+    write(&mut picture, [380, 650], 3, "VILLA 2043");
+    let copy = |width, height| image::imageops::thumbnail(&picture, width, height);
+    let small = jpeg(&copy(400, 300), None, None)?;
+    // As some cameras do, without the first byte that all pictures have.
+    let notes = [
+        b"Leview\0\0".as_slice(),
+        &[0],
+        &small[1..12_000.min(small.len())],
+    ]
+    .concat();
+    let mut exif = Exif::default();
+    exif.text(0, 0x0110, "Aurora X100")
+        .ratio(0, 0x011A, &[(300, 1)])
+        .ratio(0, 0x011B, &[(300, 1)])
+        .short(0, 0x0128, 2)
+        .text(1, 0x9003, "2026:07:11 06:12:00")
+        .add(1, 0x927C, 7, notes.len(), notes);
+    let exif = with_preview(exif.bytes(), &small);
+    let codes = hexadecimal(copy(100, 75).as_raw());
+    let xmp = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:own="http://example.com/copy/"><dc:creator>Ana Ñandú</dc:creator><own:Copy>{codes}</own:Copy></rdf:Description></rdf:RDF></x:xmpmeta>"#
+    );
+    let name = b"http://ns.adobe.com/xap/1.0/\0";
+    let photo = jpeg(&picture, Some(exif), None)?;
+    let segments = [(0xE1, [name, xmp.as_bytes()].concat())];
+    fs::write(path, with_second(&photo, &segments, &small, 0x01_0001))?;
+    Ok(())
+}
+
+fn hexadecimal(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Writes with letters of 5 by 7 points, each one of so many pixels.
+fn write(picture: &mut image::RgbImage, [left, top]: [u32; 2], point: u32, text: &str) {
+    for (place, letter) in text.chars().enumerate() {
+        // The rows from the highest one, with the first point in the highest bit of five.
+        let rows: [u8; 7] = match letter {
+            'A' => [14, 17, 17, 31, 17, 17, 17],
+            'I' => [14, 4, 4, 4, 4, 4, 14],
+            'L' => [16, 16, 16, 16, 16, 16, 31],
+            'V' => [17, 17, 17, 17, 17, 10, 4],
+            '0' => [14, 17, 19, 21, 25, 17, 14],
+            '2' => [14, 17, 1, 2, 4, 8, 31],
+            '3' => [31, 2, 4, 2, 1, 17, 14],
+            '4' => [2, 6, 10, 18, 31, 2, 2],
+            _ => [0; 7],
+        };
+        for y in 0..7 * point {
+            for x in 0..5 * point {
+                if rows[(y / point) as usize] >> (4 - x / point) & 1 == 1 {
+                    let x = left + place as u32 * 6 * point + x;
+                    picture.put_pixel(x, top + y, image::Rgb([20, 20, 20]));
+                }
+            }
+        }
     }
 }
 
