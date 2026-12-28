@@ -18,7 +18,7 @@ use common::media_worker::News;
 use common::{Media, sample, workers};
 use leview_core::ErrorKind;
 use leview_core::formats::{FORMATS, Family, FormatId, Level};
-use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo, TrackKind};
+use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo, Track, TrackKind, WidePath};
 use leview_win::recycle;
 
 fn video(name: &str) -> PathBuf {
@@ -812,6 +812,84 @@ fn subtitles_beside_a_video_are_read_but_not_the_files_that_they_name() {
     }
     let _ = fs::remove_dir_all(folder);
     assert!(read.is_empty(), "these read another file: {read:#?}");
+}
+
+/// FR-25/AC-1 and AC-2, through the process.
+#[test]
+fn the_tracks_of_a_film_change_while_it_plays() {
+    let mut media = Media::open(&sample("tracks", "two-audio.mkv"));
+    let info = started(&mut media);
+    let mut change = |command: MediaCommand, kind: TrackKind, wanted: Option<i64>| {
+        media.send(command);
+        media.until_event(|event| match event {
+            MediaEvent::Tracks { tracks } => {
+                let mut tracks = tracks.iter().filter(|track| track.kind == kind);
+                let selected = tracks.find(|track| track.selected);
+                (selected.map(|track| track.id) == wanted).then_some(())
+            }
+            _ => None,
+        });
+    };
+    assert_eq!(info.tracks.len(), 6);
+    for track in [Some(2), Some(1)] {
+        change(MediaCommand::AudioTrack { track }, TrackKind::Audio, track);
+    }
+    for track in [Some(2), Some(3), None, Some(1)] {
+        change(
+            MediaCommand::SubtitleTrack { track },
+            TrackKind::Subtitle,
+            track,
+        );
+    }
+    media.send(MediaCommand::SubtitleDelay { ms: -500 });
+    media.send(MediaCommand::SubtitleRoom { percent: 10 });
+    media.send(MediaCommand::Speed { value: 2.0 });
+    // It goes on, and its end is that of the file.
+    assert_eq!(to_the_end(&mut media), None);
+}
+
+/// FR-25/AC-4 and P15/AC-2: the subtitles that the user adds.
+#[test]
+fn added_subtitles_are_told_and_what_they_name_is_not_opened() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let address = format!("http://{}/a.srt", server.local_addr().unwrap());
+    let folder = env::temp_dir().join(format!("leview-added-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("sibling.srt"), SUBTITLES[0].1).unwrap();
+
+    let mut media = Media::open(&video("long.mkv"));
+    started(&mut media);
+    let mut add = |name: &str, content: &[u8]| {
+        let path = folder.join(name);
+        fs::write(&path, content).unwrap();
+        media.send(MediaCommand::AddSubtitle {
+            path: WidePath::from(path.as_path()),
+        });
+        media.until(|news| match news {
+            News::NotAdded => Some(None),
+            News::Event(MediaEvent::Tracks { tracks }) => {
+                let is_new = |track: &&Track| track.external && track.selected;
+                tracks.iter().find(is_new).map(|track| Some(track.clone()))
+            }
+            _ => None,
+        })
+    };
+    for (number, (extension, _)) in SUBTITLES.iter().enumerate() {
+        for address in [address.as_str(), "sibling.srt"] {
+            for (name, content) in references(address) {
+                let added = add(&format!("{number}-{name}.{extension}"), &content);
+                assert_eq!(added, None, "{name} as .{extension}, naming {address}");
+                assert!(server.accept().is_err(), "{name} makes a connection");
+            }
+        }
+    }
+    for (extension, content) in SUBTITLES {
+        let added = add(&format!("true.{extension}"), content.as_bytes());
+        assert_eq!(added.unwrap().kind, TrackKind::Subtitle, "{extension}");
+    }
+    drop(media);
+    fs::remove_dir_all(folder).unwrap();
 }
 
 /// P10/AC-1: the files are copies of this test, in a folder of its own.

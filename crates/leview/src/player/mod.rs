@@ -1,9 +1,11 @@
 //! The view of a video: its picture with the controls over it. Design: `video-player-*`.
 
 pub mod bar;
+pub mod media_controls;
 pub mod playback;
 mod surface;
 pub mod time;
+pub mod tracks;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -23,10 +25,12 @@ use leview_core::{Error, ErrorKind, trace};
 use self::bar::Bar;
 use self::playback::{Place, Playback, PlaybackEvent, Sound};
 use self::surface::VideoSurface;
+use self::tracks::{ChooseSpeed, speed_menu, subtitle_formats, tracks_menu};
 use crate::i18n::{t, t_with};
 use crate::info::{self, InfoPanel};
 use crate::media_worker::News;
 use crate::opening::Playing;
+use crate::ui::bar_menu::{BarMenu, Face};
 use crate::ui::button::{Button, ButtonKind, IconButton};
 use crate::ui::focus::{CONTROL, TEXT};
 use crate::ui::frame::TitleBar;
@@ -126,6 +130,8 @@ enum Message {
     SoundUnsupported,
     /// It cannot go on from this moment.
     DamagedFrom(u64),
+    /// The file that the user chose has no subtitles that can be read.
+    SubtitlesFailed,
 }
 
 /// What there was in the window before a video.
@@ -142,7 +148,9 @@ pub struct Before {
 pub struct PlayerView {
     focus: FocusHandle,
     more: Entity<MenuButton>,
-    _more: Subscription,
+    speed: Entity<BarMenu>,
+    tracks: Entity<BarMenu>,
+    _menus: [Subscription; 3],
     info: Option<Entity<InfoPanel>>,
     file_notice: Option<Entity<FileNotice>>,
     name: SharedString,
@@ -180,10 +188,18 @@ impl PlayerView {
             .detach();
         let playback = cx.new(|cx| Playback::new(worker, news, sound, cx));
         let more = more_menu(&focus, window, cx);
+        let speed = speed_menu(&playback, &focus, window, cx);
+        let tracks = tracks_menu(&playback, &focus, window, cx);
         let mut this = Self {
-            // The controls stay while it is open, and for a while after it closes.
-            _more: cx.observe_in(&more, window, |this, _, window, cx| this.stir(window, cx)),
+            // The controls stay while one is open, and for a while after it closes.
+            _menus: [
+                cx.observe_in(&more, window, |this, _, window, cx| this.stir(window, cx)),
+                cx.observe_in(&speed, window, |this, _, window, cx| this.stir(window, cx)),
+                cx.observe_in(&tracks, window, |this, _, window, cx| this.stir(window, cx)),
+            ],
             more,
+            speed,
+            tracks,
             info: None,
             file_notice: None,
             focus,
@@ -240,6 +256,11 @@ impl PlayerView {
     #[cfg(test)]
     pub fn are_controls_hidden(&self) -> bool {
         self.controls_hidden
+    }
+
+    /// Whether there is a previous file and a next one.
+    pub fn can_go(&self) -> [bool; 2] {
+        self.can_go
     }
 
     /// `can_go` says whether there is a previous file and a next one.
@@ -306,6 +327,21 @@ impl PlayerView {
                 self.stir(window, cx);
             }
             PlaybackEvent::Silent => self.message = Some(Message::SoundUnsupported),
+            PlaybackEvent::NotAdded => {
+                self.message = Some(Message::SubtitlesFailed);
+                self.stir(window, cx);
+            }
+            PlaybackEvent::Tracks => {
+                // Others may be heard or read.
+                let is_solved = match self.message {
+                    Some(Message::SoundUnsupported) => self.playback.read(cx).has_sound_on(),
+                    Some(Message::SubtitlesFailed) => true,
+                    _ => false,
+                };
+                if is_solved {
+                    self.message = None;
+                }
+            }
             PlaybackEvent::Stopped { ms, .. } => {
                 self.message = Some(Message::DamagedFrom(*ms));
                 self.stir(window, cx);
@@ -328,6 +364,19 @@ impl PlayerView {
         cx.defer(move |cx| this.update(cx, |_, cx| cx.emit(PlayerEvent::Failed(kind))));
     }
 
+    /// Whether a menu is open.
+    fn is_choosing(&self, cx: &App) -> bool {
+        self.more.read(cx).is_open()
+            || self.speed.read(cx).is_open()
+            || self.tracks.read(cx).is_open()
+    }
+
+    fn choose_speed(&mut self, _: &ChooseSpeed, window: &mut Window, cx: &mut Context<Self>) {
+        let by_keyboard = window.last_input_was_keyboard();
+        self.speed
+            .update(cx, |menu, cx| menu.open(by_keyboard, window, cx));
+    }
+
     /// The user has done something, or there is something new to see: the controls are shown, and hide
     /// later if the video plays.
     fn stir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -346,7 +395,7 @@ impl PlayerView {
                     cx.background_executor().timer(left).await;
                     let now = cx.background_executor().now();
                     let still = this.read_with(cx, |this, cx| {
-                        let is_choosing = this.more.read(cx).is_open();
+                        let is_choosing = this.is_choosing(cx);
                         if is_choosing {
                             Duration::ZERO
                         } else {
@@ -424,6 +473,7 @@ impl PlayerView {
                 can_show: true,
                 can_save: false,
                 can_print: false,
+                speed: Some(tracks::speed_text(self.playback.read(cx).speed(), cx)),
                 unseen: self.controls_hidden,
             };
             TitleBar::new(self.name.clone()).actions(acts.bar(window, cx))
@@ -512,8 +562,20 @@ impl PlayerView {
             .child(browse(1, has_next, cx))
             .children(bar.times(window, cx))
             .child(div().flex_1())
+            .child(bar.speed(&self.speed, window, cx))
             .child(bar.volume(window, cx))
+            .child(self.tracks_button(cx))
             .child(self.full_screen_button(&bar, window, cx))
+    }
+
+    fn tracks_button(&self, cx: &mut Context<Self>) -> Entity<BarMenu> {
+        let face = Face {
+            disabled: !self.playback.read(cx).is_ready(),
+            unseen: self.controls_hidden,
+            ..Face::default()
+        };
+        self.tracks.update(cx, |menu, _| menu.set_face(face));
+        self.tracks.clone()
     }
 
     fn full_screen_button(
@@ -550,6 +612,10 @@ impl PlayerView {
     fn notice(&self, cx: &mut Context<Self>) -> Option<Notice> {
         let text = match self.message? {
             Message::SoundUnsupported => t(cx, "player-sound-unsupported"),
+            Message::SubtitlesFailed => {
+                let formats = subtitle_formats();
+                t_with(cx, "player-subtitles-failed", "formats", formats)
+            }
             Message::DamagedFrom(ms) => {
                 let total = time::total(self.playback.read(cx).duration_ms().unwrap_or(ms));
                 let from = time::clock(time::elapsed(ms, total), total);
@@ -619,6 +685,15 @@ impl Render for PlayerView {
         if let Err(error) = followed {
             trace::failure("surface_failed", &error);
         }
+        // The subtitles are read above the bar, as long as it is there.
+        let covered = if self.controls_hidden {
+            0.0
+        } else {
+            px(sizes::BAR_PLAYER) / window.viewport_size().height.max(px(1.0))
+        };
+        let percent = (covered * 100.0).ceil().min(100.0) as u8;
+        self.playback
+            .update(cx, |playback, _| playback.leave_room(percent));
         let this = cx.weak_entity();
         div()
             .id("player")
@@ -626,6 +701,7 @@ impl Render for PlayerView {
             .map(|view| with_keys(view, &self.playback))
             .on_action(cx.listener(Self::full_screen))
             .on_action(cx.listener(Self::leave_full_screen))
+            .on_action(cx.listener(Self::choose_speed))
             .capture_key_down(cx.listener(|this, _: &KeyDownEvent, window, cx| {
                 this.stir(window, cx);
             }))
@@ -680,7 +756,7 @@ mod tests {
         Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualContext,
         VisualTestContext, point, size,
     };
-    use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo, PlayState, VideoInfo};
+    use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo, PlayState, Track, VideoInfo};
     use leview_core::settings::{Settings, TimeDisplay};
 
     use super::*;
@@ -691,6 +767,8 @@ mod tests {
     use crate::preferences::testing::late;
     use crate::ui::testing::{accessibility_tree, announced, assert_announced, focused, press};
     use crate::windows::media::MediaWindow;
+
+    mod tracks;
 
     const MINUTE: u64 = 60_000;
 
@@ -757,6 +835,10 @@ mod tests {
         }
 
         fn load(&mut self, duration_ms: Option<u64>) {
+            self.load_with(duration_ms, Vec::new());
+        }
+
+        fn load_with(&mut self, duration_ms: Option<u64>, tracks: Vec<Track>) {
             self.event(MediaEvent::Loaded(MediaInfo {
                 duration_ms,
                 video: Some(VideoInfo {
@@ -765,7 +847,7 @@ mod tests {
                     rotation: 0,
                     fps: Some(60.0),
                 }),
-                tracks: Vec::new(),
+                tracks,
             }));
             self.event(MediaEvent::FirstFrame);
         }
@@ -922,6 +1004,8 @@ mod tests {
         // The rest go on being shortcuts.
         press(&mut video.cx, "m");
         assert_eq!(video.told(), [MediaCommand::Mute { value: true }]);
+        press(&mut video.cx, "tab");
+        assert_eq!(focused(&mut video.cx), "Audio and subtitles");
         press(&mut video.cx, "tab");
         assert_eq!(focused(&mut video.cx), "Full screen");
         press(&mut video.cx, "space");

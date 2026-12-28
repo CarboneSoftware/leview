@@ -9,8 +9,8 @@ use leview_core::ipc::ImageInfo;
 use leview_core::text::steady;
 use leview_win::locale::Regional;
 
-use super::source::{Basics, Languages, Media};
-use crate::i18n::{Language, Texts};
+use super::source::{self, Basics, Languages, Media};
+use crate::i18n::Texts;
 use crate::player::time;
 use crate::ui::tokens::space;
 
@@ -293,11 +293,7 @@ impl List<'_> {
 
     /// The place of a track among those of its kind, and its language.
     fn track(&self, place: usize, code: Option<&String>, languages: &Languages) -> SharedString {
-        let names = code.and_then(|code| languages.get(code));
-        let name = names.and_then(|[english, spanish]| match self.texts.language() {
-            Language::English => english.clone(),
-            Language::Spanish => spanish.clone(),
-        });
+        let name = source::language_of(code, languages, self.texts).cloned();
         let name = name.unwrap_or_else(|| self.texts.text("info-no-language").to_string());
         let number = (place + 1).to_string();
         self.texts

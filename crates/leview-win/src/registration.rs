@@ -13,6 +13,7 @@ use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify
 use windows_registry::{CURRENT_USER, Key};
 
 use crate::activation::CLASS;
+use crate::identity;
 
 /// The name of Leview in `RegisteredApplications`, which is also the one in the address of its page.
 pub(crate) const APPLICATION: &str = "Leview";
@@ -84,6 +85,8 @@ fn write(root: &str, program: &Path, description: &str) -> io::Result<()> {
         let key = classes.create(&name)?;
         key.set_string("", format.name)?;
         key.set_string("FriendlyTypeName", format.name)?;
+        // Without it, the files that are opened would be missing from the list of recent ones in the taskbar.
+        key.set_string("AppUserModelID", identity::ID)?;
         key.create("DefaultIcon")?.set_string("", &icon)?;
         let application = key.create("Application")?;
         application.set_string("ApplicationName", APPLICATION)?;
@@ -357,6 +360,10 @@ mod tests {
             assert_eq!(
                 root.text(&format!(r"Classes\{name}"), "FriendlyTypeName"),
                 format.name
+            );
+            assert_eq!(
+                root.text(&format!(r"Classes\{name}"), "AppUserModelID"),
+                identity::ID
             );
             for extension in format.extensions {
                 let key = format!(r"Classes\.{extension}\OpenWithProgids");

@@ -41,6 +41,7 @@ fn it_ends_by_itself_if_no_files_come() {
         status.expect("it does not end in 10 seconds").success(),
         "{events}"
     );
-    assert!(events.contains("nothing_to_open"), "{events}");
+    let place = |event: &str| events.find(event).unwrap_or_else(|| panic!("{events}"));
+    assert!(place("identified") < place("nothing_to_open"), "{events}");
     assert!(!events.contains("window_visible"), "{events}");
 }

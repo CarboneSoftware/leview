@@ -15,6 +15,7 @@ mod licences;
 mod pictures;
 mod release;
 mod songs;
+mod tracks;
 mod vcpkg;
 mod videos;
 

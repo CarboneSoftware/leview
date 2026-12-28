@@ -16,6 +16,7 @@ use gpui::{
 use leview_core::ipc::SongInfo;
 use leview_core::queue::{Queue, Removed, Repeat};
 use leview_core::{Error, ErrorKind, sequence, trace};
+use leview_win::smtc::About;
 
 use super::file_notice::FileNotice;
 use super::more::{Acts, Edits, more_menu};
@@ -24,8 +25,11 @@ use crate::i18n::{t, t_with, t_with_all};
 use crate::info::{self, InfoPanel};
 use crate::opening::{FolderSource, MusicTools, SongSource};
 use crate::player::bar::{Bar, is_narrow};
+use crate::player::media_controls::png_of;
 use crate::player::playback::{Place, Playback, PlaybackEvent};
+use crate::player::tracks::{ChooseSpeed, speed_menu, speed_text};
 use crate::player::{time, with_keys};
+use crate::ui::bar_menu::BarMenu;
 use crate::ui::button::IconButton;
 use crate::ui::frame::{TitleBar, stage};
 use crate::ui::icon::{Icon, icon};
@@ -77,6 +81,12 @@ enum Message {
     NothingPlays,
 }
 
+/// What Windows is told of a song.
+struct Told {
+    song: PathBuf,
+    about: About,
+}
+
 /// What is said of a song.
 struct Shown {
     song: PathBuf,
@@ -87,6 +97,7 @@ struct Shown {
 pub struct MusicView {
     focus: FocusHandle,
     more: Entity<MenuButton>,
+    speed: Entity<BarMenu>,
     playback: Entity<Playback>,
     queue: Queue,
     /// The rest of the folder is on its way.
@@ -98,6 +109,7 @@ pub struct MusicView {
     tags: Rc<dyn SongSource>,
     /// That of the current song, or of the one before it for the moment that its tags take.
     shown: Option<Shown>,
+    told: Option<Told>,
     describing: Task<()>,
     waiting_long: Task<()>,
     /// It has taken long enough to say that it is opening.
@@ -141,6 +153,7 @@ impl MusicView {
         let tags = (cx.global::<MusicTools>().tags.clone())();
         let mut this = Self {
             more: more_menu(&focus, window, cx),
+            speed: speed_menu(&playback, &focus, window, cx),
             focus,
             _events: cx.subscribe_in(&playback, window, |this, _, event, window, cx| {
                 this.hear(event, window, cx);
@@ -155,6 +168,7 @@ impl MusicView {
             waiting: None,
             tags,
             shown: None,
+            told: None,
             describing: Task::ready(()),
             waiting_long: Task::ready(()),
             late,
@@ -215,6 +229,20 @@ impl MusicView {
         if let Some(notice) = &self.file_notice {
             notice.update(cx, |notice, cx| notice.say(None, cx));
         }
+    }
+
+    /// What is known of the current song, for Windows. Nothing until its tags are read or it takes long.
+    pub fn about(&self) -> Option<&About> {
+        let told = self.told.as_ref();
+        told.filter(|told| told.song == self.queue.current())
+            .map(|told| &told.about)
+    }
+
+    /// Whether there is something to play before the current song and after it. The one that plays starts again if there is
+    /// nothing before it.
+    pub fn can_go(&self, cx: &App) -> [bool; 2] {
+        let can_go_back = self.playback.read(cx).is_ready() || self.queue.has_previous();
+        [can_go_back, self.queue.has_next()]
     }
 
     pub fn queue(&self) -> &Queue {
@@ -301,6 +329,8 @@ impl MusicView {
             PlaybackEvent::Ready
             | PlaybackEvent::FirstFrame
             | PlaybackEvent::Turned
+            | PlaybackEvent::Tracks
+            | PlaybackEvent::NotAdded
             | PlaybackEvent::Used => {}
         }
         cx.notify();
@@ -466,9 +496,22 @@ impl MusicView {
                 }
                 Err(_) => Default::default(),
             };
-            let _ = this.update_in(cx, |this, window, cx| {
+            let (of, for_windows) = (song.clone(), cover.clone());
+            let mut about = about(&song, &info);
+            let shown = this.update_in(cx, |this, window, cx| {
                 this.show(Some(Shown { song, info, cover }), window, cx);
                 trace::event("tags_shown");
+            });
+            if shown.is_err() {
+                return;
+            }
+            if let Some(cover) = for_windows {
+                let cover = cx.background_spawn(async move { png_of(&cover) });
+                about.cover = cover.await.map(Arc::new);
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.told = Some(Told { song: of, about });
+                cx.notify();
             });
         });
         self.waiting_long = cx.spawn_in(window, async move |this, cx| {
@@ -501,6 +544,10 @@ impl MusicView {
             info: SongInfo::default(),
             cover: None,
         };
+        self.told = Some(Told {
+            song: song.to_owned(),
+            about: about(song, &shown.info),
+        });
         self.show(Some(shown), window, cx);
     }
 
@@ -722,20 +769,26 @@ impl MusicView {
         let queue = IconButton::new("show-queue", Icon::Queue, t(cx, "queue-title"))
             .toggled(self.panel.is_some())
             .on_click(press(Self::turn_panel, cx));
-        // The one that plays starts again if there is nothing before it.
-        let can_go_back = self.playback.read(cx).is_ready() || self.queue.has_previous();
+        let [can_go_back, can_go_on] = self.can_go(cx);
         bar.empty(cx)
             // Everything has to fit, also with the times of a file of ten hours.
             .when(is_narrow(window), |bar| bar.gap_0().px(px(space::S8)))
             .child(browse(-1, can_go_back, cx))
             .child(bar.play(cx))
-            .child(browse(1, self.queue.has_next(), cx))
+            .child(browse(1, can_go_on, cx))
             .children(bar.times(window, cx))
             .child(div().flex_1())
             .child(shuffle)
             .child(repeat)
+            .child(bar.speed(&self.speed, window, cx))
             .child(bar.volume(window, cx))
             .child(queue)
+    }
+
+    fn choose_speed(&mut self, _: &ChooseSpeed, window: &mut Window, cx: &mut Context<Self>) {
+        let by_keyboard = window.last_input_was_keyboard();
+        self.speed
+            .update(cx, |menu, cx| menu.open(by_keyboard, window, cx));
     }
 
     fn shuffle(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -747,6 +800,18 @@ impl MusicView {
     fn repeat(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.queue.set_repeat(self.queue.repeat().next());
         cx.notify();
+    }
+}
+
+/// What is told of a song with these tags, without its cover.
+fn about(song: &Path, info: &SongInfo) -> About {
+    let title = info.title.clone();
+    About {
+        is_video: false,
+        title: title.unwrap_or_else(|| song_name(song).to_string()),
+        artist: info.artist.clone(),
+        album: info.album.clone(),
+        cover: None,
     }
 }
 
@@ -795,12 +860,14 @@ impl Render for MusicView {
             can_show: true,
             can_save: false,
             can_print: false,
+            speed: Some(speed_text(self.playback.read(cx).speed(), cx)),
             unseen: false,
         };
         let title = TitleBar::new(file_name(self.queue.current())).actions(acts.bar(window, cx));
         div()
             .track_focus(&self.focus)
             .map(|view| with_keys(view, &self.playback))
+            .on_action(cx.listener(Self::choose_speed))
             .flex()
             .flex_col()
             .size_full()

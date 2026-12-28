@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, bail, ensure};
+use leview_win::identity;
 
 use crate::{doctor, fetch_native, licences};
 
@@ -49,6 +50,7 @@ pub fn make() -> anyhow::Result<PathBuf> {
         .arg(format!("/DVersion={VERSION}"))
         .arg(format!("/DFiles={}", files.display()))
         .arg(format!("/DOutput={}", folder.display()))
+        .arg(format!("/DIdentity={}", identity::ID))
         .arg(crate::root().join("installer").join("leview.iss"))
         .status()
         .context("Inno Setup could not start")?;
@@ -169,6 +171,23 @@ mod tests {
         let sources = fs::read_to_string(crate::root().join("native/SOURCES.md")).unwrap();
         for url in fetch_native::addresses().unwrap() {
             assert!(sources.contains(&url), "{url} is not in native/SOURCES.md");
+        }
+    }
+
+    /// The compiler refuses a script with a name that nobody has given it.
+    #[test]
+    fn every_shortcut_has_the_identity_of_the_program() {
+        let script = fs::read_to_string(crate::root().join("installer/leview.iss")).unwrap();
+        let (_, icons) = script.split_once("[Icons]").unwrap();
+        let (icons, _) = icons.split_once("\n[").unwrap();
+        let shortcuts: Vec<_> = icons
+            .lines()
+            .filter(|line| line.starts_with("Name:"))
+            .collect();
+        assert!(!shortcuts.is_empty());
+        for shortcut in shortcuts {
+            let identity = r##"; AppUserModelID: "{#Identity}""##;
+            assert!(shortcut.trim_end().ends_with(identity), "{shortcut}");
         }
     }
 

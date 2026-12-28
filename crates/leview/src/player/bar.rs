@@ -9,8 +9,10 @@ use leview_core::settings::TimeDisplay;
 
 use super::playback::{JUMP_MS, Playback, VOLUME_STEP};
 use super::time;
+use super::tracks::unusual_speed;
 use crate::i18n::t;
 use crate::preferences::Preferences;
+use crate::ui::bar_menu::{BarMenu, Face};
 use crate::ui::button::IconButton;
 use crate::ui::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
 use crate::ui::icon::Icon;
@@ -24,6 +26,8 @@ const LABEL_GAP: f32 = space::S8;
 const VOLUME_WIDTH: f32 = 80.0;
 /// In a narrower window, the volume has only its button.
 const NARROW: f32 = 640.0;
+/// In a narrower one, the times of a file of hours and the value of the speed do not fit together.
+const TIGHT: f32 = 480.0;
 const TIME_HEIGHT: f32 = 28.0;
 
 /// Whether the window is so narrow that some things of a player change their place.
@@ -179,6 +183,9 @@ impl Bar {
         };
         let shown = time::clock(elapsed, total.unwrap_or(elapsed));
         let label = t(cx, "player-elapsed");
+        let is_tight =
+            window.viewport_size().width < px(TIGHT) && unusual_speed(&self.playback, cx).is_some();
+        let second = total.filter(|total| !is_tight || !time::has_hours(*total));
         let times = div()
             .flex()
             .flex_none()
@@ -196,7 +203,7 @@ impl Bar {
                     .pr(px(space::S4))
                     .child(shown),
             )
-            .children(total.map(|total| self.second_time(elapsed, total, window, cx)));
+            .children(second.map(|total| self.second_time(elapsed, total, window, cx)));
         Some(times)
     }
 
@@ -249,6 +256,24 @@ impl Bar {
             }))
             .child(shown)
             .children(focus_ring(&focus, RING, radius::CONTROL + RING, window, cx))
+    }
+
+    /// The button that opens the menu `speeds`. In a narrow window the More menu has it, unless there is a value to show.
+    pub fn speed(
+        &self,
+        speeds: &Entity<BarMenu>,
+        window: &Window,
+        cx: &mut App,
+    ) -> Entity<BarMenu> {
+        let text = unusual_speed(&self.playback, cx);
+        let face = Face {
+            absent: is_narrow(window) && text.is_none(),
+            text,
+            disabled: false,
+            unseen: self.hidden,
+        };
+        speeds.update(cx, |speeds, _| speeds.set_face(face));
+        speeds.clone()
     }
 
     pub fn volume(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {

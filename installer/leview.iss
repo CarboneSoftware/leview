@@ -2,6 +2,7 @@
 ;   Version  The version of Leview, such as 1.0.0
 ;   Files    The folder with everything that is installed
 ;   Output   The folder for the installer
+;   Identity The name by which Windows knows Leview, which the program also has
 
 #ifndef Version
   #error Build it with cargo xtask dist
@@ -66,7 +67,8 @@ es.NotUnregistered=Leview está desinstalado, pero no se pudo quitar todo lo que
 Source: "{#Files}\*"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Leview"; Filename: "{app}\leview.exe"
+; Windows takes from it the name and the icon of Leview for its media controls.
+Name: "{userprograms}\Leview"; Filename: "{app}\leview.exe"; AppUserModelID: "{#Identity}"
 
 [Run]
 Filename: "{app}\leview.exe"; Description: "{cm:LaunchProgram,Leview}"; Flags: nowait postinstall skipifsilent

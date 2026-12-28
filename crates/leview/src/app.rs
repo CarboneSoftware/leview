@@ -22,7 +22,9 @@ use crate::editor::{self, save_dialog::SaveTools};
 use crate::file_actions::FileTools;
 use crate::i18n::{Language, Texts};
 use crate::info::source::InfoTools;
+use crate::numbers::Numbers;
 use crate::opening::{FolderSource, MusicTools, Opening, Sources};
+use crate::player::media_controls::ControlTools;
 use crate::player::{self, Pointer};
 use crate::preferences::{Preferences, Reading};
 use crate::print::PrintTools;
@@ -128,12 +130,14 @@ pub fn start(start: Start, cx: &mut App) {
     );
     settings.apply(cx);
     accents.follow(cx);
+    Numbers::start(cx);
     cx.set_global(pointer);
     cx.set_global(DefaultApp::new(Tools::windows()));
     cx.set_global(InfoTools::windows());
     cx.set_global(FileTools::windows());
     cx.set_global(SaveTools::windows());
     cx.set_global(PrintTools::windows());
+    cx.set_global(ControlTools::windows());
     cx.on_app_quit(|cx| {
         cx.global::<Preferences>().flush();
         async {}
@@ -234,7 +238,9 @@ pub fn init(language: Language, cx: &mut App) {
     cx.set_global(FileTools::default());
     cx.set_global(SaveTools::default());
     cx.set_global(PrintTools::default());
+    cx.set_global(ControlTools::default());
     cx.set_global(Preferences::default());
+    cx.set_global(Numbers::default());
     cx.set_global(DefaultApp::default());
     cx.set_global(Pointer::new(|| {}));
     cx.set_global(RingPlace::default());

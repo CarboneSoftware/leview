@@ -17,6 +17,7 @@ use leview_media::PROBE;
 use leview_win::link;
 use leview_win::locale::{Regional, language_name};
 
+use crate::i18n::{Language, Texts};
 use crate::opening::Slow;
 use crate::preferences::sandbox;
 use crate::workers::{ImageWorker, Pending};
@@ -107,11 +108,28 @@ pub fn media(probe: &Path, path: &Path, is_needless: impl Fn() -> bool) -> Resul
     let facts = leview_media::probe(probe, path, is_needless)?;
     let audio = facts.audio.iter().map(|track| &track.language);
     let codes = audio.chain(facts.subtitles.iter().map(|track| &track.language));
-    let languages = codes
-        .flatten()
-        .map(|code| (code.clone(), ["en", "es"].map(|of| language_name(code, of))))
-        .collect();
+    let languages = languages(codes.flatten());
     Ok(Media { facts, languages })
+}
+
+/// Never call it from the UI thread: Windows may have to load what knows them.
+pub fn languages<'a>(codes: impl Iterator<Item = &'a String>) -> Languages {
+    codes
+        .map(|code| (code.clone(), ["en", "es"].map(|of| language_name(code, of))))
+        .collect()
+}
+
+/// The name of a language in that of the texts, if it is known.
+pub fn language_of<'a>(
+    code: Option<&String>,
+    languages: &'a Languages,
+    texts: &Texts,
+) -> Option<&'a String> {
+    let [english, spanish] = languages.get(code?)?;
+    match texts.language() {
+        Language::English => english.as_ref(),
+        Language::Spanish => spanish.as_ref(),
+    }
 }
 
 type StartSource = dyn Fn() -> Rc<dyn FactSource>;

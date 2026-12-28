@@ -114,6 +114,8 @@ pub enum Value {
 pub enum Format {
     Flag,
     Number,
+    /// Only that it has changed: the event brings [`Value::None`].
+    Nothing,
 }
 
 /// What happened in the player.
@@ -213,6 +215,7 @@ impl Mpv {
         let format = match format {
             Format::Flag => FORMAT_FLAG,
             Format::Number => FORMAT_DOUBLE,
+            Format::Nothing => FORMAT_NONE,
         };
         // SAFETY: the handle is valid and the name ends with zero.
         let result = unsafe {

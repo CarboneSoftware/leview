@@ -12,6 +12,7 @@ mod i18n;
 mod info;
 mod licences;
 mod media_worker;
+mod numbers;
 mod opening;
 mod player;
 mod preferences;
@@ -38,7 +39,7 @@ use leview_win::instance::{self, Instance};
 use leview_win::process::{self, WORKER_ARGUMENT};
 use leview_win::sandbox::Sandbox;
 use leview_win::window::main_screen;
-use leview_win::{locale, registration};
+use leview_win::{identity, locale, registration};
 
 use crate::activation::Activation;
 use crate::app::{Origin, Start};
@@ -134,10 +135,20 @@ fn unregister() -> anyhow::Result<()> {
     Ok(sandbox?)
 }
 
-/// COM starts the program because the user opens files in File Explorer, and gives them once it is ready.
-fn embedded() -> anyhow::Result<()> {
+/// What the process with the windows does first, whoever starts it.
+fn begin_interface() {
     trace::init("ui");
     trace::event("process_start");
+    match identity::assume() {
+        Ok(()) => trace::event("identified"),
+        // Windows works out a name by itself, and Leview works the same.
+        Err(error) => trace::failure("identity_failed", &error),
+    }
+}
+
+/// COM starts the program because the user opens files in File Explorer, and gives them once it is ready.
+fn embedded() -> anyhow::Result<()> {
+    begin_interface();
     let mut activation = Activation::start()?;
     match activation.first() {
         Some(paths) => show(paths, Some(activation)),
@@ -154,8 +165,7 @@ fn show(paths: Vec<PathBuf>, mut activation: Option<Activation>) -> anyhow::Resu
     let origin = if activation.is_some() {
         Origin::Outside
     } else {
-        trace::init("ui");
-        trace::event("process_start");
+        begin_interface();
         Origin::Start
     };
 

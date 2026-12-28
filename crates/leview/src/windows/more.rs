@@ -3,8 +3,8 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Action, App, ClickEvent, Entity, FocusHandle, IntoElement, ParentElement, Styled, Window, div,
-    px,
+    Action, App, ClickEvent, Entity, FocusHandle, IntoElement, ParentElement, SharedString, Styled,
+    Window, div, px,
 };
 
 use super::media::{CopyFile, DeleteFile, PrintFile, SaveAs, ShowInFolder};
@@ -12,6 +12,7 @@ use super::settings;
 use crate::app::OpenFiles;
 use crate::i18n::t;
 use crate::player::bar::is_narrow;
+use crate::player::tracks::ChooseSpeed;
 use crate::ui::button::IconButton;
 use crate::ui::icon::Icon;
 use crate::ui::menu::{Entry, Item, MenuButton};
@@ -22,9 +23,10 @@ const COPY: &str = "more-copy";
 const DELETE: &str = "more-delete";
 const SHOW: &str = "more-show";
 const PRINT: &str = "more-print";
+const SPEED: &str = "more-speed";
 const SEPARATOR_HEIGHT: f32 = 20.0;
 
-const ENTRIES: [Entry; 9] = [
+const ENTRIES: [Entry; 11] = [
     Entry::Item(Item {
         id: SAVE,
         icon: Icon::SaveAs,
@@ -45,6 +47,14 @@ const ENTRIES: [Entry; 9] = [
         label: "file-delete",
         shortcut: Some("shortcut-delete"),
         act: |window, cx| window.dispatch_action(Box::new(DeleteFile), cx),
+    }),
+    Entry::Separator,
+    Entry::Item(Item {
+        id: SPEED,
+        icon: Icon::Speed,
+        label: "player-speed",
+        shortcut: None,
+        act: |window, cx| window.dispatch_action(Box::new(ChooseSpeed), cx),
     }),
     Entry::Separator,
     Entry::Item(Item {
@@ -86,7 +96,9 @@ pub fn more_menu(view: &FocusHandle, window: &mut Window, cx: &mut App) -> Entit
 /// The one of the editor, where nothing is done to the file until its edits are saved.
 pub fn edit_menu(view: &FocusHandle, window: &mut Window, cx: &mut App) -> Entity<MenuButton> {
     let menu = more_menu(view, window, cx);
-    menu.update(cx, |menu, _| menu.leave_out(vec![SAVE, COPY, DELETE]));
+    menu.update(cx, |menu, _| {
+        menu.leave_out(vec![SAVE, COPY, DELETE, SPEED])
+    });
     menu
 }
 
@@ -125,6 +137,8 @@ pub struct Acts<'a> {
     pub can_save: bool,
     /// It is an image, and it is on screen.
     pub can_print: bool,
+    /// How fast it plays, if it is something that plays.
+    pub speed: Option<SharedString>,
     /// The view hides its controls for now.
     pub unseen: bool,
 }
@@ -145,7 +159,14 @@ impl Acts<'_> {
         if !self.can_show {
             left_out.push(SHOW);
         }
-        self.more.update(cx, |more, _| more.leave_out(left_out));
+        if !is_narrow || self.speed.is_none() {
+            left_out.push(SPEED);
+        }
+        let values = self.speed.map(|speed| (SPEED, speed));
+        self.more.update(cx, |more, _| {
+            more.leave_out(left_out);
+            more.set_values(values.into_iter().collect());
+        });
         let buttons = (!is_narrow && self.edits != Edits::Never).then(|| {
             let button = |id, icon, label, shortcut, action: fn() -> Box<dyn Action>| {
                 let view = self.view.clone();

@@ -911,3 +911,39 @@ fn everything_fits_in_the_narrowest_window(cx: &mut TestAppContext) {
     assert_eq!(queue.right(), bar.right());
     assert!(queue.bottom() <= bar.top());
 }
+
+/// FR-26/AC-2.
+#[gpui::test]
+fn the_speed_goes_on_with_the_next_song_and_fits_in_a_narrow_window(cx: &mut TestAppContext) {
+    let mut music = open("1.mp3", &TWELVE, cx);
+    music.sounds_for(Some(10 * 3_600_000));
+    music.told();
+    music.click("speed");
+    let [menu, bar] = ["menu", "player-bar"].map(|id| music.cx.debug_bounds(id).unwrap());
+    assert_eq!(menu.bottom(), bar.top() - px(space::S8));
+    music.click("speed-1.5");
+    assert_eq!(music.told(), [MediaCommand::Speed { value: 1.5 }]);
+    press(music.cx, "pagedown");
+    music.plays("2.mp3");
+    assert_announced(music.cx, "Button", "Speed: 1.5x");
+
+    music.sounds_for(Some(10 * 3_600_000));
+    for width in [420.0, 480.0, 640.0] {
+        music.cx.simulate_resize(size(px(width), px(480.0)));
+        music.cx.run_until_parked();
+        let [elapsed, shuffle, queue] =
+            ["elapsed", "shuffle", "show-queue"].map(|id| music.cx.debug_bounds(id).unwrap());
+        assert!(elapsed.right() <= shuffle.left(), "at {width}");
+        assert!(queue.right() <= px(width), "at {width}: {queue:?}");
+        if music.sees("second-time") {
+            let second = music.cx.debug_bounds("second-time").unwrap();
+            assert!(second.right() <= shuffle.left(), "at {width}");
+        }
+    }
+    music.cx.simulate_resize(size(px(420.0), px(480.0)));
+    music.click("more");
+    music.click("more-speed");
+    music.click("speed-1");
+    assert!(!music.sees("speed"), "it is in More");
+    assert!(music.sees("second-time"));
+}

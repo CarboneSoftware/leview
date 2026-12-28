@@ -944,13 +944,28 @@ fn is_ts(head: &[u8]) -> bool {
     }) && head.iter().any(|byte| *byte != MARK)
 }
 
-/// The demuxers of the subtitles that Leview reads beside a video: SRT, ASS and SSA, and VTT.
-const SUBTITLE_DEMUXERS: [&str; 3] = ["srt", "ass", "webvtt"];
+/// The files of subtitles that Leview reads: their extensions, and the demuxer of each one.
+pub const SUBTITLES: [(&str, &str); 4] = [
+    ("srt", "srt"),
+    ("ass", "ass"),
+    ("ssa", "ass"),
+    ("vtt", "webvtt"),
+];
+
+/// Whether a file with this name has subtitles.
+pub fn is_subtitle(name: &Path) -> bool {
+    let extension = name.extension().map(|text| text.to_string_lossy());
+    extension.is_some_and(|name| {
+        let is_it = |(extension, _): &(&str, &str)| name.eq_ignore_ascii_case(extension);
+        SUBTITLES.iter().any(is_it)
+    })
+}
 
 /// Every demuxer that Leview uses, for the `format_whitelist` of FFmpeg.
 pub fn demuxers() -> BTreeSet<&'static str> {
     let formats = FORMATS.iter().flat_map(|format| format.demuxers);
-    formats.chain(&SUBTITLE_DEMUXERS).copied().collect()
+    let subtitles = SUBTITLES.iter().map(|(_, demuxer)| demuxer);
+    formats.chain(subtitles).copied().collect()
 }
 
 /// The format of a file that one of these demuxers reads, as FFmpeg writes them: `matroska,webm`. Several formats can
@@ -1332,6 +1347,16 @@ mod tests {
                 assert!(!extensions.contains(extension), "{extension} is repeated");
                 extensions.push(extension);
             }
+        }
+    }
+
+    #[test]
+    fn subtitles_are_known_by_their_name() {
+        for name in ["a.srt", "A.B.ASS", "a.ssa", "a.es.vtt"] {
+            assert!(is_subtitle(Path::new(name)), "{name}");
+        }
+        for name in ["a.sub", "a.mks", "srt", "a", "a.srt.txt"] {
+            assert!(!is_subtitle(Path::new(name)), "{name}");
         }
     }
 }

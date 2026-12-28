@@ -412,6 +412,7 @@ impl MediaWindow {
         if window.is_fullscreen() {
             window.toggle_fullscreen();
         }
+        self.tell_windows(window, cx);
         window.set_window_title(APP_NAME);
         window.focus(&self.focus, cx);
         cx.notify();

@@ -1,6 +1,7 @@
 //! Interface components, built from `design/html/foundations-components-*.html` (decision 0007).
 
 pub mod announced;
+pub mod bar_menu;
 pub mod button;
 pub mod choice;
 pub mod colour_picker;

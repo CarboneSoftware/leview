@@ -56,6 +56,8 @@ pub struct MenuButton {
     entries: Vec<(Entry, FocusHandle)>,
     /// The items that are of no use now.
     left_out: Vec<&'static str>,
+    /// What some items have now, by their identifiers.
+    values: Vec<(&'static str, SharedString)>,
     /// That of the menu.
     focus: FocusHandle,
     /// That of the view, which has it again after an item is chosen with the pointer.
@@ -87,6 +89,7 @@ impl MenuButton {
                     .map(|entry| (*entry, cx.focus_handle()))
                     .collect(),
                 left_out: Vec::new(),
+                values: Vec::new(),
                 _events: [
                     // Something else has it now, or the menu is not on screen any more.
                     cx.on_focus_out(&focus, window, |this, _, _, cx| {
@@ -110,6 +113,11 @@ impl MenuButton {
     /// says it each time, so nobody is told.
     pub fn leave_out(&mut self, items: Vec<&'static str>) {
         self.left_out = items;
+    }
+
+    /// Says what these items have now, which is seen at their end. Whoever draws the button says it each time.
+    pub fn set_values(&mut self, values: Vec<(&'static str, SharedString)>) {
+        self.values = values;
     }
 
     /// Another part of the view has the focus after an item is chosen with the pointer. Whoever draws the button says it each
@@ -197,12 +205,8 @@ impl MenuButton {
         if event.keystroke.modifiers.modified() {
             return;
         }
-        let to: fn(Option<usize>, usize) -> usize = match event.keystroke.key.as_str() {
-            "down" => |at, count| at.map_or(0, |at| (at + 1) % count),
-            "up" => |at, count| at.map_or(count - 1, |at| (at + count - 1) % count),
-            "home" => |_, _| 0,
-            "end" => |_, count| count - 1,
-            _ => return,
+        let Some(to) = step(event.keystroke.key.as_str()) else {
+            return;
         };
         cx.stop_propagation();
         self.move_to(to, window, cx);
@@ -243,12 +247,40 @@ impl MenuButton {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let (label, shortcut) = (t(cx, item.label), item.shortcut.map(|keys| t(cx, keys)));
-        line_of(item.id, item.icon, label, shortcut, focus, window, cx).on_click(cx.listener(
-            move |this, _: &ClickEvent, window, cx| {
+        let mut values = self.values.iter();
+        let value = values.find(|(id, _)| *id == item.id);
+        line_of(item.id, item.icon, label, shortcut, focus, window, cx)
+            .when_some(value, |line, (_, value)| {
+                line.aria_value(value.clone())
+                    .child(at_the_end(value.clone(), cx))
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.choose(item, window, cx);
-            },
-        ))
+            }))
     }
+}
+
+/// To which item a key goes, from the place of the one that has the focus and how many there are.
+type Step = fn(Option<usize>, usize) -> usize;
+
+pub fn step(key: &str) -> Option<Step> {
+    Some(match key {
+        "down" => |at, count| at.map_or(0, |at| (at + 1) % count),
+        "up" => |at, count| at.map_or(count - 1, |at| (at + count - 1) % count),
+        "home" => |_, _| 0,
+        "end" => |_, count| count - 1,
+        _ => return None,
+    })
+}
+
+/// What is written at the end of a line.
+fn at_the_end(text: SharedString, cx: &App) -> Div {
+    div()
+        .ml_auto()
+        .pl(px(space::S16))
+        .text(CAPTION)
+        .text_color(Theme::of(cx).colours.text_2)
+        .child(text)
 }
 
 /// An empty menu. Whoever shows it says where, and listens to `Close`.
@@ -309,14 +341,7 @@ pub fn line_of(
         .active(|style| style.bg(colours.pressed))
         .child(icon(image, ITEM_ICON, colours.text))
         .child(label)
-        .children(shortcut.map(|keys| {
-            div()
-                .ml_auto()
-                .pl(px(space::S16))
-                .text(CAPTION)
-                .text_color(colours.text_2)
-                .child(keys)
-        }))
+        .children(shortcut.map(|keys| at_the_end(keys, cx)))
         // Inside, because the items touch each other.
         .children(focus_ring(focus, 0.0, radius::CONTROL, window, cx))
 }

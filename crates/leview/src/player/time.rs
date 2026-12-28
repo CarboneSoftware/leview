@@ -5,11 +5,16 @@ const HOUR: u64 = 3600;
 /// `h:mm:ss` in a file of one hour or more, and `m:ss` in the others.
 pub fn clock(seconds: u64, total: u64) -> String {
     let (minutes, rest) = (seconds / 60, seconds % 60);
-    if total >= HOUR {
+    if has_hours(total) {
         format!("{}:{:02}:{rest:02}", minutes / 60, minutes % 60)
     } else {
         format!("{minutes}:{rest:02}")
     }
+}
+
+/// Whether the times of a file of that many seconds have hours.
+pub fn has_hours(total: u64) -> bool {
+    total >= HOUR
 }
 
 /// The time that is left, which goes down as the elapsed one goes up.

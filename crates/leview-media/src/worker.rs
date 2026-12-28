@@ -12,7 +12,7 @@ use leview_core::ipc::{
     Done, MediaCommand, MediaEvent, MediaInfo, Outcome, PlayState, Reply, Request, Track,
     TrackKind, VideoInfo, read_message, write_message,
 };
-use leview_core::{Error, ErrorKind, trace};
+use leview_core::{Error, ErrorKind, limits, trace};
 use leview_win::graphics::Driver;
 use leview_win::{file, process};
 
@@ -23,7 +23,7 @@ use crate::mpv::{Event, Format, Mpv, Value};
 pub const LIBRARY: &str = "libmpv-2.dll";
 
 /// What the user cannot change (architecture, section 5.4).
-const OPTIONS: [(&str, &str); 25] = [
+const OPTIONS: [(&str, &str); 26] = [
     // Nothing of an mpv that the user may have.
     ("config", "no"),
     ("load-scripts", "no"),
@@ -50,6 +50,8 @@ const OPTIONS: [(&str, &str); 25] = [
     ("idle", "yes"),
     ("hwdec", "auto"),
     ("audio-pitch-correction", "yes"),
+    // What is chosen for a file is not for the next one.
+    ("reset-on-next-file", "aid,sid,sub-delay"),
     ("audio-display", "no"),
     ("stop-screensaver", "yes"),
     ("volume-max", "100"),
@@ -91,6 +93,7 @@ const PAUSE: u64 = 1;
 const END: u64 = 2;
 const BUFFERING: u64 = 3;
 const POSITION: u64 = 4;
+const TRACKS: u64 = 5;
 /// Number of the commands whose answer is not for the UI process. Its own numbers start at 1.
 const QUIET: u64 = 0;
 
@@ -105,6 +108,11 @@ fn lavf_options() -> String {
         r#"protocol_whitelist=file,format_whitelist="{}""#,
         demuxers.join(",")
     )
+}
+
+/// The extensions of the subtitles that mpv looks for beside a video.
+fn subtitle_extensions() -> String {
+    formats::SUBTITLES.map(|(extension, _)| extension).join(",")
 }
 
 /// What the process is for.
@@ -126,29 +134,11 @@ pub fn run(library: &Path, plays: &Plays<'_>) -> Result<(), Error> {
         Plays::Music => None,
     };
     let (sender, commands) = mpsc::channel();
-    let lavf = lavf_options();
-    let mut options = OPTIONS.to_vec();
-    options.push(("demuxer-lavf-o", &lavf));
-    match plays {
-        Plays::Video { cache } => {
-            if let Some(cache) = cache.and_then(Path::to_str) {
-                options.push(("gpu-shader-cache-dir", cache));
-            }
-        }
-        // The last value of an option is the one that counts.
-        Plays::Music => options.extend(MUSIC_OPTIONS),
-    }
-    let mpv = Mpv::new(library, &options).and_then(|mpv| {
-        mpv.observe(PAUSE, "pause", Format::Flag)?;
-        mpv.observe(END, "eof-reached", Format::Flag)?;
-        mpv.observe(BUFFERING, "paused-for-cache", Format::Flag)?;
-        mpv.observe(POSITION, "time-pos", Format::Number)?;
-        mpv.observe_log("warn")?;
-        Ok(Arc::new(mpv))
-    });
+    let mpv = start_mpv(library, plays, &[]);
     let output = io::stdout().lock();
     match mpv {
         Ok(mpv) => {
+            let mpv = Arc::new(mpv);
             read_commands(sender, Some(mpv.clone()))?;
             trace::event("mpv_ready");
             Player::new(&mpv, driver, output).run(&commands)?;
@@ -160,6 +150,32 @@ pub fn run(library: &Path, plays: &Plays<'_>) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// `more` are options that go after those of Leview.
+fn start_mpv(library: &Path, plays: &Plays<'_>, more: &[(&str, &str)]) -> Result<Mpv, Error> {
+    let (lavf, subtitles) = (lavf_options(), subtitle_extensions());
+    let mut options = OPTIONS.to_vec();
+    options.push(("demuxer-lavf-o", &lavf));
+    options.push(("sub-auto-exts", &subtitles));
+    match plays {
+        Plays::Video { cache } => {
+            if let Some(cache) = cache.and_then(Path::to_str) {
+                options.push(("gpu-shader-cache-dir", cache));
+            }
+        }
+        // The last value of an option is the one that counts.
+        Plays::Music => options.extend(MUSIC_OPTIONS),
+    }
+    options.extend(more);
+    let mpv = Mpv::new(library, &options)?;
+    mpv.observe(PAUSE, "pause", Format::Flag)?;
+    mpv.observe(END, "eof-reached", Format::Flag)?;
+    mpv.observe(BUFFERING, "paused-for-cache", Format::Flag)?;
+    mpv.observe(POSITION, "time-pos", Format::Number)?;
+    mpv.observe(TRACKS, "track-list", Format::Nothing)?;
+    mpv.observe_log("warn")?;
+    Ok(mpv)
 }
 
 /// Reads the commands in a thread of its own, because the main one waits for mpv.
@@ -205,6 +221,8 @@ struct Player<'a, W> {
     wants_video: bool,
     /// The number of the `seek` that has no answer yet, and until when it is waited for.
     jumping: Option<(u64, Instant)>,
+    /// The numbers of the commands that choose a track and have no answer yet, and whether they ask for a sound.
+    choosing: Vec<(u64, bool)>,
     /// The file that is open.
     file: Option<OpenFile>,
     /// What reads the file found something wrong in it.
@@ -215,6 +233,8 @@ struct Player<'a, W> {
 }
 
 struct OpenFile {
+    /// Those that were said last.
+    tracks: Vec<Track>,
     /// Its jumps need `EARLIER`.
     is_mpeg: bool,
     duration_ms: Option<u64>,
@@ -241,6 +261,7 @@ impl<'a, W: Write> Player<'a, W> {
             loading: None,
             wants_video: false,
             jumping: None,
+            choosing: Vec::new(),
             file: None,
             has_faults: false,
             state: PlayState::default(),
@@ -292,19 +313,7 @@ impl<'a, W: Write> Player<'a, W> {
                 video,
                 window,
             } => {
-                let path = PathBuf::from(path);
-                // For mpv, an address is a file as well.
-                if !path.is_absolute() {
-                    return Err(Error::new(ErrorKind::Internal, "it is not a file"));
-                }
-                // mpv does not say why a file cannot be read, and it would open a device.
-                file::open(&path)?;
-                let path = path.to_str().ok_or_else(|| {
-                    Error::new(
-                        ErrorKind::Internal,
-                        "mpv cannot open a name that is not Unicode",
-                    )
-                })?;
+                let path = readable(path.into())?;
                 if let Some(id) = self.loading.take() {
                     self.answer(
                         id,
@@ -329,7 +338,7 @@ impl<'a, W: Write> Player<'a, W> {
                 };
                 mpv.command(QUIET, &["set", "start", &start])?;
                 mpv.command(QUIET, &["set", "pause", flag(paused)])?;
-                mpv.command(id, &["loadfile", path])?;
+                mpv.command(id, &["loadfile", &path])?;
                 trace::event("load_started");
                 self.loading = Some(id);
             }
@@ -367,6 +376,30 @@ impl<'a, W: Write> Player<'a, W> {
             MediaCommand::Speed { value } => {
                 mpv.command(id, &["set", "speed", &value.to_string()])?;
             }
+            MediaCommand::AudioTrack { track } => {
+                mpv.command(id, &["set", "aid", &track_number(track)])?;
+                self.choosing.push((id, track.is_some()));
+            }
+            MediaCommand::SubtitleTrack { track } => {
+                mpv.command(id, &["set", "sid", &track_number(track)])?;
+                self.choosing.push((id, false));
+            }
+            MediaCommand::AddSubtitle { path } => {
+                let path = PathBuf::from(path);
+                if !formats::is_subtitle(&path) {
+                    return Err(Error::new(ErrorKind::Unsupported, "it has no subtitles"));
+                }
+                // The same file again is chosen, and not added twice.
+                mpv.command(id, &["sub-add", &readable(path)?, "cached"])?;
+            }
+            MediaCommand::SubtitleDelay { ms } => {
+                let seconds = ms as f64 / 1000.0;
+                mpv.command(id, &["set", "sub-delay", &seconds.to_string()])?;
+            }
+            MediaCommand::SubtitleRoom { percent } => {
+                let position = 100 - percent.min(100);
+                mpv.command(id, &["set", "sub-pos", &position.to_string()])?;
+            }
             // `run` ends before.
             MediaCommand::Quit => {}
         }
@@ -397,6 +430,11 @@ impl<'a, W: Write> Player<'a, W> {
                         self.answer(id, error.map_or(Ok(()), Err))?;
                     }
                 }
+                let chosen = self.choosing.iter().position(|(chosen, _)| *chosen == id);
+                if let Some(place) = chosen {
+                    let (_, wants_sound) = self.choosing.remove(place);
+                    self.say_tracks(true, wants_sound)?;
+                }
             }
             Event::Loaded => self.loaded()?,
             Event::Redirected => {
@@ -424,6 +462,7 @@ impl<'a, W: Write> Player<'a, W> {
                     file.position = Some(milliseconds(position));
                 }
             }
+            Event::Changed(TRACKS, _) => self.say_tracks(false, false)?,
             Event::Log {
                 prefix,
                 level,
@@ -460,6 +499,7 @@ impl<'a, W: Write> Player<'a, W> {
         // Several names of the same format come together.
         let is_exact = has_video || format.split(',').any(|name| EXACT_SONGS.contains(&name));
         self.file = Some(OpenFile {
+            tracks: info.tracks.clone(),
             is_mpeg,
             is_exact,
             duration_ms: info.duration_ms,
@@ -477,6 +517,35 @@ impl<'a, W: Write> Player<'a, W> {
             self.answer(id, Ok(()))?;
         }
         self.say_state()
+    }
+
+    /// Says the tracks if they have changed, or also if they have not when somebody has `chosen` one: whoever did
+    /// expects it to be the one that is played, and it may not be. mpv tells of them also while it opens a file, whose tracks
+    /// are said when it is open.
+    fn say_tracks(&mut self, chosen: bool, wants_sound: bool) -> io::Result<()> {
+        let Some(file) = &mut self.file else {
+            return Ok(());
+        };
+        let tracks = info(self.mpv).tracks;
+        // Between two files there are none.
+        if tracks.is_empty() || (!chosen && tracks == file.tracks) {
+            return Ok(());
+        }
+        // Nobody asks for none, so if none is left, the one that was chosen has no decoder.
+        let has_sound = |tracks: &[Track]| {
+            let mut tracks = tracks.iter();
+            tracks.any(|track| track.kind == TrackKind::Audio && track.selected)
+        };
+        let expects_sound = wants_sound || has_sound(&file.tracks);
+        let is_silent = file.started && expects_sound && !has_sound(&tracks);
+        file.tracks.clone_from(&tracks);
+        self.say(&MediaEvent::Tracks { tracks })?;
+        if is_silent {
+            self.say(&MediaEvent::Warning {
+                sound_unsupported: true,
+            })?;
+        }
+        Ok(())
     }
 
     /// The first picture is out. From here on it is known which tracks mpv could decode.
@@ -645,6 +714,24 @@ impl<'a, W: Write> Player<'a, W> {
     }
 }
 
+/// The file as mpv takes it, if it is one and can be read.
+fn readable(path: PathBuf) -> Result<String, Error> {
+    // For mpv, an address is a file as well.
+    if !path.is_absolute() {
+        return Err(Error::new(ErrorKind::Internal, "it is not a file"));
+    }
+    // mpv does not say why a file cannot be read, and it would open a device.
+    file::open(&path)?;
+    path.into_os_string().into_string().map_err(|_| {
+        let detail = "mpv cannot open a name that is not Unicode";
+        Error::new(ErrorKind::Internal, detail)
+    })
+}
+
+fn track_number(track: Option<i64>) -> String {
+    track.map_or_else(|| "no".to_owned(), |track| track.to_string())
+}
+
 /// Whether what mpv says in its log means that the file is damaged.
 fn is_fault(prefix: &str, level: &str, text: &str) -> bool {
     DEMUXERS.contains(&prefix)
@@ -673,13 +760,15 @@ fn info(mpv: &Mpv) -> MediaInfo {
             .map(milliseconds),
         ..MediaInfo::default()
     };
-    // More than any real file has, so that a false one does not fill the message.
-    let count = mpv.integer("track-list/count").unwrap_or_default().min(256);
+    // So that a false file does not fill the message.
+    let count = mpv.integer("track-list/count").unwrap_or_default();
+    let count = count.min(limits::TRACKS as i64);
     for index in 0..count {
         let name = |field: &str| format!("track-list/{index}/{field}");
         let text = |field| {
             let text = mpv.text(&name(field))?;
-            Some(text.chars().take(200).collect()).filter(|text: &String| !text.is_empty())
+            Some(text.chars().take(limits::TRACK_LETTERS).collect())
+                .filter(|text: &String| !text.is_empty())
         };
         let positive = |field| {
             let number = mpv.integer(&name(field))?;
@@ -712,6 +801,7 @@ fn info(mpv: &Mpv) -> MediaInfo {
             codec: text("codec"),
             channels: positive("demux-channel-count"),
             external: mpv.flag(&name("external")).unwrap_or_default(),
+            selected: mpv.flag(&name("selected")).unwrap_or_default(),
         });
     }
     info
@@ -730,6 +820,9 @@ fn flag(value: bool) -> &'static str {
 }
 
 #[cfg(test)]
+mod track_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -746,6 +839,7 @@ mod tests {
     fn a_position_that_waits_for_a_jump_does_not_keep_the_processor_busy() {
         let now = Instant::now();
         let file = OpenFile {
+            tracks: Vec::new(),
             is_mpeg: false,
             is_exact: true,
             duration_ms: None,

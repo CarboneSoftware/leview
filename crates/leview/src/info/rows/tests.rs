@@ -9,6 +9,7 @@ use leview_win::sandbox::{Sandbox, Trial};
 use serde_json::{Map, Value};
 
 use super::*;
+use crate::i18n::Language;
 use crate::info::source::{Disk, basics, media};
 use crate::workers::{ImageWorker, Pending};
 

@@ -4,11 +4,16 @@
 use std::path::Path;
 
 use futures_channel::mpsc::Receiver;
-use gpui::{Context, EventEmitter, Subscription, Task};
-use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo, PlayState, WidePath};
+use gpui::{AppContext, Context, EventEmitter, Subscription, Task};
+use leview_core::ipc::{
+    MediaCommand, MediaEvent, MediaInfo, PlayState, Track, TrackKind, WidePath,
+};
+use leview_core::limits::{TRACK_LETTERS, TRACKS};
+use leview_core::text::cleaned_to;
 use leview_core::{Error, ErrorKind};
 
 use super::surface::VideoSurface;
+use crate::info::source::{Languages, languages};
 use crate::media_worker::News;
 use crate::opening::Playing;
 use crate::preferences::Preferences;
@@ -17,11 +22,43 @@ use crate::preferences::Preferences;
 pub const JUMP_MS: u64 = 5_000;
 pub const VOLUME_STEP: u8 = 5;
 
-/// The volume, and whether it is muted. They belong to the window and go from one file to the next.
+/// How far each step moves the subtitles.
+pub const DELAY_STEP_MS: i64 = 100;
+
+/// How fast it plays, in quarters. The tone of the sound is always the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Speed(u8);
+
+impl Speed {
+    /// Those that can be chosen, from 0.25 to 2.
+    pub const ALL: [Self; 8] = [
+        Self(1),
+        Self(2),
+        Self(3),
+        Self(4),
+        Self(5),
+        Self(6),
+        Self(7),
+        Self(8),
+    ];
+
+    pub fn value(self) -> f64 {
+        f64::from(self.0) / 4.0
+    }
+}
+
+impl Default for Speed {
+    fn default() -> Self {
+        Self(4)
+    }
+}
+
+/// The volume, whether it is muted, and the speed. They belong to the window and go from one file to the next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sound {
     pub volume: u8,
     pub muted: bool,
+    pub speed: Speed,
 }
 
 /// Where a file starts to play. It is not the beginning if it was playing before.
@@ -46,6 +83,10 @@ pub enum PlaybackEvent {
     Ended,
     /// The user has changed something.
     Used,
+    /// It has other tracks, or plays others.
+    Tracks,
+    /// The file of subtitles cannot be read. What plays goes on.
+    NotAdded,
     /// Its sound cannot be decoded.
     Silent,
     /// It cannot go on from that point, because of the file.
@@ -64,6 +105,9 @@ pub struct Playback {
     surface: Option<VideoSurface>,
     ready: bool,
     info: MediaInfo,
+    /// The names of the languages of its tracks, once Windows has said them.
+    languages: Languages,
+    naming: Task<()>,
     state: PlayState,
     position_ms: u64,
     /// A point was asked for, and the worker may still say others.
@@ -72,11 +116,29 @@ pub struct Playback {
     /// The volume is that of the settings, or the one that the user has given it. Until then, it is a default one.
     volume_known: bool,
     muted: bool,
+    speed: Speed,
+    /// How much later the subtitles are shown.
+    delay_ms: i64,
+    /// The part of the picture that the controls cover, as the worker knows it.
+    room: u8,
     /// How many files the worker was asked for, and which of them the news are about.
     asked: u64,
     heard: u64,
     news: Task<()>,
     _settings: Subscription,
+}
+
+/// The tracks that a worker says, whose texts come from the file and are not to be trusted.
+fn presentable(mut tracks: Vec<Track>) -> Vec<Track> {
+    tracks.truncate(TRACKS);
+    for track in &mut tracks {
+        for text in [&mut track.language, &mut track.title] {
+            *text = text
+                .take()
+                .and_then(|text| cleaned_to(&text, TRACK_LETTERS));
+        }
+    }
+    tracks
 }
 
 impl Playback {
@@ -92,12 +154,17 @@ impl Playback {
             surface: None,
             ready: false,
             info: MediaInfo::default(),
+            languages: Languages::default(),
+            naming: Task::ready(()),
             state: PlayState::default(),
             position_ms: 0,
             jumping: false,
             volume: sound.map_or(Preferences::of(cx).volume, |sound| sound.volume),
             volume_known: sound.is_some() || !Preferences::are_coming(cx),
             muted: sound.is_some_and(|sound| sound.muted),
+            speed: sound.map_or_else(Speed::default, |sound| sound.speed),
+            delay_ms: 0,
+            room: 0,
             asked: 0,
             heard: 1,
             news: Task::ready(()),
@@ -121,6 +188,12 @@ impl Playback {
         if self.muted {
             self.send(MediaCommand::Mute { value: true });
         }
+        if self.speed != Speed::default() {
+            self.send(MediaCommand::Speed {
+                value: self.speed.value(),
+            });
+        }
+        self.room = 0;
         self.news = cx.spawn(async move |this, cx| {
             loop {
                 let news = news.recv().await.unwrap_or_else(|_| {
@@ -190,6 +263,7 @@ impl Playback {
         };
         self.position_ms = from.ms;
         self.jumping = false;
+        self.delay_ms = 0;
         self.asked += 1;
         self.send(MediaCommand::Load {
             path: WidePath::from(path),
@@ -213,6 +287,7 @@ impl Playback {
         Sound {
             volume: self.volume,
             muted: self.muted,
+            speed: self.speed,
         }
     }
 
@@ -284,7 +359,11 @@ impl Playback {
             News::Event(MediaEvent::Loaded(info)) => {
                 // A video is ready with its first picture.
                 self.ready = info.video.is_none();
-                self.info = info;
+                self.info = MediaInfo {
+                    tracks: presentable(info.tracks),
+                    ..info
+                };
+                self.name_languages(cx);
                 if self.ready {
                     cx.emit(PlaybackEvent::Ready);
                 }
@@ -294,6 +373,12 @@ impl Playback {
                 cx.emit(PlaybackEvent::FirstFrame);
                 cx.emit(PlaybackEvent::Ready);
             }
+            News::Event(MediaEvent::Tracks { tracks }) => {
+                self.info.tracks = presentable(tracks);
+                self.name_languages(cx);
+                cx.emit(PlaybackEvent::Tracks);
+            }
+            News::NotAdded => cx.emit(PlaybackEvent::NotAdded),
             News::Event(MediaEvent::Time { ms }) => {
                 if self.jumping || self.position_ms == ms {
                     return;
@@ -405,5 +490,94 @@ impl Playback {
         self.muted = !self.muted;
         self.send(MediaCommand::Mute { value: self.muted });
         cx.emit(PlaybackEvent::Used);
+    }
+
+    pub fn speed(&self) -> Speed {
+        self.speed
+    }
+
+    pub fn set_speed(&mut self, speed: Speed, cx: &mut Context<Self>) {
+        self.speed = speed;
+        self.send(MediaCommand::Speed {
+            value: speed.value(),
+        });
+        cx.emit(PlaybackEvent::Used);
+    }
+
+    /// Those of a kind, in the order of the file.
+    pub fn tracks(&self, kind: TrackKind) -> impl Iterator<Item = &Track> {
+        let tracks = self.info.tracks.iter();
+        tracks.filter(move |track| track.kind == kind)
+    }
+
+    pub fn languages(&self) -> &Languages {
+        &self.languages
+    }
+
+    fn name_languages(&mut self, cx: &mut Context<Self>) {
+        let codes = self.info.tracks.iter().filter_map(|track| {
+            let code = track.language.as_ref()?;
+            (!self.languages.contains_key(code)).then(|| code.clone())
+        });
+        let codes: Vec<_> = codes.collect();
+        if codes.is_empty() {
+            return;
+        }
+        let names = cx.background_spawn(async move { languages(codes.iter()) });
+        self.naming = cx.spawn(async move |this, cx| {
+            let names = names.await;
+            let _ = this.update(cx, |this, cx| {
+                this.languages.extend(names);
+                cx.emit(PlaybackEvent::Tracks);
+            });
+        });
+    }
+
+    pub fn has_sound_on(&self) -> bool {
+        self.tracks(TrackKind::Audio).any(|track| track.selected)
+    }
+
+    pub fn has_subtitles_on(&self) -> bool {
+        self.tracks(TrackKind::Subtitle).any(|track| track.selected)
+    }
+
+    /// Plays this track instead of the one of its kind that plays, or none. The worker says later whether it could.
+    pub fn choose_track(&mut self, kind: TrackKind, id: Option<i64>, cx: &mut Context<Self>) {
+        for track in &mut self.info.tracks {
+            if track.kind == kind {
+                track.selected = Some(track.id) == id;
+            }
+        }
+        self.send(if kind == TrackKind::Audio {
+            MediaCommand::AudioTrack { track: id }
+        } else {
+            MediaCommand::SubtitleTrack { track: id }
+        });
+        cx.emit(PlaybackEvent::Used);
+    }
+
+    pub fn add_subtitles(&self, path: &Path) {
+        self.send(MediaCommand::AddSubtitle {
+            path: WidePath::from(path),
+        });
+    }
+
+    pub fn delay_ms(&self) -> i64 {
+        self.delay_ms
+    }
+
+    /// Shows the subtitles that many steps later, or earlier if it is below zero.
+    pub fn delay_subtitles(&mut self, steps: i64, cx: &mut Context<Self>) {
+        self.delay_ms += steps * DELAY_STEP_MS;
+        self.send(MediaCommand::SubtitleDelay { ms: self.delay_ms });
+        cx.emit(PlaybackEvent::Used);
+    }
+
+    /// The controls cover this part of the picture, from its bottom, so the subtitles go above it.
+    pub fn leave_room(&mut self, percent: u8) {
+        if self.room != percent && self.has_subtitles_on() {
+            self.room = percent;
+            self.send(MediaCommand::SubtitleRoom { percent });
+        }
     }
 }

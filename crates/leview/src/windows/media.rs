@@ -33,7 +33,7 @@ use crate::info::rows::{Kind, Subject};
 use crate::info::{self, InfoPanel, ShowInformation};
 use crate::media_worker::News;
 use crate::opening::{FolderSource, MusicTools, Opening, Playing, Source, Sources, received};
-use crate::player::playback::{Place, Playback, Sound};
+use crate::player::playback::{Place, Playback, PlaybackEvent, Sound};
 use crate::player::{Before, FullScreen, LeaveFullScreen, PlayOrPause, PlayerEvent, PlayerView};
 use crate::preferences::Preferences;
 use crate::ui::dialog::Dialog;
@@ -47,11 +47,13 @@ use crate::viewer::file_error::{file_error, file_name};
 use crate::viewer::image::{ImageSource, ImageView, LOADING_DELAY, loading, whole_stage};
 use crate::workers::{Opened, Pending};
 
+mod controls;
 mod edit;
 mod files;
 mod print;
 mod save;
 
+use controls::WindowControls;
 use edit::{Editing, Intent};
 use files::Deletion;
 use print::Printing;
@@ -152,12 +154,12 @@ enum View {
     /// It covers the whole window and has its own title bar.
     Player {
         view: Entity<PlayerView>,
-        _events: Subscription,
+        _events: [Subscription; 3],
     },
     /// It has its own title bar too.
     Music {
         view: Entity<MusicView>,
-        _events: Subscription,
+        _events: [Subscription; 2],
     },
     Failed(ErrorKind),
 }
@@ -240,6 +242,8 @@ pub struct MediaWindow {
     resuming: Option<Place>,
     /// It stays open when the file changes.
     info: Option<(Entity<InfoPanel>, Subscription)>,
+    /// What Windows shows of what plays here, from the first time that something does.
+    controls: Option<WindowControls>,
 }
 
 impl MediaWindow {
@@ -352,6 +356,7 @@ impl MediaWindow {
             copying: None,
             resuming: None,
             info: None,
+            controls: None,
         }
     }
 
@@ -744,9 +749,19 @@ impl MediaWindow {
                         PlayerEvent::Browse(steps) => this.browse(*steps, window, cx),
                         PlayerEvent::OnlySound => this.only_sound(window, cx),
                     });
+                let followed = cx.observe_in(&player, window, |this, _, window, cx| {
+                    this.tell_windows(window, cx);
+                });
+                // With its controls hidden, the view says nothing of the time.
+                let playback = player.read(cx).playback().clone();
+                let passed = cx.subscribe_in(&playback, window, |this, _, event, window, cx| {
+                    if matches!(event, PlaybackEvent::Moved { new_second: true }) {
+                        this.tell_windows(window, cx);
+                    }
+                });
                 file.view = View::Player {
                     view: player,
-                    _events: events,
+                    _events: [events, followed, passed],
                 };
                 self.changed(window, cx);
             }
@@ -832,9 +847,12 @@ impl MediaWindow {
         if window.is_fullscreen() {
             window.toggle_fullscreen();
         }
+        let followed = cx.observe_in(&view, window, |this, _, window, cx| {
+            this.tell_windows(window, cx);
+        });
         file.view = View::Music {
             view,
-            _events: events,
+            _events: [events, followed],
         };
         self.changed(window, cx);
     }
@@ -903,6 +921,7 @@ impl MediaWindow {
         self.tell_player(cx);
         self.tell_info(cx);
         self.share_info(cx);
+        self.tell_windows(window, cx);
         cx.notify();
     }
 
@@ -1298,6 +1317,7 @@ impl Render for MediaWindow {
             can_show: self.can_show(),
             can_save: matches!(file.view, View::Image(_) | View::Opening),
             can_print: matches!(file.view, View::Image(_)),
+            speed: None,
             unseen: false,
         };
         let title = TitleBar::new(name).actions(acts.bar(window, cx));
@@ -1404,6 +1424,8 @@ fn held_files_end(cx: &mut Context<MediaWindow>) -> impl IntoElement {
     .absolute()
 }
 
+#[cfg(test)]
+mod controls_tests;
 #[cfg(test)]
 mod edit_object_tests;
 #[cfg(test)]

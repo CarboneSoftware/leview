@@ -20,8 +20,8 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 12 Image editor | done | pass | pass | review: general, performance; 2 review rounds (1 fix), then three small display fixes without a new review; 1 test round, no criterion failed. `bench edit`: slowest of 1,040 slider changes 70 ms, and 75 ms when the tester repeated it; limited to 4 cores, 81 ms, before the last three fixes. Bench: image 385 ms closed, 360 ms with a window open, 160 MB, also before them. Whole end-to-end suite 115 of 115 in about 25 min |
 | 13 Draw, text and shapes | done | pass | pass | review: general only; 4 review rounds (3 fixes; the user authorised the third); 1 test round, no criterion failed. `bench edit`: slowest stroke 70 ms, slowest slider change 94 ms, not repeated after the last fixes. From here on the user wants only the tests relevant to each phase: draw_image 10 of 10, edit_image 19 of 19, 2 of settings and 3 of save_image. The whole end-to-end suite did not run |
 | 14 Pixelate and print | done | pass | pass | review: general only; 4 reviews, none with blocking findings, and the last small fixes (end of a drag, coarse tone, texts of the waiting printer) without a new review; 2 test rounds (1 fix). Only the relevant end-to-end tests ran; on the final code pixelate_print 7 of 7, draw_image 10 of 10 and 4 of edit_image. A real printer was never used: this computer only has Microsoft Print to PDF |
-| 15 Player extras | pending | — | — | |
-| 16 Timeline preview, resume and frames | pending | — | — | |
+| 15 Player extras | done | pass | pass | review: general only; 2 reviews, none with blocking findings (the second one of the application identity); 2 test rounds: the first stopped because a panel of Windows stayed open, no criterion failed. Only the relevant end-to-end tests ran: player_extras 5 of 5, 6 of play_video and 3 of play_song. `bench audio`: 103 MB, over the target of 100 |
+| 16 Timeline preview, resume and frames | in-progress | — | — | |
 | 17 Trim, rotate and mute a video | pending | — | — | |
 | 18 Trim audio | pending | — | — | |
 | 19 Updates | pending | — | — | |
@@ -181,6 +181,12 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 14: `ImageInfo` has `density`; what JPEG, PNG or BMP say goes before EXIF. Fit to page leaves 8 mm of white; actual size uses all that the printer reaches. The first orientation follows the picture. Copies go from 1 to 99.
 - 14: the doubles for printers are in `leview`, not in `leview-win`. Variables LEVIEW_TRIAL_PRINTER and LEVIEW_TRIAL_NOISE exist only in debug builds. New sample `plate.jpg` (samples version 17).
 - 14: every drag of the editor and of the colour picker ends where the button goes up, also if the last movement does not arrive.
+- 15: Leview has one identity in Windows, `Servaltek.Leview` (`leview_win::identity::ID`), in the interface process, its file types and the Start menu shortcut. Without it the media controls said "Unknown application". A copy that is not installed can still say so.
+- 15: the protocol of the media worker says `track` instead of `id` and has `selected`, the event `tracks` and the command `subtitle_room`, which keeps the subtitles above the bar.
+- 15: the speed goes on to the next file of the same window. The delay row is in the menu only while a subtitle is on.
+- 15: in a narrow window, Speed is in More; under 480 px the total time is hidden.
+- 15: the timeline that Windows shows cannot be dragged. The cover goes to Windows as a PNG in memory.
+- 15: samples version 18, with the folder `tracks`.
 
 ## Non-blocking review notes
 
@@ -259,4 +265,9 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 14: selecting text in text fields and in the information panel, and moving the picture in the viewer, still ignore the position where the button goes up.
 - 14: if a process ends inside `StartDocW`, or if a shared printer changes its name or title, the job stays in the queue of Windows.
 - 14 (test): not checked: a person reading the hidden areas (a model did it), a driver that hangs with its window open, closing with unsaved edits while the printer asks, and printing near 268 megapixels.
+- 15: `bench audio` gives 103 MB and the target is 100. The commit before gave 102 and phase 05 gave 59, so it grew between those phases, cause not known. Find it in phase 20 at the latest.
+- 15: while paused, going from a delay of +0.5 s to -0.5 s can show no embedded subtitle until playback goes on.
+- 15: a press by UI Automation in the same instant in which a menu closes is lost; 60 ms later it works.
+- 15: with Quick Settings open, Windows can keep a paused player as the current one when another starts. With it closed, the last one that started is the current one.
+- 15 (test): not checked: picture subtitles (PGS, VobSub), a slow network folder, a real screen reader, listening by ear, Leview pinned to the taskbar, and an update from an installation without the identity.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

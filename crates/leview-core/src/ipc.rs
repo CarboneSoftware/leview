@@ -464,6 +464,27 @@ pub enum MediaCommand {
     Speed {
         value: f64,
     },
+    /// The sound that is heard, by the number of its track. Nothing for none.
+    AudioTrack {
+        // Not `id`, which is that of the request.
+        track: Option<i64>,
+    },
+    /// The subtitles that are shown.
+    SubtitleTrack {
+        track: Option<i64>,
+    },
+    /// Reads the subtitles of another file, and shows them.
+    AddSubtitle {
+        path: WidePath,
+    },
+    /// How much later the subtitles are shown, or earlier if it is below zero.
+    SubtitleDelay {
+        ms: i64,
+    },
+    /// The part of the picture, from its bottom, that something else covers. The subtitles go above it.
+    SubtitleRoom {
+        percent: u8,
+    },
 }
 
 /// What a media worker says without being asked.
@@ -474,6 +495,10 @@ pub enum MediaEvent {
     Loaded(MediaInfo),
     /// Its first picture is on screen.
     FirstFrame,
+    /// The file has other tracks than those that were said, or plays others.
+    Tracks {
+        tracks: Vec<Track>,
+    },
     /// The position, ten times per second at most.
     Time {
         ms: u64,
@@ -526,6 +551,8 @@ pub struct Track {
     pub channels: Option<u32>,
     /// Whether it comes from another file.
     pub external: bool,
+    /// Whether it is the one of its kind that is played.
+    pub selected: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -734,6 +761,14 @@ mod tests {
             (
                 MediaCommand::Volume { value: 40 },
                 r#"{"id":1,"cmd":"volume","value":40}"#,
+            ),
+            (
+                MediaCommand::SubtitleTrack { track: None },
+                r#"{"id":1,"cmd":"subtitle_track","track":null}"#,
+            ),
+            (
+                MediaCommand::SubtitleDelay { ms: -500 },
+                r#"{"id":1,"cmd":"subtitle_delay","ms":-500}"#,
             ),
         ];
         for (command, text) in commands {

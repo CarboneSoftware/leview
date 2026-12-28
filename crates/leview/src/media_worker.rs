@@ -38,6 +38,8 @@ pub enum News {
     Arrived,
     /// The file cannot be opened. The worker can open another one.
     Refused(Error),
+    /// The file of subtitles cannot be read. What plays goes on.
+    NotAdded,
     /// The worker has ended. Nothing comes after this.
     Failed(Error),
 }
@@ -142,7 +144,14 @@ fn is_load(command: &MediaCommand) -> bool {
 fn is_for_one_file(command: &MediaCommand) -> bool {
     matches!(
         command,
-        MediaCommand::Play | MediaCommand::Pause | MediaCommand::Stop | MediaCommand::Seek { .. }
+        MediaCommand::Play
+            | MediaCommand::Pause
+            | MediaCommand::Stop
+            | MediaCommand::Seek { .. }
+            | MediaCommand::AudioTrack { .. }
+            | MediaCommand::SubtitleTrack { .. }
+            | MediaCommand::AddSubtitle { .. }
+            | MediaCommand::SubtitleDelay { .. }
     )
 }
 
@@ -152,6 +161,7 @@ struct Sent {
     kind: Discriminant<MediaCommand>,
     is_load: bool,
     is_jump: bool,
+    is_subtitle: bool,
     /// Processor time that the worker had used when it was sent.
     at: Duration,
 }
@@ -271,6 +281,7 @@ impl Supervisor {
                 kind,
                 is_load: is_load(&command),
                 is_jump: is_jump(&command),
+                is_subtitle: matches!(command, MediaCommand::AddSubtitle { .. }),
                 at: self.processor_time(),
             };
             if sent.is_load {
@@ -310,6 +321,8 @@ impl Supervisor {
                     // The rest are changes that can be asked for again.
                     if sent.is_load {
                         self.tell(News::Refused(error));
+                    } else if sent.is_subtitle {
+                        self.tell(News::NotAdded);
                     }
                 }
                 if sent.is_jump && !self.waiting.iter().any(is_jump) {

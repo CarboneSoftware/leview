@@ -10,6 +10,7 @@ pub mod file;
 pub mod folder;
 pub mod fonts;
 pub mod graphics;
+pub mod identity;
 pub mod instance;
 mod job;
 pub mod letters;
@@ -24,6 +25,7 @@ pub mod sandbox;
 pub mod save_file;
 pub mod shell;
 pub mod shm;
+pub mod smtc;
 pub mod surface;
 pub mod window;
 
