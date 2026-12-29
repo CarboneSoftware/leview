@@ -14,10 +14,13 @@ mod editing;
 use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::process::Command;
+use std::thread::sleep;
+use std::time::Duration;
 
 use common::expected;
 use editing::{Folder, edited, maximise, name, set, wait_for_title};
 use leview_e2e::{Leview, Picture};
+use uiautomation::UIElement;
 use uiautomation::patterns::{
     UIRangeValuePattern, UISelectionItemPattern, UITogglePattern, UIValuePattern,
 };
@@ -839,6 +842,69 @@ fn every_tool_works_in_the_smallest_window() {
     wait_for_title(&leview, &format!("{}.png - Leview", edited()));
     let [width, height] = size_of(&folder, &format!("{}.png", edited()));
     assert!(width == height && width < 900, "{width} {height}");
+    assert!(folder.is_intact());
+}
+
+/// How much of the rectangle of a window, at each of its sides, is only for Windows to resize it. In a window with room
+/// enough, the last button ends where the rest begins.
+fn border(leview: &Leview) -> i32 {
+    leview.resize(800.0, 560.0).unwrap();
+    sleep(Duration::from_millis(500));
+    let bounds = |part: UIElement| part.get_bounding_rectangle().unwrap();
+    let close = bounds(leview.find("window-close").unwrap());
+    let border = bounds(leview.window().unwrap()).get_right() - close.get_right();
+    assert!((0..30).contains(&border), "{border}");
+    border
+}
+
+/// The least window, in both languages. Leave and Save go on doing the same without their words.
+#[test]
+fn everything_is_inside_the_narrowest_window() {
+    let folder = Folder::chart();
+    let mut outside = Vec::new();
+    for language in ["es", "en"] {
+        let settings = format!(
+            r#"{{"version":1,"volume":0,"default_app_offer_done":true,"language":"{language}"}}"#
+        );
+        let leview = Leview::start_with_settings(&[&folder.path], &settings).unwrap();
+        leview.find("image").unwrap();
+        leview.press("e").unwrap();
+        leview.find("crop-frame").unwrap();
+        let border = border(&leview);
+        for tool in ["tool-rotate", "tool-adjust", "tool-crop"] {
+            leview.click(tool).unwrap();
+            for width in [420.0, 440.0, 480.0] {
+                leview.resize(width, 560.0).unwrap();
+                sleep(Duration::from_millis(400));
+                let window = leview.window().unwrap().get_bounding_rectangle().unwrap();
+                let parts = leview.parts_of_window(&leview.window().unwrap()).unwrap();
+                for part in parts {
+                    let id = part.get_automation_id().unwrap_or_default();
+                    let bounds = part.get_bounding_rectangle().unwrap();
+                    let is_out = bounds.get_left() < window.get_left() + border
+                        || bounds.get_right() > window.get_right() - border;
+                    // The handles of the frame are around the picture, and have no identifier.
+                    if is_out && !id.is_empty() {
+                        outside.push(format!(
+                            "{id} at {width} in {language}, {tool}: {bounds} of {window}"
+                        ));
+                    }
+                }
+            }
+        }
+        leview.resize(420.0, 560.0).unwrap();
+        leview.click("tool-rotate").unwrap();
+        leview.click("turn-right").unwrap();
+        wait_until_enabled(&leview, "edit-save", true);
+        leview.click("edit-save").unwrap();
+        leview.find("save-name").unwrap();
+        leview.press("{esc}").unwrap();
+        leview.click("edit-leave").unwrap();
+        leview.find("edit-stay").unwrap();
+        leview.invoke("dialog-other").unwrap();
+        leview.find("edit").unwrap();
+    }
+    assert!(outside.is_empty(), "{outside:#?}");
     assert!(folder.is_intact());
 }
 

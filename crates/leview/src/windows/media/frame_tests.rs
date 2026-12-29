@@ -19,19 +19,19 @@ use crate::ui::testing::{announced, assert_announced, press};
 use crate::windows::MIN_SIZE;
 use crate::workers::Picture;
 
-struct Window<'a> {
-    saver: Arc<Mutex<FakeSaver>>,
-    actions: Arc<Mutex<FakeFiles>>,
-    players: Rc<RefCell<Vec<FakeWorker>>>,
-    cx: &'a mut VisualTestContext,
+pub(super) struct Window<'a> {
+    pub(super) saver: Arc<Mutex<FakeSaver>>,
+    pub(super) actions: Arc<Mutex<FakeFiles>>,
+    pub(super) players: Rc<RefCell<Vec<FakeWorker>>>,
+    pub(super) cx: &'a mut VisualTestContext,
 }
 
 /// A video of ten minutes that plays, at 4:00.
-fn open(cx: &mut TestAppContext) -> Window<'_> {
+pub(super) fn open(cx: &mut TestAppContext) -> Window<'_> {
     open_in(Language::English, cx)
 }
 
-fn open_in(language: Language, cx: &mut TestAppContext) -> Window<'_> {
+pub(super) fn open_in(language: Language, cx: &mut TestAppContext) -> Window<'_> {
     let (fakes, saver) = cx.update(|cx| {
         app::init(language, cx);
         (use_fake_files(cx), use_fake_saver(cx))
@@ -76,38 +76,38 @@ fn open_in(language: Language, cx: &mut TestAppContext) -> Window<'_> {
 }
 
 impl Window<'_> {
-    fn sees(&mut self, id: &'static str) -> bool {
+    pub(super) fn sees(&mut self, id: &'static str) -> bool {
         self.cx.run_until_parked();
         self.cx.debug_bounds(id).is_some()
     }
 
-    fn press(&mut self, keys: &'static str) {
+    pub(super) fn press(&mut self, keys: &'static str) {
         press(self.cx, keys);
         self.cx.run_until_parked();
     }
 
-    fn click(&mut self, id: &'static str) {
+    pub(super) fn click(&mut self, id: &'static str) {
         self.cx.run_until_parked();
         let centre = self.cx.debug_bounds(id).unwrap().center();
         self.cx.simulate_click(centre, Modifiers::default());
         self.cx.run_until_parked();
     }
 
-    fn say(&mut self, news: News) {
+    pub(super) fn say(&mut self, news: News) {
         let mut players = self.players.borrow_mut();
         players.last_mut().unwrap().news.try_send(news).unwrap();
         drop(players);
         self.cx.run_until_parked();
     }
 
-    fn told(&mut self) -> Vec<MediaCommand> {
+    pub(super) fn told(&mut self) -> Vec<MediaCommand> {
         self.cx.run_until_parked();
         let players = self.players.borrow();
         std::mem::take(&mut *players.last().unwrap().told.lock().unwrap())
     }
 
     /// The worker gives the picture that is on screen.
-    fn give(&mut self) {
+    pub(super) fn give(&mut self) {
         assert_eq!(self.told(), [MediaCommand::SaveFrame]);
         self.say(News::Frame(Ok(Picture {
             size: [40, 30],
@@ -116,21 +116,21 @@ impl Window<'_> {
         })));
     }
 
-    fn saved(&mut self) -> Vec<String> {
+    pub(super) fn saved(&mut self) -> Vec<String> {
         self.cx.run_until_parked();
         std::mem::take(&mut self.saver.lock().unwrap().saved)
     }
 
-    fn fails(&self, kind: ErrorKind) {
+    pub(super) fn fails(&self, kind: ErrorKind) {
         self.saver.lock().unwrap().ending = Some(Err(kind));
     }
 
-    fn choose_in_more(&mut self, id: &'static str) {
+    pub(super) fn choose_in_more(&mut self, id: &'static str) {
         self.click("more");
         self.click(id);
     }
 
-    fn says(&mut self, text: &str) -> bool {
+    pub(super) fn says(&mut self, text: &str) -> bool {
         let said = announced(self.cx);
         said.iter().any(|(_, said)| said == text)
     }

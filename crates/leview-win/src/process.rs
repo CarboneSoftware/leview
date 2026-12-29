@@ -15,7 +15,9 @@ use windows::Win32::Foundation::{
     DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, FILETIME, GetHandleInformation, HANDLE,
     HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, NTSTATUS, SetHandleInformation, WAIT_TIMEOUT,
 };
-use windows::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_WRITE_DATA};
+use windows::Win32::Storage::FileSystem::{
+    FILE_GENERIC_READ, FILE_READ_ATTRIBUTES, FILE_WRITE_DATA, SYNCHRONIZE,
+};
 use windows::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
 };
@@ -29,9 +31,9 @@ use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetCurrentProcess, GetProcessTimes, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    BELOW_NORMAL_PRIORITY_CLASS, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
     PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
@@ -84,6 +86,17 @@ pub struct Confinement<'a> {
     pub sandbox: Option<Sandbox>,
     /// The file of its events, which it could not open from a sandbox. It learns its number as its last argument.
     pub trace: Option<&'a File>,
+    /// It works only when the others of the computer do not need the processor.
+    pub is_behind: bool,
+}
+
+/// What a process gets of its parent. Without `errors`, it has nowhere to write them.
+#[derive(Clone, Copy)]
+struct Handles<'a> {
+    input: BorrowedHandle<'a>,
+    output: BorrowedHandle<'a>,
+    errors: Option<BorrowedHandle<'a>>,
+    other: Option<BorrowedHandle<'a>>,
 }
 
 impl Confinement<'_> {
@@ -92,6 +105,7 @@ impl Confinement<'_> {
             memory,
             sandbox: None,
             trace: None,
+            is_behind: false,
         }
     }
 }
@@ -123,11 +137,16 @@ impl Worker {
         let (replies, worker_output) = io::pipe()?;
         let nowhere = OpenOptions::new().write(true).open("NUL")?;
         let number = (worker_output.as_raw_handle() as HandleValue).to_string();
+        let handles = Handles {
+            input: worker_input.as_handle(),
+            output: nowhere.as_handle(),
+            errors: Some(nowhere.as_handle()),
+            other: Some(worker_output.as_handle()),
+        };
         let worker = Self::launch_with(
             program,
             &[WORKER_ARGUMENT, kind, &number],
-            [worker_input.as_handle(), nowhere.as_handle()],
-            Some(worker_output.as_handle()),
+            handles,
             &Confinement::of_memory(memory),
         )?;
         Ok((worker, Pipes { requests, replies }))
@@ -147,24 +166,68 @@ impl Worker {
         Ok((tool, answer))
     }
 
+    /// Starts a program that is not Leview, with no input, whose output is a file. It can only write in it, and does not
+    /// learn its name. The others of the computer go before it. It gives what the program writes as errors.
+    pub fn writer(
+        program: &Path,
+        arguments: &[&str],
+        file: &File,
+        memory: usize,
+    ) -> io::Result<(Self, PipeReader)> {
+        let (input, _) = io::pipe()?;
+        let (answer, errors) = io::pipe()?;
+        // C programs ask what kind of file it is before they write.
+        let access = FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+        let mut output = HANDLE::default();
+        // SAFETY: the handles are open, and the copy is a new one that nobody else owns.
+        let output = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                raw(file.as_handle()),
+                GetCurrentProcess(),
+                &mut output,
+                access.0,
+                false,
+                DUPLICATE_HANDLE_OPTIONS(0),
+            )?;
+            OwnedHandle::from_raw_handle(output.0)
+        };
+        let handles = Handles {
+            input: input.as_handle(),
+            output: output.as_handle(),
+            errors: Some(errors.as_handle()),
+            other: None,
+        };
+        let confinement = Confinement {
+            is_behind: true,
+            ..Confinement::of_memory(memory)
+        };
+        let tool = Self::launch_with(program, arguments, handles, &confinement)?;
+        Ok((tool, answer))
+    }
+
     pub(crate) fn launch(
         program: &Path,
         arguments: &[&str],
-        pipes: [BorrowedHandle; 2],
+        [input, output]: [BorrowedHandle; 2],
         confinement: &Confinement,
     ) -> io::Result<Self> {
-        Self::launch_with(program, arguments, pipes, None, confinement)
+        let handles = Handles {
+            input,
+            output,
+            errors: None,
+            other: None,
+        };
+        Self::launch_with(program, arguments, handles, confinement)
     }
 
-    /// With `messages`, the process gets that handle too, and its error output is the same as the other one.
     fn launch_with(
         program: &Path,
         arguments: &[&str],
-        pipes: [BorrowedHandle; 2],
-        messages: Option<BorrowedHandle>,
+        handles: Handles,
         confinement: &Confinement,
     ) -> io::Result<Self> {
-        let launch = || Self::try_launch(program, arguments, pipes, messages, confinement);
+        let launch = || Self::try_launch(program, arguments, handles, confinement);
         let result = launch();
         let Some(sandbox) = confinement.sandbox else {
             return result;
@@ -191,17 +254,20 @@ impl Worker {
     fn try_launch(
         program: &Path,
         arguments: &[&str],
-        pipes: [BorrowedHandle; 2],
-        messages: Option<BorrowedHandle>,
+        handles: Handles,
         confinement: &Confinement,
     ) -> io::Result<Self> {
         let job = Job::new(confinement.memory)?;
         if confinement.sandbox.is_some() {
             job.keep_from_the_desktop()?;
         }
-        let mut inherited = pipes.map(raw).to_vec();
+        let [input, output] = [handles.input, handles.output].map(raw);
+        let errors = handles.errors.map(raw);
+        let mut inherited = vec![input, output];
+        // Windows takes each one only once.
+        inherited.extend(errors.filter(|errors| *errors != output));
         inherited.extend(confinement.trace.map(|file| raw(file.as_handle())));
-        inherited.extend(messages.map(raw));
+        inherited.extend(handles.other.map(raw));
         for &handle in &inherited {
             // SAFETY: all of them are open while they are borrowed.
             unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)? };
@@ -229,9 +295,9 @@ impl Worker {
                 cb: mem::size_of::<STARTUPINFOEXW>() as u32,
                 // The pointer does not turn into the one of a program that is starting.
                 dwFlags: STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK,
-                hStdInput: inherited[0],
-                hStdOutput: inherited[1],
-                hStdError: messages.map_or(INVALID_HANDLE_VALUE, |_| inherited[1]),
+                hStdInput: input,
+                hStdOutput: output,
+                hStdError: errors.unwrap_or(INVALID_HANDLE_VALUE),
                 ..Default::default()
             },
             lpAttributeList: attributes.list(),
@@ -248,6 +314,11 @@ impl Worker {
         let application = wide(program);
         // Not the folder of the user's files, which a worker would keep from being deleted.
         let folder = program.parent().map(wide);
+        // Without a console, which would show a window for the programs that use one.
+        let mut how = EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS;
+        if confinement.is_behind {
+            how |= BELOW_NORMAL_PRIORITY_CLASS;
+        }
         let mut started = PROCESS_INFORMATION::default();
         // SAFETY: every pointer is to a value that lives until the end of this function.
         unsafe {
@@ -257,8 +328,7 @@ impl Worker {
                 None,
                 None,
                 true,
-                // Without a console, which would show a window for the programs that use one.
-                EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS,
+                how,
                 None,
                 PCWSTR(
                     folder
@@ -316,6 +386,20 @@ impl Worker {
         drop(_job);
         // SAFETY: the handle is open.
         unsafe { WaitForSingleObject(raw(process.as_handle()), LIMIT_MS) };
+    }
+
+    /// With which code the process ended. It waits for that, and it is an error if it takes longer than `time`.
+    pub fn ending(&self, time: Duration) -> io::Result<u32> {
+        let process = raw(self.process.as_handle());
+        let mut code = 0;
+        // SAFETY: the handle is open, and the number is ours.
+        unsafe {
+            if WaitForSingleObject(process, time.as_millis() as u32) == WAIT_TIMEOUT {
+                return Err(io::Error::from(io::ErrorKind::TimedOut));
+            }
+            GetExitCodeProcess(process, &mut code)?;
+        }
+        Ok(code)
     }
 
     fn give(&self, handle: BorrowedHandle, access: u32) -> io::Result<HandleValue> {
@@ -601,6 +685,7 @@ pub fn memory(process: u32) -> io::Result<Memory> {
 mod tests {
     use windows::Win32::Foundation::FreeLibrary;
     use windows::Win32::System::LibraryLoader::LoadLibraryW;
+    use windows::Win32::System::Threading::GetPriorityClass;
 
     use super::*;
 
@@ -769,8 +854,12 @@ mod tests {
         let worker = Worker::launch_with(
             &std::env::current_exe().unwrap(),
             &["--exact", name, "--nocapture", "--", MARK, &number],
-            [input.as_handle(), nowhere.as_handle()],
-            Some(output.as_handle()),
+            Handles {
+                input: input.as_handle(),
+                output: nowhere.as_handle(),
+                errors: Some(nowhere.as_handle()),
+                other: Some(output.as_handle()),
+            },
             &Confinement::of_memory(1 << 30),
         )
         .unwrap();
@@ -779,6 +868,40 @@ mod tests {
         answer.read_to_string(&mut text).unwrap();
         assert_eq!(text, "one\ntwo\n");
         worker.end();
+    }
+
+    /// It runs again as the program that writes, behind the others.
+    #[test]
+    fn a_program_writes_in_a_file_that_it_does_not_know() {
+        const MARK: &str = "leview writer";
+        let name = "process::tests::a_program_writes_in_a_file_that_it_does_not_know";
+        if std::env::args().any(|text| text == MARK) {
+            // SAFETY: it only asks about this process.
+            let class = unsafe { GetPriorityClass(GetCurrentProcess()) };
+            assert_eq!(class, BELOW_NORMAL_PRIORITY_CLASS.0);
+            assert_eq!(io::stdin().read(&mut [0; 8]).unwrap(), 0);
+            io::Write::write_all(&mut io::stderr(), b"an error\n").unwrap();
+            // SAFETY: the handle is that of the output, which stays open.
+            let mut file = std::mem::ManuallyDrop::new(unsafe {
+                File::from_raw_handle(io::stdout().as_raw_handle())
+            });
+            io::Write::write_all(&mut *file, b"the content").unwrap();
+            assert!(file.read(&mut [0; 8]).is_err(), "it only writes");
+            std::process::exit(7);
+        }
+        let path = std::env::temp_dir().join(format!("leview-writer-{}", std::process::id()));
+        let file = File::create_new(&path).unwrap();
+        let arguments = ["--exact", name, "--nocapture", "--", MARK];
+        let program = std::env::current_exe().unwrap();
+        let (tool, mut errors) = Worker::writer(&program, &arguments, &file, 1 << 30).unwrap();
+        let mut text = String::new();
+        errors.read_to_string(&mut text).unwrap();
+        let ending = tool.ending(Duration::from_secs(10)).unwrap();
+        drop(file);
+        let written = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!((ending, &text[..]), (7, "an error\n"));
+        assert!(written.ends_with("the content"), "{written}");
     }
 
     #[test]

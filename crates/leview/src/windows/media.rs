@@ -49,6 +49,7 @@ use crate::workers::{Opened, Pending};
 
 mod controls;
 mod edit;
+mod edit_video;
 mod files;
 mod frame;
 mod print;
@@ -104,7 +105,7 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("pageup", Previous, Some(FILE)),
         KeyBinding::new("pagedown", Next, Some(FILE)),
         KeyBinding::new("i", ShowInformation, Some(FILE)),
-        KeyBinding::new("e", EditFile, view),
+        KeyBinding::new("e", EditFile, Some(FILE)),
         KeyBinding::new("ctrl-c", CopyFile, Some(&copy)),
         KeyBinding::new("ctrl-s", SaveAs, Some(&delete)),
         KeyBinding::new("ctrl-shift-s", SaveFrame, Some(&delete)),
@@ -337,7 +338,7 @@ impl MediaWindow {
         cx.on_focus_lost(window, |this, window, cx| {
             if let Some(focus) = this.dialog_focus().cloned() {
                 window.focus(&focus, cx);
-            } else if this.player().is_none() && this.music().is_none() {
+            } else if this.editing.is_some() || this.player().is_none() && this.music().is_none() {
                 let focus = this.view_focus(cx);
                 window.focus(&focus, cx);
             }
@@ -897,6 +898,8 @@ impl MediaWindow {
             self.leave(window, cx);
             cx.notify();
         } else {
+            // Without what plays it, nobody can go on editing it.
+            self.editing = None;
             self.fail(kind, window, cx);
         }
     }
@@ -1270,7 +1273,7 @@ impl Render for MediaWindow {
             return self.whole(frame, window, cx);
         };
         if let Some(editing) = &self.editing {
-            return self.whole(editing.editor.clone(), window, cx);
+            return self.whole(editing.editor.view(), window, cx);
         }
         let is_late = file.change.as_ref().is_some_and(|change| change.late);
         let view: AnyElement = match &file.view {
@@ -1444,6 +1447,8 @@ mod controls_tests;
 mod edit_object_tests;
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod edit_video_tests;
 #[cfg(test)]
 mod file_tests;
 #[cfg(test)]

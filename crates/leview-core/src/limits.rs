@@ -16,6 +16,8 @@ pub const EXPORT_WORKER_BYTES: usize = 3 << 30;
 pub const MEDIA_WORKER_BYTES: usize = 4 << 30;
 /// Memory of a print worker, besides the picture that it is lent. The program of the maker of the printer is in it.
 pub const PRINT_WORKER_BYTES: usize = 3 << 30;
+/// Memory of FFmpeg while it saves. Compressing an 8K video with 10 bits takes most of it.
+pub const FFMPEG_BYTES: usize = 8 << 30;
 /// Tracks of a video or a song, and letters of their titles: more than any real file has.
 pub const TRACKS: usize = 256;
 pub const TRACK_LETTERS: usize = 200;

@@ -70,6 +70,11 @@ impl Regional {
         Self::read(None)
     }
 
+    /// What goes between the units and the decimals.
+    pub fn mark(&self) -> &str {
+        &self.decimal
+    }
+
     /// That of a place, such as `es-AR`, as Windows brings it.
     pub fn named(name: &str) -> Self {
         Self::read(Some(wide(name)))

@@ -567,7 +567,7 @@ fn the_buttons_wait_too(cx: &mut TestAppContext) {
         move |media: &mut super::MediaWindow,
               window: &mut gpui::Window,
               cx: &mut gpui::Context<super::MediaWindow>| {
-            let editor = media.editing.as_ref().unwrap().editor.clone();
+            let editor = media.editing.as_ref().unwrap().image().clone();
             editor.update(cx, |editor, cx| editor.act_for_test(what, window, cx));
         }
     };
@@ -774,7 +774,7 @@ fn undoing_as_far_as_the_crop_ends_the_text(cx: &mut TestAppContext) {
 fn a_save_ends_the_text_before_what_comes_after(cx: &mut TestAppContext) {
     let mut editor = with_text_tool(cx);
     editor.at_once_and(&["new", "a", "b", "home", "x"], |media, window, cx| {
-        let editor = media.editing.as_ref().unwrap().editor.clone();
+        let editor = media.editing.as_ref().unwrap().image().clone();
         editor.update(cx, |editor, cx| {
             editor.act_for_test("save", window, cx);
             for key in ["enter", "delete"] {
@@ -799,7 +799,7 @@ fn a_save_ends_the_text_before_what_comes_after(cx: &mut TestAppContext) {
 fn a_size_is_not_put_back_while_something_waits(cx: &mut TestAppContext) {
     let mut editor = with_text_tool(cx);
     editor.at_once_and(&["new", "a", "home", "x"], |media, window, cx| {
-        let editor = media.editing.as_ref().unwrap().editor.clone();
+        let editor = media.editing.as_ref().unwrap().image().clone();
         let shown = editor.update(cx, |editor, cx| {
             editor.write_size_for_test("30", window, cx)
         });

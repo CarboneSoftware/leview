@@ -464,6 +464,10 @@ pub enum MediaCommand {
     Speed {
         value: f64,
     },
+    /// Shows the picture turned that many degrees clockwise, besides how it is turned in the file.
+    Rotate {
+        degrees: u16,
+    },
     /// The sound that is heard, by the number of its track. Nothing for none.
     AudioTrack {
         // Not `id`, which is that of the request.

@@ -184,7 +184,7 @@ impl Editor<'_> {
     /// What an input method shows until the user has chosen.
     pub(super) fn compose(&mut self, text: &str) {
         let editor = self.media.read_with(self.cx, |media, _| {
-            media.editing.as_ref().unwrap().editor.clone()
+            media.editing.as_ref().unwrap().image().clone()
         });
         self.cx.update(|window, cx| {
             editor.update(cx, |editor, cx| {
@@ -199,7 +199,7 @@ impl Editor<'_> {
     /// Chooses several fonts, without anything running in the background between them.
     pub(super) fn choose_fonts(&mut self, fonts: &[&str]) {
         let editor = self.media.read_with(self.cx, |media, _| {
-            media.editing.as_ref().unwrap().editor.clone()
+            media.editing.as_ref().unwrap().image().clone()
         });
         editor.update(self.cx, |editor, cx| {
             for font in fonts {
@@ -222,7 +222,7 @@ impl Editor<'_> {
     ) {
         let media = self.media.clone();
         self.cx.update(|window, cx| {
-            let editor = media.read(cx).editing.as_ref().unwrap().editor.clone();
+            let editor = media.read(cx).editing.as_ref().unwrap().image().clone();
             editor.update(cx, |editor, cx| {
                 for key in keys {
                     if *key == "new" {
@@ -260,7 +260,7 @@ impl Editor<'_> {
     ) {
         let media = self.media.clone();
         self.cx.update(|window, cx| {
-            let editor = media.read(cx).editing.as_ref().unwrap().editor.clone();
+            let editor = media.read(cx).editing.as_ref().unwrap().image().clone();
             editor.update(cx, |editor, cx| act(editor, window, cx));
         });
     }
@@ -272,7 +272,7 @@ impl Editor<'_> {
 
     pub(super) fn with_editor<T>(&mut self, ask: impl FnOnce(&ImageEditor) -> T) -> T {
         self.media.read_with(self.cx, |media, cx| {
-            ask(media.editing.as_ref().unwrap().editor.read(cx))
+            ask(media.editing.as_ref().unwrap().image().read(cx))
         })
     }
 
@@ -369,7 +369,7 @@ fn a_crop_is_applied_and_can_be_changed_later(cx: &mut TestAppContext) {
     assert!(!editor.sees("crop-frame"));
     let image = editor.media.read_with(editor.cx, |media, cx| {
         let editing = media.editing.as_ref().unwrap();
-        editing.editor.read(cx).shown_size()
+        editing.image().read(cx).shown_size()
     });
     assert_eq!(image, [300, 240]);
 
@@ -819,6 +819,21 @@ fn closing_while_the_edits_are_about_to_be_saved_asks_too(cx: &mut TestAppContex
     ));
 }
 
+/// To wait would change the original, so the question cannot say that it never changes.
+#[gpui::test]
+fn closing_during_a_replacement_says_that_the_original_stays(cx: &mut TestAppContext) {
+    let mut editor = edit(cx);
+    editor.drag("crop-right", [-100.0, 0.0]);
+    editor.saver.lock().unwrap().hold = true;
+    editor.press("ctrl-s");
+    editor.click("save-replace");
+    editor.press("enter");
+    assert!(!editor.cx.simulate_close());
+    assert!(editor.says(
+        "Closing now would cancel the save and discard your edits, and the original would stay as it was."
+    ));
+}
+
 /// FR-18/AC-8 with edits.
 #[gpui::test]
 fn a_save_that_fails_keeps_the_edits(cx: &mut TestAppContext) {
@@ -963,6 +978,24 @@ fn an_image_whose_pixels_do_not_come_says_so(cx: &mut TestAppContext) {
     editor.images.lock().unwrap().picture_size = Some([40, 30]);
     editor.press("e");
     assert!(!editor.is_editing() && editor.says(text));
+}
+
+/// The same bar as that of a video.
+#[gpui::test]
+fn the_title_bar_is_whole_in_every_narrow_window(cx: &mut TestAppContext) {
+    for language in [Language::English, Language::Spanish] {
+        let mut editor = open_in(language, PHOTOS, [400, 300], cx);
+        editor.press("e");
+        for width in (420..=700).step_by(20).map(|width| width as f32) {
+            editor.resize([width, MIN_SIZE.height]);
+            let ids = ["undo", "redo", "edit-leave", "edit-save", "window-close"];
+            for id in ids {
+                let area = editor.area(id);
+                let is_inside = area.left() >= px(0.0) && area.right() <= px(width);
+                assert!(is_inside, "{id}: {area:?} in {width}");
+            }
+        }
+    }
 }
 
 #[gpui::test]

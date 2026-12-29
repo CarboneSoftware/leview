@@ -1,16 +1,19 @@
-//! The image of the window is edited in it, and nobody leaves its edits behind without being asked (FR-11).
+//! The image or the video of the window is edited in it, and nobody leaves its edits behind without being asked (FR-11).
 
-use gpui::{App, AppContext, ClickEvent, Context, Entity, FocusHandle, Subscription, Window};
+use gpui::{
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, IntoElement, Subscription, Window,
+};
 
 use super::{EditFile, MediaWindow, View};
+use crate::editor::video::VideoEditor;
 use crate::editor::{EditorEvent, ImageEditor, Start};
 use crate::file_actions::Reason;
 use crate::i18n::{t, t_with};
 use crate::ui::button::{Button, IconButton};
 use crate::ui::dialog::Dialog;
-use crate::ui::icon::Icon;
 use crate::viewer::file_error::file_name;
 use crate::windows::file_notice::{Action, Said};
+use crate::windows::more::{self, Editable};
 
 /// Why the user leaves the editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,17 +26,76 @@ pub(super) enum Intent {
     Browse(isize),
 }
 
+/// What the file is edited with.
+#[derive(Clone)]
+pub(super) enum Editor {
+    Image(Entity<ImageEditor>),
+    Video(Entity<VideoEditor>),
+}
+
+impl Editor {
+    pub(super) fn view(&self) -> AnyElement {
+        match self {
+            Self::Image(editor) => editor.clone().into_any_element(),
+            Self::Video(editor) => editor.clone().into_any_element(),
+        }
+    }
+
+    fn is_edited(&self, cx: &App) -> bool {
+        match self {
+            Self::Image(editor) => editor.read(cx).is_edited(),
+            Self::Video(editor) => editor.read(cx).is_edited(),
+        }
+    }
+
+    fn can_save(&self, cx: &App) -> bool {
+        match self {
+            Self::Image(editor) => editor.read(cx).can_save(),
+            Self::Video(editor) => editor.read(cx).can_save(),
+        }
+    }
+}
+
 pub(super) struct Editing {
-    pub(super) editor: Entity<ImageEditor>,
+    pub(super) editor: Editor,
     /// The user is being asked what to do with the edits before this.
     question: Option<(Intent, FocusHandle)>,
+    /// What the user wants to do after a save that has to wait.
+    pub(super) after: Option<Intent>,
     _events: Subscription,
 }
 
 impl Editing {
+    pub(super) fn new(editor: Editor, events: Subscription) -> Self {
+        Self {
+            editor,
+            question: None,
+            after: None,
+            _events: events,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn image(&self) -> &Entity<ImageEditor> {
+        match &self.editor {
+            Editor::Image(editor) => editor,
+            Editor::Video(_) => panic!("it is a video"),
+        }
+    }
+
+    pub(super) fn video(&self) -> Option<&Entity<VideoEditor>> {
+        match &self.editor {
+            Editor::Image(_) => None,
+            Editor::Video(editor) => Some(editor),
+        }
+    }
+
     /// That of the text that is being written, of what is selected or of the editor, in this order.
     pub(super) fn focus(&self, cx: &App) -> FocusHandle {
-        self.editor.read(cx).home()
+        match &self.editor {
+            Editor::Image(editor) => editor.read(cx).home(),
+            Editor::Video(editor) => editor.read(cx).focus().clone(),
+        }
     }
 
     pub(super) fn question_focus(&self) -> Option<&FocusHandle> {
@@ -45,29 +107,23 @@ impl MediaWindow {
     /// The button of the title bar. An image that moves cannot be edited, and it says so.
     pub(super) fn edit_button(&self, cx: &App) -> Option<IconButton> {
         let file = self.file.as_ref()?;
-        let button = IconButton::new("edit", Icon::Edit, t(cx, "edit-name"));
         let is_late = file.change.as_ref().is_some_and(|change| change.late);
-        let button = match &file.view {
+        let editable = match &file.view {
             View::Image(image) if image.read(cx).info().animated => {
-                return Some(button.impossible(t(cx, "edit-animated")));
+                Editable::Never(t(cx, "edit-animated"))
             }
-            View::Image(_) => button,
-            View::Opening => button.disabled(is_late),
+            View::Opening if is_late => Editable::Waiting,
+            View::Image(_) | View::Opening => Editable::Now,
+            // The players have their own.
             View::Player { .. } | View::Music { .. } | View::Failed(_) => return None,
         };
-        let view = self.focus.clone();
-        Some(button.shortcut(t(cx, "shortcut-edit")).on_click(
-            move |event: &ClickEvent, window, cx| {
-                // The pointer does not leave the focus on it, so that the keys go on being those of the view.
-                if !event.is_keyboard() {
-                    window.focus(&view, cx);
-                }
-                window.dispatch_action(Box::new(EditFile), cx);
-            },
-        ))
+        Some(more::edit_button(&self.focus, editable, false, cx))
     }
 
     pub(super) fn edit_file(&mut self, _: &EditFile, window: &mut Window, cx: &mut Context<Self>) {
+        if self.player().is_some() {
+            return self.edit_video(window, cx);
+        }
         let (Some(path), Some(image), Some(images), None) = (
             self.file_at_hand(cx),
             self.image().cloned(),
@@ -111,11 +167,7 @@ impl MediaWindow {
                 this.say(Some(said), cx);
             }
         });
-        let editing = Editing {
-            editor,
-            question: None,
-            _events: events,
-        };
+        let editing = Editing::new(Editor::Image(editor), events);
         window.focus(&editing.focus(cx), cx);
         self.editing = Some(editing);
         cx.notify();
@@ -128,11 +180,14 @@ impl MediaWindow {
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> bool {
-        let editing = self.editing.as_ref();
-        let Some(editing) = editing.filter(|editing| editing.editor.read(cx).is_busy()) else {
+        let editor = self.editing.as_ref().map(|editing| editing.editor.clone());
+        let Some(Editor::Image(editor)) = editor else {
             return false;
         };
-        let (editor, this) = (editing.editor.clone(), cx.weak_entity());
+        if !editor.read(cx).is_busy() {
+            return false;
+        }
+        let this = cx.weak_entity();
         editor.update(cx, |editor, cx| {
             editor.when_done(window, cx, move |window, cx| {
                 let _ = this.update(cx, |this, cx| act(this, window, cx));
@@ -144,7 +199,7 @@ impl MediaWindow {
     /// Whether there are edits that nobody has saved, or something that may still be one.
     pub(super) fn has_edits(&self, cx: &App) -> bool {
         let editing = self.editing.as_ref();
-        editing.is_some_and(|editing| editing.editor.read(cx).is_edited())
+        editing.is_some_and(|editing| editing.editor.is_edited(cx))
     }
 
     /// Whether there is a file on that side.
@@ -191,7 +246,10 @@ impl MediaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.editing = None;
+        let editing = self.editing.take();
+        if let Some(editor) = editing.as_ref().and_then(Editing::video) {
+            self.end_video(editor, window, cx);
+        }
         let focus = self.right_focus(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -206,7 +264,7 @@ impl MediaWindow {
     pub(super) fn leaving_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
         let editing = self.editing.as_ref()?;
         let (_, focus) = editing.question.as_ref()?;
-        let can_save = editing.editor.read(cx).can_save();
+        let can_save = editing.editor.can_save(cx);
         let name = file_name(&self.file.as_ref()?.path).to_string();
         let on = |act: fn(&mut Self, Intent, &mut Window, &mut Context<Self>)| {
             let this = cx.weak_entity();
@@ -241,7 +299,7 @@ impl MediaWindow {
         );
         Some(
             dialog
-                // Not until the pixels of the image are there.
+                // Not until the pixels of the image are there, or what there is in the video is known.
                 .waiting(!can_save)
                 .other(t(cx, "edit-leave-discard"), on(Self::carry_out))
                 .aside(

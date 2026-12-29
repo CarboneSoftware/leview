@@ -420,6 +420,9 @@ impl<'a, W: Write> Player<'a, W> {
             MediaCommand::Speed { value } => {
                 mpv.command(id, &["set", "speed", &value.to_string()])?;
             }
+            MediaCommand::Rotate { degrees } => {
+                mpv.command(id, &["set", "video-rotate", &(degrees % 360).to_string()])?;
+            }
             MediaCommand::AudioTrack { track } => {
                 mpv.command(id, &["set", "aid", &track_number(track)])?;
                 self.choosing.push((id, track.is_some()));

@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AccessibleAction, App, ClickEvent, InteractiveElement, IntoElement, KeyboardClickEvent,
-    ParentElement, RenderOnce, Rgba, Role, SharedString, StatefulInteractiveElement, Styled,
-    Toggled, Window, div, px,
+    AccessibleAction, App, ClickEvent, Font, FontWeight, Hsla, InteractiveElement, IntoElement,
+    KeyboardClickEvent, ParentElement, Pixels, RenderOnce, Rgba, Role, SharedString,
+    StatefulInteractiveElement, Styled, TextRun, Toggled, Window, div, font, px,
 };
 
 use super::announced::disabled;
@@ -46,6 +46,8 @@ pub struct Button {
     shortcut: Option<SharedString>,
     kind: ButtonKind,
     large: bool,
+    /// Only its icon is seen, where there is no room for its text.
+    compact: bool,
     disabled: bool,
     on_click: Option<ClickHandler>,
 }
@@ -60,6 +62,7 @@ impl Button {
             shortcut: None,
             kind: ButtonKind::default(),
             large: false,
+            compact: false,
             disabled: false,
             on_click: None,
         }
@@ -68,6 +71,24 @@ impl Button {
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self
+    }
+
+    /// What one with only this text takes, to know whether it fits.
+    pub fn width_of(label: &SharedString, window: &Window) -> Pixels {
+        let run = TextRun {
+            len: label.len(),
+            font: Font {
+                weight: FontWeight(STRONG.weight),
+                ..font(STRONG.family)
+            },
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let system = window.text_system();
+        let line = system.shape_line(label.clone(), px(STRONG.size), &[run], None);
+        line.width + px(2.0 * (space::S16 + BORDER))
     }
 
     /// The keys that do the same, shown in the tooltip.
@@ -84,6 +105,12 @@ impl Button {
     /// The size of the only button of an empty view.
     pub fn large(mut self) -> Self {
         self.large = true;
+        self
+    }
+
+    /// Leaves only its icon. Its text goes to the tooltip.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
         self
     }
 
@@ -178,8 +205,12 @@ impl RenderOnce for Button {
             .text_color(look.text)
             .whitespace_nowrap()
             .children(self.icon.map(|name| icon(name, LEADING_ICON, look.text)))
-            .child(self.label.clone());
+            .when(!self.compact, |button| button.child(self.label.clone()));
         if self.disabled {
+            // Nothing else says what it is for.
+            let button = button.when(self.compact, |button| {
+                button.tooltip(Tooltip::builder(self.label, self.shortcut))
+            });
             return disabled(button).into_any_element();
         }
 
@@ -190,11 +221,10 @@ impl RenderOnce for Button {
             .cursor_pointer()
             .hover(|style| style.bg(look.hover))
             .active(|style| style.bg(look.pressed))
-            .when_some(self.shortcut, |button, keys| {
-                button
-                    .aria_keyshortcuts(keys.clone())
-                    .tooltip(Tooltip::builder(self.label, Some(keys)))
+            .when(self.compact || self.shortcut.is_some(), |button| {
+                button.tooltip(Tooltip::builder(self.label, self.shortcut.clone()))
             })
+            .when_some(self.shortcut, |button, keys| button.aria_keyshortcuts(keys))
             .when_some(self.on_click, |button, press| {
                 button.on_click(move |event, window, cx| press(event, window, cx))
             })

@@ -3,6 +3,7 @@
 pub mod colour;
 pub mod edit;
 mod error;
+pub mod export_plan;
 pub mod facts;
 pub mod formats;
 pub mod glyphs;

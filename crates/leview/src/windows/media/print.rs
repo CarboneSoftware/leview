@@ -2,7 +2,7 @@
 
 use gpui::{AppContext, Context, Entity, FocusHandle, Subscription, Window};
 
-use super::edit::Intent;
+use super::edit::{Editing, Editor, Intent};
 use super::{MediaWindow, PrintFile};
 use crate::print::{PrintDialog, PrintEvent, Subject};
 use crate::viewer::file_error::file_name;
@@ -39,8 +39,11 @@ impl MediaWindow {
             return;
         };
         let (edit, canvas) = match &self.editing {
-            Some(editing) => editing.editor.read(cx).to_print(),
-            None => Default::default(),
+            Some(Editing {
+                editor: Editor::Image(editor),
+                ..
+            }) => editor.read(cx).to_print(),
+            _ => Default::default(),
         };
         // The frame that is printed is the one that the user goes on seeing.
         let was_playing = image.read(cx).is_playing() == Some(true);

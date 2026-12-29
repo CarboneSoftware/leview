@@ -2,6 +2,7 @@
 
 mod bench;
 mod check;
+mod cuts;
 mod dist;
 mod doctor;
 mod download;

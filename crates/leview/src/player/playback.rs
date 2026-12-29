@@ -122,6 +122,9 @@ pub struct Playback {
     volume_known: bool,
     muted: bool,
     speed: Speed,
+    /// What the editor shows of what it would save: the degrees that the picture is turned, and that there is no sound.
+    turned: u16,
+    silenced: bool,
     /// How much later the subtitles are shown.
     delay_ms: i64,
     /// The part of the picture that the controls cover, as the worker knows it.
@@ -172,6 +175,8 @@ impl Playback {
             volume_known: sound.is_some() || !Preferences::are_coming(cx),
             muted: sound.is_some_and(|sound| sound.muted),
             speed: sound.map_or_else(Speed::default, |sound| sound.speed),
+            turned: 0,
+            silenced: false,
             delay_ms: 0,
             room: 0,
             asked: 0,
@@ -197,8 +202,13 @@ impl Playback {
         self.asked = 0;
         self.heard = 1;
         self.send(MediaCommand::Volume { value: self.volume });
-        if self.muted {
+        if self.muted || self.silenced {
             self.send(MediaCommand::Mute { value: true });
+        }
+        if self.turned != 0 {
+            self.send(MediaCommand::Rotate {
+                degrees: self.turned,
+            });
         }
         if self.speed != Speed::default() {
             self.send(MediaCommand::Speed {
@@ -516,7 +526,9 @@ impl Playback {
         self.send(MediaCommand::Volume { value: self.volume });
         if self.muted {
             self.muted = false;
-            self.send(MediaCommand::Mute { value: false });
+            self.send(MediaCommand::Mute {
+                value: self.silenced,
+            });
         }
         Preferences::change(cx, |settings| settings.volume = self.volume);
         cx.emit(PlaybackEvent::Used);
@@ -524,8 +536,25 @@ impl Playback {
 
     pub fn mute(&mut self, cx: &mut Context<Self>) {
         self.muted = !self.muted;
-        self.send(MediaCommand::Mute { value: self.muted });
+        self.send(MediaCommand::Mute {
+            value: self.muted || self.silenced,
+        });
         cx.emit(PlaybackEvent::Used);
+    }
+
+    /// Plays it as an edit leaves it: turned so many degrees clockwise, and without its sound. The volume of the user is
+    /// the same.
+    pub fn show_edit(&mut self, degrees: u16, is_silent: bool) {
+        if self.turned != degrees {
+            self.turned = degrees;
+            self.send(MediaCommand::Rotate { degrees });
+        }
+        if self.silenced != is_silent {
+            self.silenced = is_silent;
+            self.send(MediaCommand::Mute {
+                value: self.muted || is_silent,
+            });
+        }
     }
 
     pub fn speed(&self) -> Speed {

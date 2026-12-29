@@ -22,7 +22,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 14 Pixelate and print | done | pass | pass | review: general only; 4 reviews, none with blocking findings, and the last small fixes (end of a drag, coarse tone, texts of the waiting printer) without a new review; 2 test rounds (1 fix). Only the relevant end-to-end tests ran; on the final code pixelate_print 7 of 7, draw_image 10 of 10 and 4 of edit_image. A real printer was never used: this computer only has Microsoft Print to PDF |
 | 15 Player extras | done | pass | pass | review: general only; 2 reviews, none with blocking findings (the second one of the application identity); 2 test rounds: the first stopped because a panel of Windows stayed open, no criterion failed. Only the relevant end-to-end tests ran: player_extras 5 of 5, 6 of play_video and 3 of play_song. `bench audio`: 103 MB, over the target of 100 |
 | 16 Timeline preview, resume and frames | done | pass | pass | review: general, performance; 2 general reviews and 1 of performance, none with blocking findings; 2 test rounds (1 fix: menus and the offer went out of a narrow window in Spanish). In the second round only the known intermittent pointer test of phase 04 failed, 1 of 5; see the notes. `bench preview` on the final code: 39 ms, no frames dropped. Only the relevant end-to-end tests ran: video_moments 12 of 12 and 9 chosen ones of other files |
-| 17 Trim, rotate and mute a video | pending | — | — | |
+| 17 Trim, rotate and mute a video | done | pass | pass | review: general, security; 2 review rounds (1 fix: the original could be replaced after a late cancel or by a shortened result, and a false closing question), then small fixes without a new review; 2 test rounds (1 fix: the close button was cut off in the narrowest window). Quick cut of 2.6 GB in 15.4 s; slowest answer of the window during an exact cut 1.2 ms. Only the relevant end-to-end tests ran: edit_video 15 of 15, and 20 and 11 chosen ones of other files |
 | 18 Trim audio | pending | — | — | |
 | 19 Updates | pending | — | — | |
 | 20 Release 1.0 readiness | pending | — | — | |
@@ -197,6 +197,18 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 16: every menu now stays whole in its window and shortens long names with an ellipsis; every notice has a maximum width and wraps. This is in the code that all of them share.
 - 16: texts that the design does not have were written in both languages. A write-protected drive (error 19) counts as no permission everywhere.
 - 16: samples version 19, with `long-90min.mkv` and `counter-1080p60.mp4`. `bench preview` makes its own two-hour film the first time.
+- 17: ffmpeg writes to an inherited, write-only handle of the temporary file (`fd:`) and tells its progress on `pipe:2`; section 5.7 says a path and `pipe:1`. MP4 results have no `+faststart`. ffmpeg has a memory limit of 8 GB, which the table of limits does not have.
+- 17: the container of a copy can differ from the original's in more cases than FLV: an exact cut of WebM, or 3GP and AVI with codecs that do not fit, gives MP4 or MKV; FLV with subtitles that do not fit gives MKV. It is said before saving, and replacing is not available.
+- 17: covers are kept only in MP4, and data tracks (such as those of an iPhone) cannot be kept. They are announced, and replacing is not available (BR-02). An exact cut of a file that keeps its cover seeks only on the input side.
+- 17: a result is refused as damaged if ffmpeg reports a demuxing error, or if there are errors and the picture is more than 1 s short. A cut AVI, WMV, FLV or TS that ffmpeg reads without errors is saved as it is.
+- 17: if the video is not the one that was probed when the editor opened, the save is refused with its own text.
+- 17: sound that a quick cut has to compress again is announced only if it loses quality, and replacing stays available. The panel and the dialog say when turning compresses the picture again. The design has neither text.
+- 17: the media worker has the command `Rotate`, and the video surface can take a part of the window.
+- 17: the player process ends while the original is replaced. If that is cancelled or fails, the video opens again in the editor, paused and with the same edits. If the media worker crashes while editing, the selection is lost.
+- 17: a save that was already in place when the user cancelled it to leave is told, and the window stays open. The closing question now says the truth for a replacement. Both apply to images too.
+- 17: the Edit button is disabled, with its reason, when the length is unknown or under 0.1 s.
+- 17: when the file name would have less than 72 px, in both editors, Leave is a back arrow before the name and Save an icon. The design draws nothing narrower than 560 px.
+- 17: new version of the samples. `leview_win::file::hold` is public only for the tests.
 
 ## Non-blocking review notes
 
@@ -285,4 +297,9 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 16: a saved frame of an HDR video can be a little darker than the screen, because mpv adapts the screen to the brightness of the monitor and not the frame that it gives.
 - 16 (test): the picture over the timeline covers subtitles and notices while the pointer is there. Choosing a subtitle while paused exactly where it starts shows nothing until playback goes on.
 - 16 (test): not checked: the pending state of the timeline on screen, a slow or network drive, the position when Windows ends the session, "Show in folder" after saving a frame, scales other than 175 %, and a real screen reader.
+- 17: if another program holds the temporary file for more than 2 s after a cancel, the file stays and only the trace says so, while the window says that no file was left behind.
+- 17: a video deleted or moved while it is edited still gets the question about replacing, and then the general text "Leview couldn't write the file".
+- 17 (test): a quick cut can keep one or two pictures after the chosen end, with gaps between them, because of the order in which they are stored. All that was selected is there.
+- 17 (test): E pressed in the same instant in which the first picture of an image appears did nothing, once. Not investigated.
+- 17 (test): not checked: that the sound goes silent while editing (the tests run at volume 0), the result in another graphical player, scales other than 175 %, the folder picker after a failure, a full disk, camera data tracks and damaged videos on screen, and a real screen reader.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

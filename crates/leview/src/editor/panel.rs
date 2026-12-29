@@ -79,6 +79,22 @@ pub(super) fn column(gap: f32) -> Div {
     div().flex().flex_col().gap(px(gap))
 }
 
+/// What the panel is about.
+pub(super) fn heading(title: SharedString) -> impl IntoElement {
+    div()
+        .id("edit-title")
+        .role(Role::Heading)
+        .aria_level(2)
+        .aria_label(title.clone())
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(sizes::TITLE_BAR))
+        .px(px(space::S16))
+        .text(STRONG)
+        .child(title)
+}
+
 /// Something that takes all the width that there is.
 pub(super) fn wide(content: impl IntoElement) -> Div {
     div().flex().flex_col().flex_1().min_w_0().child(content)
@@ -160,20 +176,7 @@ impl ImageEditor {
         panel
             .w(px(PANEL))
             .border_l_1()
-            .child(
-                div()
-                    .id("edit-title")
-                    .role(Role::Heading)
-                    .aria_level(2)
-                    .aria_label(title.clone())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(sizes::TITLE_BAR))
-                    .px(px(space::S16))
-                    .text(STRONG)
-                    .child(title),
-            )
+            .child(heading(title))
             .child(body)
             .children(foot.map(|foot| {
                 div()

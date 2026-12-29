@@ -21,10 +21,10 @@ use serde::Deserialize;
 use tiff::encoder::{TiffEncoder, colortype};
 
 use crate::download::{digest, download};
-use crate::{fetch_native, folders, info, pictures, songs, tracks, videos};
+use crate::{cuts, fetch_native, folders, info, pictures, songs, tracks, videos};
 
 /// Change it when this file makes other samples, so that the old ones are made again.
-const VERSION: u32 = 19;
+const VERSION: u32 = 20;
 /// More than any sample needs.
 const DOWNLOAD_BYTES: u64 = 32 << 20;
 
@@ -69,6 +69,7 @@ pub fn run() -> anyhow::Result<()> {
     println!("Making the sample files…");
     make_images(&images)?;
     videos::make(&folder.join("video"), &images.join("sample.png"))?;
+    cuts::make(&folder.join("video"), &images.join("sample.png"))?;
     tracks::make(&folder.join("tracks"), &images.join("sample.png"))?;
     let manifest: Manifest = toml::from_str(&manifest).context("fixtures/manifest.toml")?;
     for sample in &manifest.file {

@@ -57,6 +57,9 @@ impl Resume {
 impl PlayerView {
     /// Offers it once, when the video is on screen and it is known where it was left.
     pub(super) fn offer_to_resume(&mut self, cx: &mut Context<Self>) {
+        if self.is_aside {
+            return;
+        }
         let playback = self.playback.read(cx);
         let Some(duration) = playback.duration_ms().filter(|_| playback.has_picture()) else {
             return;
@@ -81,6 +84,11 @@ impl PlayerView {
             });
         });
         cx.notify();
+    }
+
+    /// The user is doing something else with it.
+    pub(super) fn withdraw_offer(&mut self) {
+        self.resume.offer = None;
     }
 
     fn end_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<u64> {

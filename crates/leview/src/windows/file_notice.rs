@@ -39,6 +39,8 @@ pub enum Said {
     /// A frame of the video is this image now. The window goes on with the video. With the name of the file that it has
     /// replaced, if it could not be deleted.
     FrameSaved(PathBuf, Option<SharedString>),
+    /// The user has cancelled the save of a video.
+    NotSaved,
     /// The printer has it.
     Printed(SharedString),
     /// The printer could not do it.
@@ -147,6 +149,7 @@ impl FileNotice {
             }
             Said::NotDrawn => Notice::warning(t(cx, "edit-not-drawn"), dismiss, cx),
             Said::NotEditable => Notice::plain(Icon::Info, t(cx, "edit-animated"), dismiss, cx),
+            Said::NotSaved => Notice::plain(Icon::Info, t(cx, "film-cancelled"), dismiss, cx),
             Said::Printed(printer) => {
                 let text = t_with(cx, "print-sent", "printer", printer.to_string());
                 Notice::plain(Icon::Print, text, dismiss, cx)

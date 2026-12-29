@@ -1,7 +1,10 @@
 //! Saving an image: its name, its folder, its format, its quality and its size, and all that can happen on the way
-//! (FR-18). Design: `save-image-*` and `image-editor-save-error`.
+//! (FR-18). A video that was edited is saved with it too (FR-29, FR-30). Design: `save-image-*`, `image-editor-save-error`
+//! and `video-editor-save*`.
 
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +16,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px, text,
 };
 use leview_core::edit::EditDoc;
+use leview_core::export_plan::{self, Because, Contents, ExportPlan, Lost, StreamKind, VideoEdit};
 use leview_core::formats::FormatId;
 use leview_core::ipc::{Attached, ExportMetadata, ImageInfo, Unseen};
 use leview_core::limits::IMAGE_PIXELS;
@@ -21,17 +25,20 @@ use leview_core::save::{
     self, BEST_QUALITY, Difference, ExportOptions, NameError, NoReplacement, Notice, OUTPUTS,
     QUALITY, Sides,
 };
-use leview_core::text::steady;
+use leview_core::text::{cleaned_to, steady};
 use leview_core::{Error, ErrorKind, trace};
 use leview_win::file::FileId;
 use leview_win::locale::Regional;
 use leview_win::save_file::Place;
 
 use crate::app::Underway;
-use crate::i18n::{t, t_with, t_with_all};
+use crate::i18n::{Texts, t, t_with, t_with_all};
+use crate::info::source::{Languages, language_of};
+use crate::numbers::mark;
 use crate::opening::received;
+use crate::player::time;
 use crate::preferences::sandbox;
-use crate::saving::{Exporter, Followed, Follower, Order, Saved, Saver, Target, follow};
+use crate::saving::{Exporter, Film, Followed, Follower, Order, Saved, Saver, Target, follow};
 use crate::ui::button::{Button, IconButton};
 use crate::ui::choice::Segments;
 use crate::ui::dialog::Dialog;
@@ -46,6 +53,10 @@ use crate::viewer::image::{ImageSource, LOADING_DELAY};
 use crate::workers::{Frames, Opened, Pending, Picture, Pixels, Whole};
 
 const WIDTH: f32 = 600.0;
+/// That of a video, which has less to choose.
+const FILM_WIDTH: f32 = 560.0;
+/// The most of the title of a track that is written.
+const TITLE_LETTERS: usize = 60;
 const SIDE_WIDTH: f32 = 132.0;
 const HINT_ICON: f32 = 20.0;
 /// The size of a file is not worked out until the user stops changing it.
@@ -105,6 +116,18 @@ impl Saver for Nobody {
     fn save_beside(&self, _: Order, _: PathBuf, _: String) -> Pending<PathBuf> {
         oneshot::channel().1
     }
+
+    fn contents(&self, _: PathBuf) -> Pending<Contents> {
+        oneshot::channel().1
+    }
+
+    fn key_before(&self, _: PathBuf, _: Arc<Contents>, _: u64) -> Pending<u64> {
+        oneshot::channel().1
+    }
+
+    fn save_film(&self, _: Film, _: Target, _: Followed) -> Pending<Saved> {
+        oneshot::channel().1
+    }
 }
 
 /// What is saved.
@@ -120,6 +143,8 @@ pub struct Subject {
     pub edited: Option<Edited>,
     /// It is a frame of a video, which is the original and is never replaced.
     pub taken: Option<Taken>,
+    /// It is a video, and nothing of what is said of an image is true of it.
+    pub film: Option<Reel>,
     /// The number of the frame on screen, if it moves.
     pub frame: Option<u32>,
     /// Who has it open.
@@ -134,16 +159,42 @@ pub struct Edited {
 }
 
 /// A frame of a video, with its own size.
+#[derive(Clone)]
 pub struct Taken {
     pub picture: Arc<Picture>,
     /// The one that is suggested for its file, without extension.
     pub name: String,
 }
 
+/// A video with what was done to it.
+pub struct Reel {
+    pub plan: ExportPlan,
+    pub edit: VideoEdit,
+    /// The names of those of its tracks.
+    pub languages: Languages,
+    /// Ends what plays the original, which has it open, so that it can be replaced.
+    pub let_go: Rc<dyn Fn(&mut App)>,
+}
+
 impl Subject {
     /// `file` is the video of that path.
     pub fn of_frame(path: PathBuf, file: FileId, taken: Taken) -> Self {
-        let size = taken.picture.size;
+        Self {
+            taken: Some(taken.clone()),
+            ..Self::without_image(path, file, taken.picture.size)
+        }
+    }
+
+    /// `file` is the video of that path, as it was when it began to be edited.
+    pub fn of_film(path: PathBuf, file: FileId, film: Reel) -> Self {
+        Self {
+            film: Some(film),
+            ..Self::without_image(path, file, [1, 1])
+        }
+    }
+
+    /// Nobody has it open as an image.
+    fn without_image(path: PathBuf, file: FileId, size: Size) -> Self {
         Self {
             path,
             file,
@@ -163,7 +214,8 @@ impl Subject {
             },
             size,
             edited: None,
-            taken: Some(taken),
+            taken: None,
+            film: None,
             frame: None,
             images: Arc::new(NoImages),
         }
@@ -208,6 +260,8 @@ impl ImageSource for NoImages {
 pub enum SaveEvent {
     /// The user has left without saving.
     Closed,
+    /// The user has cancelled the save of a video, of which nothing is left.
+    Cancelled,
     Saved {
         path: PathBuf,
         is_copy: bool,
@@ -215,6 +269,8 @@ pub enum SaveEvent {
         leftover: Option<PathBuf>,
         /// It may still have a small copy of what is hidden.
         is_exposed: bool,
+        /// The user had cancelled it to close the window, but the file was already in its place.
+        is_too_late: bool,
     },
     /// The save has ended, and the user wanted the window to close.
     CloseWindow,
@@ -255,6 +311,8 @@ enum Stage {
         kind: ErrorKind,
         target: Target,
     },
+    /// The video is not the one that the user has cut any more.
+    Changed,
     /// Neither the file that was there nor the new one has its name.
     Aside {
         target: Target,
@@ -443,6 +501,10 @@ impl SaveDialog {
 
     /// Asks for what has to be known only once.
     fn load(&mut self, cx: &mut Context<Self>) {
+        // All that has to be known of a video is in its plan.
+        if self.subject.film.is_some() {
+            return;
+        }
         let edited = self.subject.edited.as_ref().map(|edited| &edited.picture);
         let taken = self.subject.taken.as_ref().map(|taken| &taken.picture);
         match edited.or(taken) {
@@ -529,7 +591,19 @@ impl SaveDialog {
 
     /// Whether everything that the user has to be told before saving is known.
     fn is_ready(&self) -> bool {
-        self.picture.is_some() && self.metadata.is_some()
+        self.subject.film.is_some() || self.picture.is_some() && self.metadata.is_some()
+    }
+
+    /// Whether the options make sense. A video has none.
+    fn has_options(&self) -> bool {
+        self.subject.film.is_some() || self.options().is_some()
+    }
+
+    fn can_replace(&self) -> bool {
+        match &self.subject.film {
+            Some(film) => film.plan.replacement.is_ok(),
+            None => save::check_replacement(&self.subject.info, self.format).is_ok(),
+        }
     }
 
     fn is_busy(&self) -> bool {
@@ -551,6 +625,9 @@ impl SaveDialog {
     }
 
     fn extension(&self) -> String {
+        if let Some(film) = &self.subject.film {
+            return film.plan.extension.clone();
+        }
         let original = self.subject.path.extension().unwrap_or_default();
         save::extension(self.format, &original.to_string_lossy()).to_owned()
     }
@@ -574,7 +651,7 @@ impl SaveDialog {
         self.is_ready()
             && self.check_name(cx).is_ok()
             && self.folder.is_absolute()
-            && self.options().is_some()
+            && self.has_options()
     }
 
     fn go_to_name(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -618,7 +695,10 @@ impl SaveDialog {
             let saved = self.sides.size().unwrap_or(self.subject.size);
             let difference =
                 Difference::new(self.subject.edited.is_some(), self.subject.size, saved);
+            let film = self.subject.film.as_ref();
             let mark = match difference {
+                _ if film.is_some_and(|film| film.edit.is_trimmed()) => t(cx, "film-mark-trimmed"),
+                _ if film.is_some() => t(cx, "film-mark-edited"),
                 Difference::Edited => t(cx, "save-mark-edited"),
                 Difference::Resized(width) => width.to_string().into(),
                 Difference::Nothing => t(cx, "save-mark-copy"),
@@ -781,8 +861,7 @@ impl SaveDialog {
 
     /// Asks before replacing the original, and says if it is not as it was.
     fn ask_to_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let can_replace = save::check_replacement(&self.subject.info, self.format).is_ok();
-        if self.is_busy() || !self.is_ready() || !can_replace || self.options().is_none() {
+        if self.is_busy() || !self.is_ready() || !self.can_replace() || !self.has_options() {
             return;
         }
         let path = self.subject.path.clone();
@@ -796,6 +875,10 @@ impl SaveDialog {
                 original: None,
             };
             match there {
+                // It would not be saved, so there is nothing to ask and the player goes on having it.
+                Ok(Some(file)) if this.subject.film.is_some() && file != known => {
+                    this.go_to(Stage::Changed, window, cx);
+                }
                 Ok(there) => {
                     let file = there.unwrap_or(known);
                     let stage = Stage::AskReplace {
@@ -836,13 +919,12 @@ impl SaveDialog {
     }
 
     fn start(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(options) = self.options() else {
+        let (follower, mut progress, followed) = follow();
+        let Some(saving) = self.saving(&target, followed, cx) else {
             return self.go_to(Stage::Form, window, cx);
         };
         // Only one of them works at a time. It goes on after this, if it is still needed.
         self.estimating = None;
-        let picture = self.picture();
-        let (follower, mut progress, followed) = follow();
         let stage = Stage::Saving {
             follower,
             target: target.clone(),
@@ -865,17 +947,9 @@ impl SaveDialog {
             }
         })
         .detach();
-        let images = self.subject.images.clone();
-        let edit = self.edit();
-        let carried = self.carried(&options);
-        let saver = cx.global::<SaveTools>().0.clone();
         // Even if the window closes, the program stays until nothing is left of a save that is cancelled.
         let underway = Underway::new(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let saving = async {
-                let order = order(picture, edit, carried, &*images, options).await?;
-                Ok(received(saver.save(order, target.clone(), followed).await)?)
-            };
             let saved = saving.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let saved = match saved {
@@ -894,6 +968,39 @@ impl SaveDialog {
         .detach();
     }
 
+    /// The save itself. Nothing if its size makes no sense.
+    fn saving(
+        &mut self,
+        target: &Target,
+        followed: Followed,
+        cx: &mut Context<Self>,
+    ) -> Option<Work> {
+        let saver = cx.global::<SaveTools>().0.clone();
+        let target = target.clone();
+        if let Some(reel) = &self.subject.film {
+            let film = Film {
+                file: self.subject.path.clone(),
+                known: self.subject.file,
+                plan: reel.plan.clone(),
+            };
+            if target.original.is_none() {
+                let let_go = reel.let_go.clone();
+                let_go(cx);
+            }
+            let saved = saver.save_film(film, target, followed);
+            return Some(Box::pin(async { Ok(received(saved.await)?) }));
+        }
+        let options = self.options()?;
+        let picture = self.picture();
+        let images = self.subject.images.clone();
+        let edit = self.edit();
+        let carried = self.carried(&options);
+        Some(Box::pin(async move {
+            let order = order(picture, edit, carried, &*images, options).await?;
+            Ok(received(saver.save(order, target, followed).await)?)
+        }))
+    }
+
     fn ended(
         &mut self,
         saved: Result<Saved, Error>,
@@ -909,16 +1016,7 @@ impl SaveDialog {
             }
         );
         // What happened to the files has to be told, whatever the user wanted.
-        let is_news = |saved: &Saved| {
-            matches!(
-                saved,
-                Saved::Aside { .. }
-                    | Saved::Done {
-                        is_exposed: true,
-                        ..
-                    }
-            )
-        };
+        let is_news = |saved: &Saved| matches!(saved, Saved::Aside { .. } | Saved::Done { .. });
         if is_leaving && !saved.as_ref().is_ok_and(is_news) {
             return cx.emit(SaveEvent::CloseWindow);
         }
@@ -932,6 +1030,7 @@ impl SaveDialog {
                 is_copy,
                 leftover,
                 is_exposed,
+                is_too_late: is_leaving,
             }),
             Ok(Saved::Aside {
                 old,
@@ -945,6 +1044,10 @@ impl SaveDialog {
                     is_certain,
                 };
                 self.go_to(stage, window, cx);
+            }
+            // What was cut is not there any more.
+            Ok(Saved::Taken(_)) if !is_copy && self.subject.film.is_some() => {
+                self.go_to(Stage::Changed, window, cx);
             }
             // It has appeared, or changed, since the user was asked.
             Ok(Saved::Taken(file)) => {
@@ -962,7 +1065,9 @@ impl SaveDialog {
                 };
                 self.go_to(stage, window, cx);
             }
+            Ok(Saved::Changed) => self.go_to(Stage::Changed, window, cx),
             Ok(Saved::IsOriginal) => self.refuse_name(window, cx),
+            Ok(Saved::Cancelled) if self.subject.film.is_some() => cx.emit(SaveEvent::Cancelled),
             Ok(Saved::Cancelled) => self.go_to(Stage::Form, window, cx),
             Err(error) => self.fail(error, target, window, cx),
         }
@@ -982,7 +1087,9 @@ impl SaveDialog {
             }
             // It has not ended yet: it says so.
             Stage::Saving { follower, .. } => follower.cancel(),
-            Stage::Failed { .. } | Stage::Aside { .. } => cx.emit(SaveEvent::Closed),
+            Stage::Failed { .. } | Stage::Aside { .. } | Stage::Changed => {
+                cx.emit(SaveEvent::Closed);
+            }
         }
     }
 
@@ -991,7 +1098,7 @@ impl SaveDialog {
         match &self.stage {
             Stage::Form => self.save_copy(window, cx),
             Stage::Looking => {}
-            Stage::Aside { .. } => self.cancel(window, cx),
+            Stage::Aside { .. } | Stage::Changed => self.cancel(window, cx),
             Stage::AskOverwrite(target) | Stage::AskReplace { target, .. } => {
                 let target = target.clone();
                 self.start(target, window, cx);
@@ -1062,6 +1169,9 @@ enum Carried {
     /// The worker that has the image gives it. If it cannot, this is used, and whether the picture is edited.
     Asked(Option<ExportMetadata>, bool),
 }
+
+/// A save that goes on.
+type Work = Pin<Box<dyn Future<Output = Result<Saved, NoOrder>>>>;
 
 /// Why there is nothing to save.
 enum NoOrder {
@@ -1162,10 +1272,15 @@ impl SaveDialog {
         cx: &mut Context<Self>,
     ) -> Dialog {
         let name = file_name(&target.path).to_string();
-        let text = if self.subject.edited.is_some() {
-            "save-replace-edited"
-        } else {
-            "save-replace-text"
+        let text = match &self.subject.film {
+            Some(Reel { edit, .. }) => match (edit.is_trimmed(), edit.mute) {
+                (true, false) => "film-replace-cut",
+                (true, true) => "film-replace-cut-sound",
+                (false, true) => "film-replace-sound",
+                (false, false) => "film-replace-turn",
+            },
+            None if self.subject.edited.is_some() => "save-replace-edited",
+            None => "save-replace-text",
         };
         // What is lost goes with the rest of what is lost.
         let attached = self.subject.info.attached.iter().map(|lost| match lost {
@@ -1193,7 +1308,10 @@ impl SaveDialog {
     fn failure(&self, kind: ErrorKind, target: &Target, cx: &mut Context<Self>) -> Dialog {
         let is_copy = target.original.is_some();
         let name = || file_name(&target.path).to_string();
+        let is_film = self.subject.film.is_some();
         let text = match kind {
+            ErrorKind::TooLarge if is_film => t(cx, "film-failed-memory"),
+            ErrorKind::Damaged if is_film => t(cx, "film-failed-damaged"),
             ErrorKind::DiskFull => {
                 t_with(cx, "save-failed-disk-full", "drive", drive_of(&target.path))
             }
@@ -1209,7 +1327,9 @@ impl SaveDialog {
                 t(cx, "save-failed-unknown")
             }
         };
-        let [stays, back] = if self.subject.edited.is_some() {
+        let [stays, back] = if is_film {
+            ["film-failed-edits", "save-failed-editing"]
+        } else if self.subject.edited.is_some() {
             ["save-failed-edits", "save-failed-editing"]
         } else {
             ["save-failed-original", "save-failed-close"]
@@ -1219,13 +1339,24 @@ impl SaveDialog {
         } else {
             "save-failed-again"
         };
-        let dialog = self.dialog(t(cx, "save-failed-title"), text, t(cx, accept), cx);
+        let dialog = self.dialog(self.failed_title(cx), text, t(cx, accept), cx);
         let dialog = dialog.cancel(t(cx, back));
         // Nobody would think that something has happened to the video.
         match self.subject.taken {
             Some(_) => dialog,
             None => dialog.more(t(cx, stays)),
         }
+    }
+
+    fn failed_title(&self, cx: &App) -> SharedString {
+        t(
+            cx,
+            if self.subject.film.is_some() {
+                "film-failed-title"
+            } else {
+                "save-failed-title"
+            },
+        )
     }
 
     fn aside(
@@ -1235,10 +1366,11 @@ impl SaveDialog {
         is_certain: bool,
         cx: &mut Context<Self>,
     ) -> Dialog {
-        let text = if is_certain {
-            "save-aside-text"
-        } else {
-            "save-unsure-text"
+        let text = match (self.subject.film.is_some(), is_certain) {
+            (false, true) => "save-aside-text",
+            (false, false) => "save-unsure-text",
+            (true, true) => "film-aside-text",
+            (true, false) => "film-unsure-text",
         };
         let name = |path: &Path| file_name(path).to_string();
         let text = t_with_all(
@@ -1250,22 +1382,24 @@ impl SaveDialog {
                 ("new", name(new)),
             ],
         );
-        self.dialog(
-            t(cx, "save-failed-title"),
-            text,
-            t(cx, "save-failed-close"),
-            cx,
-        )
-        .only_accept()
+        self.dialog(self.failed_title(cx), text, t(cx, "save-failed-close"), cx)
+            .only_accept()
+    }
+
+    /// Nothing that is done with it would be true.
+    fn changed(&self, cx: &mut Context<Self>) -> Dialog {
+        let (text, close) = (t(cx, "film-failed-changed"), t(cx, "save-failed-close"));
+        self.dialog(self.failed_title(cx), text, close, cx)
+            .only_accept()
     }
 
     fn closing_question(&self, target: &Target, cx: &mut Context<Self>) -> Dialog {
-        let text = if self.subject.edited.is_some() {
-            "save-closing-edits"
-        } else if target.original.is_some() {
-            "save-closing-text"
-        } else {
-            "save-closing-replace"
+        let has_edits = self.subject.edited.is_some() || self.subject.film.is_some();
+        let text = match (target.original.is_some(), has_edits) {
+            (true, true) => "save-closing-edits",
+            (true, false) => "save-closing-text",
+            (false, true) => "save-closing-replace-edits",
+            (false, false) => "save-closing-replace",
         };
         let leave = Self::on(cx, |this, _, cx| this.leave(cx));
         self.dialog(
@@ -1281,16 +1415,65 @@ impl SaveDialog {
         )
     }
 
+    /// The button that replaces the original.
+    fn replace_button(&self, cx: &mut Context<Self>) -> Button {
+        let replace = Self::on(cx, Self::ask_to_replace);
+        let can_replace =
+            !self.is_busy() && self.is_ready() && self.can_replace() && self.has_options();
+        Button::new("save-replace", t(cx, "save-replace"))
+            .disabled(!can_replace)
+            .on_click(move |_, window, cx| replace(window, cx))
+    }
+
+    /// That of a video: only its name and its folder, and what has to be known.
+    fn film_form(&self, film: &Reel, cx: &mut Context<Self>) -> Dialog {
+        let body = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(space::S16))
+            .child(self.name_part(cx))
+            .child(self.folder_part(cx));
+        let notes = film_notices(film, cx).into_iter();
+        let notes = notes.map(|note| note.flex_none().into_any_element());
+        let replace = self.replace_button(cx);
+        let title = t(cx, "film-title");
+        self.dialog(title, SharedString::default(), t(cx, "save-copy"), cx)
+            .width(FILM_WIDTH)
+            .waiting(self.is_busy() || !self.is_right(cx))
+            .aside(replace)
+            .form(body)
+            .notes(t(cx, "save-notices"), notes.collect())
+    }
+
+    /// A video takes long, so there is nothing else on screen.
+    fn film_progress(&self, target: &Target, percent: u8, cx: &mut Context<Self>) -> Dialog {
+        let title = t(cx, "save-saving");
+        let text_2 = Theme::of(cx).colours.text_2;
+        let progress = div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S4))
+            .child(ProgressBar::new("save-progress", title.clone(), percent))
+            .child(
+                div()
+                    .tabular()
+                    .text_color(text_2)
+                    .child(format!("{percent}%")),
+            );
+        self.dialog(title, file_name(&target.path), SharedString::default(), cx)
+            .only_cancel()
+            .content(progress)
+    }
+
     fn form(&self, percent: Option<u8>, cx: &mut Context<Self>) -> Dialog {
+        if let Some(film) = &self.subject.film {
+            return self.film_form(film, cx);
+        }
         let is_busy = self.is_busy();
         let is_frame = self.subject.taken.is_some();
         let replacement = save::check_replacement(&self.subject.info, self.format);
-        let replace = Self::on(cx, Self::ask_to_replace);
-        let can_replace =
-            !is_busy && self.is_ready() && replacement.is_ok() && self.options().is_some();
-        let replace = Button::new("save-replace", t(cx, "save-replace"))
-            .disabled(!can_replace)
-            .on_click(move |_, window, cx| replace(window, cx));
+        let replace = self.replace_button(cx);
         let body = div()
             .flex()
             .flex_col()
@@ -1584,6 +1767,92 @@ pub(crate) fn hint(id: &'static str, image: Icon, text: SharedString, cx: &App) 
     )
 }
 
+/// What the user has to know before saving a video.
+fn film_notices(film: &Reel, cx: &App) -> Vec<Div> {
+    let time = |ms| time::precise(ms, film.edit.length_ms(), &mark(cx));
+    let mut hints: Vec<_> = film
+        .plan
+        .notices
+        .iter()
+        .map(|notice| match notice {
+            export_plan::Notice::StartsEarlier { at_ms, chosen_ms } => {
+                let values = [("start", time(*at_ms)), ("chosen", time(*chosen_ms))];
+                let text = t_with_all(cx, "film-earlier", values);
+                hint("film-earlier", Icon::Info, text, cx)
+            }
+            export_plan::Notice::OtherFormat { to, from, because } => {
+                let key = match because {
+                    Because::Unwritable => "film-format-unwritable",
+                    Because::Picture => "film-format-picture",
+                    Because::Codec => "film-format-codec",
+                };
+                let names = [("to", *to), ("from", *from)];
+                let names = names.map(|(key, format)| (key, save::info_of(format).name));
+                let text = t_with_all(cx, key, names);
+                hint("film-format", Icon::Warning, text, cx)
+            }
+            export_plan::Notice::Compressed => {
+                let text = t(cx, "film-compressed");
+                hint("film-compressed", Icon::Warning, text, cx)
+            }
+            export_plan::Notice::SoundCompressed(format) => {
+                let name = save::info_of(*format).name;
+                let text = t_with(cx, "film-sound-compressed", "format", name);
+                hint("film-sound-compressed", Icon::Warning, text, cx)
+            }
+            export_plan::Notice::Lost(lost) => {
+                let names: Vec<_> = lost
+                    .iter()
+                    .map(|lost| name_of_lost(lost, &film.languages, cx))
+                    .collect();
+                let key = if lost.len() == 1 {
+                    "film-lost-one"
+                } else {
+                    "film-lost-many"
+                };
+                let values = [
+                    ("count", lost.len().to_string()),
+                    ("tracks", names.join(", ")),
+                ];
+                let text = t_with_all(cx, key, values);
+                hint("film-lost", Icon::Warning, text, cx)
+            }
+        })
+        .collect();
+    // The other reason is said with the format.
+    if film.plan.replacement == Err(export_plan::NoReplacement::Lost) {
+        let text = t(cx, "film-no-replace-lost");
+        hints.push(hint("save-no-replace", Icon::Info, text, cx));
+    }
+    hints
+}
+
+/// `subtitles “English (forced)”`. Its texts come from the file.
+fn name_of_lost(lost: &Lost, languages: &Languages, cx: &App) -> String {
+    let kind = match lost.kind {
+        StreamKind::Video => "film-lost-picture",
+        StreamKind::Cover => "film-lost-cover",
+        StreamKind::Audio => "film-lost-sound",
+        StreamKind::Subtitle => "film-lost-subtitles",
+        StreamKind::Attachment => "film-lost-file",
+        StreamKind::Data => "film-lost-data",
+    };
+    let kind = t(cx, kind);
+    let clean = |text: &String| cleaned_to(text, TITLE_LETTERS);
+    let language = language_of(lost.language.as_ref(), languages, cx.global::<Texts>()).cloned();
+    let language = language.or_else(|| lost.language.as_ref().and_then(clean));
+    let title = lost.title.as_ref().and_then(clean);
+    let name = match (language, title) {
+        (Some(language), Some(title)) if !title.contains(&language) => {
+            format!("{language} · {title}")
+        }
+        (Some(name), None) | (_, Some(name)) => name,
+        (None, None) => return kind.into(),
+    };
+    let values = [("kind", kind.to_string()), ("name", name)];
+    t_with_all(cx, "film-lost-named", values).into()
+}
+
 fn no_replacement(reason: NoReplacement, cx: &App) -> Div {
     let with = |key, format| t_with(cx, key, "format", save::info_of(format).name);
     let text = match reason {
@@ -1612,8 +1881,12 @@ impl Render for SaveDialog {
                 is_asking: true,
                 ..
             } => self.closing_question(target, cx),
+            Stage::Saving {
+                percent, target, ..
+            } if self.subject.film.is_some() => self.film_progress(target, *percent, cx),
             Stage::Saving { percent, .. } => self.form(Some(*percent), cx),
             Stage::Failed { kind, target } => self.failure(*kind, target, cx),
+            Stage::Changed => self.changed(cx),
             Stage::Aside {
                 target,
                 old,
@@ -1642,6 +1915,12 @@ pub mod testing {
         pub saved: Vec<String>,
         /// The edits of each save.
         pub edits: Vec<EditDoc>,
+        /// The videos that were saved, which are in `saved` too: `a.mp4 film free`.
+        pub films: Vec<Film>,
+        /// What there is in every video. Without it, none can be read.
+        pub contents: Option<Contents>,
+        /// The points whose key picture was asked for. There is one each ten seconds.
+        pub keys: Vec<u64>,
         /// The options of each size that was asked for.
         pub estimated: Vec<ExportOptions>,
         /// The files that are there, by their names.
@@ -1667,6 +1946,27 @@ pub mod testing {
         pub fn end(&mut self, saved: Saved) {
             let (_, ending) = self.waiting.take().unwrap();
             let _ = ending.send(Ok(saved));
+        }
+    }
+
+    impl FakeSaver {
+        /// Ends as the test has said, or waits for it.
+        fn finish(&mut self, followed: Followed) -> Pending<Saved> {
+            if self.hold {
+                let (sender, pending) = oneshot::channel();
+                self.waiting = Some((followed, sender));
+                return pending;
+            }
+            let ending = self.ending.take().unwrap_or(Ok(Saved::DONE));
+            now(ending.map_err(|kind| Error::new(kind, "a test")))
+        }
+    }
+
+    fn place(target: &Target) -> &'static str {
+        match (target.original, target.place) {
+            (None, _) => "replace",
+            (Some(_), Place::Free) => "free",
+            (Some(_), Place::Over(_)) => "over",
         }
     }
 
@@ -1706,22 +2006,12 @@ pub mod testing {
                 height,
             } = order.options;
             let format = save::info_of(format).name.to_lowercase();
-            let place = match (target.original, target.place) {
-                (None, _) => "replace",
-                (Some(_), Place::Free) => "free",
-                (Some(_), Place::Over(_)) => "over",
-            };
+            let place = place(&target);
             let name = name(&target.path);
             saver.saved.push(format!(
                 "{name} {format} {quality} {width}x{height} {place}"
             ));
-            if saver.hold {
-                let (sender, pending) = oneshot::channel();
-                saver.waiting = Some((followed, sender));
-                return pending;
-            }
-            let ending = saver.ending.take().unwrap_or(Ok(Saved::DONE));
-            now(ending.map_err(|kind| Error::new(kind, "a test")))
+            saver.finish(followed)
         }
 
         fn save_beside(&self, order: Order, folder: PathBuf, name: String) -> Pending<PathBuf> {
@@ -1733,6 +2023,25 @@ pub mod testing {
             now(ending
                 .map(|_| path)
                 .map_err(|kind| Error::new(kind, "a test")))
+        }
+
+        fn contents(&self, _: PathBuf) -> Pending<Contents> {
+            let contents = self.0.lock().unwrap().contents.clone();
+            now(contents.ok_or_else(|| Error::new(ErrorKind::Damaged, "a test")))
+        }
+
+        fn key_before(&self, _: PathBuf, _: Arc<Contents>, at_us: u64) -> Pending<u64> {
+            const EACH: u64 = 10_000_000;
+            self.0.lock().unwrap().keys.push(at_us);
+            now(Ok(at_us / EACH * EACH))
+        }
+
+        fn save_film(&self, film: Film, target: Target, followed: Followed) -> Pending<Saved> {
+            let mut saver = self.0.lock().unwrap();
+            let saved = format!("{} film {}", name(&target.path), place(&target));
+            saver.saved.push(saved);
+            saver.films.push(film);
+            saver.finish(followed)
         }
     }
 

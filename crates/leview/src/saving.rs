@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use futures_channel::{mpsc as stream, oneshot};
 use leview_core::edit::{EditDoc, Kind};
+use leview_core::export_plan::{Contents, ExportPlan};
 use leview_core::glyphs::Lettering;
 use leview_core::ipc::{
     Block, Edits, ExportCommand, ExportEvent, ExportMetadata, Exported, Reply, Request,
@@ -22,6 +23,7 @@ use leview_core::ipc::{
 use leview_core::limits::EXPORT_WORKER_BYTES;
 use leview_core::save::{ExportOptions, info_of, numbered};
 use leview_core::{Error, ErrorKind, trace};
+use leview_media::{EXPORTER, PROBE, contents, key_before};
 use leview_win::file::FileId;
 use leview_win::fonts::Fonts;
 use leview_win::letters::{FontFile, Packer};
@@ -49,6 +51,15 @@ pub struct Order {
     pub edit: EditDoc,
     pub options: ExportOptions,
     pub metadata: ExportMetadata,
+}
+
+/// A video that is saved, and how.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Film {
+    pub file: PathBuf,
+    /// Which one it was when its plan was made.
+    pub known: FileId,
+    pub plan: ExportPlan,
 }
 
 /// Where it is saved.
@@ -80,6 +91,8 @@ pub enum Saved {
     Taken(FileId),
     /// Nothing was touched: the copy would have been written over its original.
     IsOriginal,
+    /// Nothing was touched: the video is not the one that the user has cut any more.
+    Changed,
     /// Nothing was touched, because the user did not want it any more.
     Cancelled,
 }
@@ -142,7 +155,7 @@ impl Followed {
     }
 }
 
-/// Who saves the images. The tests of the interface use another one.
+/// Who saves the images and the videos. The tests of the interface use another one.
 pub trait Saver: Send + Sync {
     /// How the user writes numbers.
     fn regional(&self) -> Pending<Regional>;
@@ -154,6 +167,11 @@ pub trait Saver: Send + Sync {
     /// Saves a new file in that folder, with that name or with the next number if there is one already. It says which file
     /// it is. Nothing that was there is touched.
     fn save_beside(&self, order: Order, folder: PathBuf, name: String) -> Pending<PathBuf>;
+    /// What tracks a video has.
+    fn contents(&self, file: PathBuf) -> Pending<Contents>;
+    /// Where the last key picture of a video is at or before a point, both in millionths of a second.
+    fn key_before(&self, file: PathBuf, contents: Arc<Contents>, at_us: u64) -> Pending<u64>;
+    fn save_film(&self, film: Film, target: Target, followed: Followed) -> Pending<Saved>;
 }
 
 /// Saves with processes of `program` in that sandbox.
@@ -188,17 +206,7 @@ impl Saver for Exporter {
 
     fn save(&self, order: Order, target: Target, followed: Followed) -> Pending<Saved> {
         let (program, sandbox) = (self.program.clone(), self.sandbox);
-        in_thread(move |_| {
-            let saved = save(&program, sandbox, &order, &target, &followed);
-            match &saved {
-                Ok(Saved::Done { .. }) => trace::event("saved"),
-                Ok(Saved::Aside { .. }) => trace::event("save_aside"),
-                Ok(Saved::Cancelled) => trace::event("save_cancelled"),
-                Ok(Saved::Taken(_) | Saved::IsOriginal) => trace::event("save_stopped"),
-                Err(error) => trace::failure("save_failed", error),
-            }
-            saved
-        })
+        in_thread(move |_| told(save(&program, sandbox, &order, &target, &followed)))
     }
 
     fn save_beside(&self, order: Order, folder: PathBuf, name: String) -> Pending<PathBuf> {
@@ -226,12 +234,41 @@ impl Saver for Exporter {
                     }
                     // Another program has just taken that name.
                     Saved::Taken(_) => {}
-                    Saved::Aside { .. } | Saved::IsOriginal | Saved::Cancelled => break,
+                    Saved::Aside { .. } | Saved::IsOriginal | Saved::Changed | Saved::Cancelled => {
+                        break;
+                    }
                 }
             }
             Err(Error::new(ErrorKind::Internal, "there is no name for it"))
         })
     }
+
+    fn contents(&self, file: PathBuf) -> Pending<Contents> {
+        let probe = self.program.with_file_name(PROBE);
+        in_thread(move |is_needless| contents(&probe, &file, is_needless))
+    }
+
+    fn key_before(&self, file: PathBuf, contents: Arc<Contents>, at_us: u64) -> Pending<u64> {
+        let probe = self.program.with_file_name(PROBE);
+        in_thread(move |is_needless| key_before(&probe, &file, &contents, at_us, is_needless))
+    }
+
+    fn save_film(&self, film: Film, target: Target, followed: Followed) -> Pending<Saved> {
+        let program = self.program.with_file_name(EXPORTER);
+        in_thread(move |_| told(save_film(&program, &film, &target, &followed)))
+    }
+}
+
+/// Writes down how a save has ended.
+fn told(saved: Result<Saved, Error>) -> Result<Saved, Error> {
+    match &saved {
+        Ok(Saved::Done { .. }) => trace::event("saved"),
+        Ok(Saved::Aside { .. }) => trace::event("save_aside"),
+        Ok(Saved::Cancelled) => trace::event("save_cancelled"),
+        Ok(Saved::Taken(_) | Saved::IsOriginal | Saved::Changed) => trace::event("save_stopped"),
+        Err(error) => trace::failure("save_failed", error),
+    }
+    saved
 }
 
 /// Runs what waits for the disk or for a process in a thread of its own. `work` is told how to know whether nobody
@@ -257,6 +294,67 @@ fn save(
     target: &Target,
     followed: &Followed,
 ) -> Result<Saved, Error> {
+    let write = |file: &File| {
+        let is_cancelled = || followed.is_cancelled();
+        let tell = |percent| followed.tell(percent);
+        let bytes = export(program, sandbox, order, Some(file), &is_cancelled, &tell)?;
+        Ok(bytes.is_some())
+    };
+    let saved = put(target, followed, write)?;
+    Ok(match saved {
+        Saved::Done { leftover, .. } => Saved::Done {
+            leftover,
+            is_exposed: order.edit.hides() && keeps_copies(&target.path),
+        },
+        other => other,
+    })
+}
+
+fn save_film(
+    program: &std::path::Path,
+    film: &Film,
+    target: &Target,
+    followed: &Followed,
+) -> Result<Saved, Error> {
+    let is_changed = || -> Result<bool, Error> {
+        let there = save_file::identify(&film.file)?;
+        let there = there.ok_or_else(|| Error::new(ErrorKind::NotFound, "the video is gone"))?;
+        Ok(there != film.known)
+    };
+    // Its plan would be that of another video.
+    if is_changed()? {
+        return Ok(Saved::Changed);
+    }
+    let mut has_changed = false;
+    let saved = put(target, followed, |file| {
+        // Before it takes a minute to find out.
+        if let Some(bytes) = film.plan.bytes
+            && save_file::room_for(&target.path).is_ok_and(|room| room < bytes)
+        {
+            let detail = format!("it needs {bytes} bytes");
+            return Err(Error::new(ErrorKind::DiskFull, detail));
+        }
+        let is_written = leview_media::export(
+            program,
+            &film.file,
+            &film.plan,
+            file,
+            || followed.is_cancelled(),
+            |percent| followed.tell(percent),
+        )?;
+        // Or in the meantime.
+        has_changed = is_written && is_changed()?;
+        Ok(is_written && !has_changed)
+    })?;
+    Ok(if has_changed { Saved::Changed } else { saved })
+}
+
+/// Puts a new file in its place once `write` has written it, which says whether it has finished.
+fn put(
+    target: &Target,
+    followed: &Followed,
+    write: impl FnOnce(&File) -> Result<bool, Error>,
+) -> Result<Saved, Error> {
     // It may be the original by another path, which only Windows knows.
     let is_original = |there: Option<FileId>| {
         let original = target.original.zip(there);
@@ -266,35 +364,29 @@ fn save(
         return Ok(Saved::IsOriginal);
     }
     let new = NewFile::create(&target.path)?;
-    let is_cancelled = || followed.is_cancelled();
-    let written = export(
-        program,
-        sandbox,
-        order,
-        Some(new.file()?),
-        &is_cancelled,
-        &|percent| followed.tell(percent),
-    )?;
-    if written.is_none() || is_cancelled() {
+    if !write(new.file()?)? || followed.is_cancelled() {
         return Ok(Saved::Cancelled);
     }
-    Ok(match new.finish(target.place)? {
-        save_file::Outcome::Done { leftover } => Saved::Done {
-            leftover,
-            is_exposed: order.edit.hides() && keeps_copies(&target.path),
+    Ok(
+        match new.finish(target.place, || followed.is_cancelled())? {
+            save_file::Outcome::Done { leftover } => Saved::Done {
+                leftover,
+                is_exposed: false,
+            },
+            save_file::Outcome::Cancelled => Saved::Cancelled,
+            save_file::Outcome::Aside {
+                old,
+                new,
+                is_certain,
+            } => Saved::Aside {
+                old,
+                new,
+                is_certain,
+            },
+            save_file::Outcome::Taken(there) if is_original(Some(there)) => Saved::IsOriginal,
+            save_file::Outcome::Taken(there) => Saved::Taken(there),
         },
-        save_file::Outcome::Aside {
-            old,
-            new,
-            is_certain,
-        } => Saved::Aside {
-            old,
-            new,
-            is_certain,
-        },
-        save_file::Outcome::Taken(there) if is_original(Some(there)) => Saved::IsOriginal,
-        save_file::Outcome::Taken(there) => Saved::Taken(there),
-    })
+    )
 }
 
 /// Takes away what may be a small copy of the old picture in the file that has taken its place. It says whether one may
@@ -376,6 +468,7 @@ fn export(
         memory: EXPORT_WORKER_BYTES,
         sandbox: Some(sandbox),
         trace: trace.as_ref(),
+        is_behind: false,
     };
     let (worker, Pipes { requests, replies }) = Worker::start(program, "export", &confinement)?;
     let mut requests = requests;

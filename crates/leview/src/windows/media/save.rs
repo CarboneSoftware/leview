@@ -1,11 +1,12 @@
-//! "Save as": the image of the window is saved from it, and the window then shows what was saved (FR-18).
+//! "Save as": the image of the window, or the video that is being edited, is saved from it, and the window then shows what
+//! was saved (FR-18).
 
 use std::path::Path;
 
 use gpui::{App, AppContext, Context, Entity, FocusHandle, SharedString, Subscription, Window};
 use leview_core::ipc::ImageInfo;
 
-use super::edit::Intent;
+use super::edit::{Editor, Intent};
 use super::{MediaWindow, SaveAs};
 use crate::editor::save_dialog::{SaveDialog, SaveEvent, Subject};
 use crate::opening::Opening;
@@ -51,6 +52,7 @@ impl MediaWindow {
             info,
             edited: None,
             taken: None,
+            film: None,
             frame: image.frame(),
             images,
         };
@@ -64,6 +66,9 @@ impl MediaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.edited_video().is_some() {
+            return self.save_video(after, window, cx);
+        }
         let again = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.save_edits(after, window, cx);
         };
@@ -78,7 +83,9 @@ impl MediaWindow {
         ) else {
             return;
         };
-        let editor = editing.editor.clone();
+        let Editor::Image(editor) = editing.editor.clone() else {
+            return;
+        };
         let Some((edited, size)) = editor.update(cx, |editor, cx| editor.take_edits(cx)) else {
             return;
         };
@@ -94,6 +101,7 @@ impl MediaWindow {
             info,
             edited: Some(edited),
             taken: None,
+            film: None,
             frame: None,
             images,
         };
@@ -110,27 +118,39 @@ impl MediaWindow {
     ) {
         self.say(None, cx);
         self.held_files = None;
+        let is_frame = subject.taken.is_some();
         let dialog = cx.new(|cx| SaveDialog::new(subject, window, cx));
-        let events = cx.subscribe_in(&dialog, window, |this, _, event, window, cx| match event {
-            SaveEvent::Closed => this.leave_saving(window, cx),
-            SaveEvent::CloseWindow => window.remove_window(),
-            SaveEvent::Saved {
-                path,
-                is_copy,
-                leftover,
-                is_exposed,
-            } => {
-                let leftover = leftover.as_deref().map(file_name);
-                if this.player().is_some() {
-                    // The video goes on being that of the window.
+        let events = cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, event, window, cx| match event {
+                SaveEvent::Closed => this.leave_saving(window, cx),
+                SaveEvent::Cancelled => {
                     this.leave_saving(window, cx);
-                    return this.say(Some(Said::FrameSaved(path.clone(), leftover)), cx);
+                    this.say(Some(Said::NotSaved), cx);
                 }
-                let after = this.saving.take().and_then(|saving| saving.after);
-                let remains = (leftover, *is_exposed);
-                this.go_on_after_saving(path, *is_copy, remains, after, window, cx);
-            }
-        });
+                SaveEvent::CloseWindow => window.remove_window(),
+                SaveEvent::Saved {
+                    path,
+                    is_copy,
+                    leftover,
+                    is_exposed,
+                    is_too_late,
+                } => {
+                    let leftover = leftover.as_deref().map(file_name);
+                    if is_frame {
+                        // The video goes on being that of the window.
+                        this.leave_saving(window, cx);
+                        return this.say(Some(Said::FrameSaved(path.clone(), leftover)), cx);
+                    }
+                    let after = this.saving.take().and_then(|saving| saving.after);
+                    // Whoever has cancelled it to close the window has to know that it was saved.
+                    let after = after.filter(|_| !is_too_late);
+                    let remains = (leftover, *is_exposed);
+                    this.go_on_after_saving(path, *is_copy, remains, after, window, cx);
+                }
+            },
+        );
         self.saving = Some(Saving {
             focus: dialog.read(cx).focus().clone(),
             dialog,
@@ -168,6 +188,8 @@ impl MediaWindow {
                 self.say(Some(said(Said::SavedBefore)), cx);
             }
             _ => {
+                // What played the original, if it is a video, ends and says how loud it was.
+                self.leave(window, cx);
                 self.show(Opening::from(path.to_owned()), window, cx);
                 self.say(Some(said(Said::Saved)), cx);
             }
@@ -184,6 +206,7 @@ impl MediaWindow {
                 None => self.resume_video(cx),
             }
         }
+        self.play_edited_again(window, cx);
         let focus = self.right_focus(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -208,6 +231,7 @@ impl MediaWindow {
         // The question takes the place of the dialog that was saving them.
         self.saving = None;
         self.printing = None;
+        self.play_edited_again(window, cx);
         self.finish_editing(Intent::Close, window, cx);
         false
     }

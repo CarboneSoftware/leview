@@ -8,10 +8,12 @@ pub mod save_dialog;
 mod selection;
 mod session;
 mod stage;
+mod strip;
 #[cfg(test)]
 mod tests;
 mod text;
 mod turns;
+pub mod video;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -21,9 +23,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EventEmitter,
-    FocusHandle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, ModifiersChangedEvent,
-    ParentElement, Pixels, Point, Render, RenderImage, Role, SharedString,
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity,
+    EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent,
+    ModifiersChangedEvent, ParentElement, Pixels, Point, Render, RenderImage, Role, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, actions, div, px,
 };
 use leview_core::edit::{EditDoc, Text};
@@ -47,7 +49,7 @@ use crate::opening::received;
 use crate::player::bar::is_narrow;
 use crate::ui::button::{Button, ButtonKind, IconButton};
 use crate::ui::focus::{CONTROL, WRITING};
-use crate::ui::frame::{TitleBar, WindowFrame};
+use crate::ui::frame::{self, TitleBar, WindowFrame};
 use crate::ui::icon::Icon;
 use crate::ui::menu::MenuButton;
 use crate::ui::tokens::{StyledText, Theme, size as sizes, space};
@@ -68,6 +70,10 @@ const PANEL: f32 = 288.0;
 /// In a narrower window, the tools have only their icons.
 const NAMELESS: f32 = 900.0;
 const PERCENTAGE_WIDTH: f32 = 44.0;
+/// The least that is left for the name of the file while the buttons of the title bar have words.
+const NAME_ROOM: f32 = 72.0;
+/// What the line between those buttons takes.
+const LINE_ROOM: f32 = 1.0 + 3.0 * space::S4;
 /// What is free around the whole picture, for the handles.
 const MARGIN: f32 = space::S24;
 const NARROW_MARGIN: f32 = space::S16;
@@ -83,7 +89,14 @@ pub fn keys() -> Vec<KeyBinding> {
     let free = format!("{EDITOR} && !{WRITING}");
     let free = Some(free.as_str());
     let outside = format!("{EDITOR} && !{CONTROL} && !{WRITING}");
+    let video = Some(video::VIDEO_EDITOR);
     vec![
+        KeyBinding::new("ctrl-z", Undo, video),
+        KeyBinding::new("ctrl-y", Redo, video),
+        KeyBinding::new("ctrl-shift-z", Redo, video),
+        KeyBinding::new("ctrl-s", SaveAs, video),
+        KeyBinding::new("pageup", Previous, video),
+        KeyBinding::new("pagedown", Next, video),
         KeyBinding::new("ctrl-z", Undo, view),
         KeyBinding::new("ctrl-y", Redo, view),
         KeyBinding::new("ctrl-shift-z", Redo, view),
@@ -101,6 +114,76 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-up", PanUp, free),
         KeyBinding::new("ctrl-down", PanDown, free),
     ]
+}
+
+type Press = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// What every editor has at the end of its title bar.
+struct Acts {
+    can_undo: bool,
+    can_redo: bool,
+    can_save: bool,
+    /// Whether a line goes after the first two.
+    has_line: bool,
+    /// Something else, before the last two.
+    extra: Option<AnyElement>,
+    undo: Press,
+    redo: Press,
+    leave: Press,
+    save: Press,
+}
+
+/// The title bar of an editor. The words of the last two give way to icons before the name of the file has no room.
+fn bar_of(name: SharedString, acts: Acts, window: &Window, cx: &App) -> TitleBar {
+    let (leave_label, save_label) = (t(cx, "edit-leave"), t(cx, "edit-save"));
+    let icons = 2 + usize::from(acts.extra.is_some());
+    let words = Button::width_of(&leave_label, window) + Button::width_of(&save_label, window);
+    let line = if acts.has_line { LINE_ROOM } else { 0.0 };
+    let taken = frame::CONTROLS_WIDTH + icons as f32 * (sizes::ICON_BUTTON + space::S4) + line;
+    // The rest is what is before the name and around the first of the two.
+    let room = window.viewport_size().width - px(taken + space::S16 + space::S16) - words;
+    let has_words = room >= px(NAME_ROOM);
+
+    let undo = IconButton::new("undo", Icon::Undo, t(cx, "edit-undo"))
+        .shortcut(t(cx, "shortcut-undo"))
+        .disabled(!acts.can_undo)
+        .on_click(acts.undo);
+    let redo = IconButton::new("redo", Icon::Redo, t(cx, "edit-redo"))
+        .shortcut(t(cx, "shortcut-redo"))
+        .disabled(!acts.can_redo)
+        .on_click(acts.redo);
+    let save = Button::new("edit-save", save_label)
+        .kind(ButtonKind::Primary)
+        .compact(!has_words)
+        .shortcut(t(cx, "shortcut-save"))
+        .disabled(!acts.can_save)
+        .on_click(acts.save);
+    let save = if has_words {
+        save
+    } else {
+        save.icon(Icon::SaveAs)
+    };
+    let bar = TitleBar::new(name);
+    let (bar, leave) = if has_words {
+        let leave = Button::new("edit-leave", leave_label).on_click(acts.leave);
+        (bar, Some(div().mx(px(space::S4)).child(leave)))
+    } else {
+        let back = IconButton::new("edit-leave", Icon::Previous, leave_label).on_click(acts.leave);
+        (bar.back(back), None)
+    };
+    bar.actions(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(space::S4))
+            .child(undo)
+            .child(redo)
+            .when(acts.has_line, |bar| bar.child(separator(cx)))
+            .children(acts.extra)
+            .children(leave)
+            .child(save),
+    )
 }
 
 pub enum EditorEvent {
@@ -838,37 +921,22 @@ fn first_stage(window: &Window) -> Size {
 
 impl ImageEditor {
     fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> TitleBar {
-        let undo = IconButton::new("undo", Icon::Undo, t(cx, "edit-undo"))
-            .shortcut(t(cx, "shortcut-undo"))
-            .disabled(!self.session.can_undo())
-            .on_click(Self::press(cx, Self::undo));
-        let redo = IconButton::new("redo", Icon::Redo, t(cx, "edit-redo"))
-            .shortcut(t(cx, "shortcut-redo"))
-            .disabled(!self.session.can_redo())
-            .on_click(Self::press(cx, Self::redo));
-        let leave = Button::new("edit-leave", t(cx, "edit-leave"))
-            .on_click(Self::press(cx, |_, cx| cx.emit(EditorEvent::Leave)));
-        let save = Button::new("edit-save", t(cx, "edit-save"))
-            .kind(ButtonKind::Primary)
-            .shortcut(t(cx, "shortcut-save"))
-            .disabled(!self.can_save())
-            .on_click(Self::press(cx, Self::save));
         // Who closes the menu with the pointer goes on with what was being done.
         let home = self.home();
         self.more.update(cx, |more, _| more.set_view(home));
         let is_narrow = is_narrow(window);
-        let actions = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(space::S4))
-            .child(undo)
-            .child(redo)
-            .child(separator(cx))
-            .when(!is_narrow, |bar| bar.child(self.more.clone()))
-            .child(div().mx(px(space::S4)).child(leave))
-            .child(save);
-        let bar = TitleBar::new(self.name.clone()).actions(actions);
+        let acts = Acts {
+            can_undo: self.session.can_undo(),
+            can_redo: self.session.can_redo(),
+            can_save: self.can_save(),
+            has_line: true,
+            extra: (!is_narrow).then(|| self.more.clone().into_any_element()),
+            undo: Box::new(Self::press(cx, Self::undo)),
+            redo: Box::new(Self::press(cx, Self::redo)),
+            leave: Box::new(Self::press(cx, |_, cx| cx.emit(EditorEvent::Leave))),
+            save: Box::new(Self::press(cx, Self::save)),
+        };
+        let bar = bar_of(self.name.clone(), acts, window, cx);
         if self.session.is_edited() && !is_narrow {
             bar.note(t(cx, "edit-unsaved"))
         } else {

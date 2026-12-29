@@ -20,7 +20,7 @@ const LONG_SECONDS: u32 = 3900;
 const FILM_SECONDS: u32 = 5400;
 const FILM_KEYS: u32 = 5;
 /// The font of what is written on a picture, as FFmpeg takes it.
-const FONT: &str = r"'C\:/Windows/Fonts/arialbd.ttf'";
+pub const FONT: &str = r"'C\:/Windows/Fonts/arialbd.ttf'";
 /// Of the one with which `bench video` measures.
 const SMOOTH_SECONDS: u32 = 62;
 pub const SMOOTH_FRAMES: u32 = SMOOTH_SECONDS * 60;

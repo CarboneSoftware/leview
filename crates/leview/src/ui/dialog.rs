@@ -54,6 +54,8 @@ pub struct Dialog {
     /// A button at the other end.
     aside: Option<Button>,
     accept: SharedString,
+    /// Without it, there is nothing to accept.
+    has_accept: bool,
     /// The main button does nothing for now.
     is_waiting: bool,
     accept_kind: ButtonKind,
@@ -93,6 +95,7 @@ impl Dialog {
             width: None,
             aside: None,
             accept,
+            has_accept: true,
             is_waiting: false,
             accept_kind: ButtonKind::Primary,
             accept_icon: None,
@@ -126,6 +129,12 @@ impl Dialog {
     /// Only the main button, when there is nothing to choose.
     pub fn only_accept(mut self) -> Self {
         self.other = None;
+        self
+    }
+
+    /// Only the button that cancels, while the user can only wait. Enter does nothing.
+    pub fn only_cancel(mut self) -> Self {
+        self.has_accept = false;
         self
     }
 
@@ -225,6 +234,7 @@ impl RenderOnce for Dialog {
             width,
             aside,
             accept,
+            has_accept,
             is_waiting,
             accept_kind,
             accept_icon,
@@ -316,7 +326,7 @@ impl RenderOnce for Dialog {
             .track_focus(&focus)
             .key_context(DIALOG)
             .on_action(move |_: &Accept, window, cx| {
-                if !is_waiting {
+                if has_accept && !is_waiting {
                     on_accept(window, cx);
                 }
             })
@@ -357,7 +367,7 @@ impl RenderOnce for Dialog {
             .pb(px(space::S24))
             .children(aside.map(|aside| div().mr_auto().child(aside)))
             .children(other)
-            .child(accept);
+            .children(has_accept.then_some(accept));
         let dialog = match beside {
             None => dialog
                 .flex_col()

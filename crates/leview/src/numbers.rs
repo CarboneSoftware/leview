@@ -42,3 +42,11 @@ pub fn decimal(number: f64, decimals: usize, cx: &App) -> String {
         }
     }
 }
+
+/// What goes between the units and the decimals.
+pub fn mark(cx: &App) -> String {
+    let regional = &cx.global::<Numbers>().0;
+    regional
+        .as_ref()
+        .map_or_else(|| ".".to_owned(), |regional| regional.mark().to_owned())
+}

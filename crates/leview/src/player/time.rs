@@ -12,6 +12,12 @@ pub fn clock(seconds: u64, total: u64) -> String {
     }
 }
 
+/// The same with tenths of a second, from thousandths. `mark` goes before them.
+pub fn precise(ms: u64, total_ms: u64, mark: &str) -> String {
+    let tenth = ms / 100 % 10;
+    format!("{}{mark}{tenth}", clock(ms / 1000, total_ms / 1000))
+}
+
 /// Whether the times of a file of that many seconds have hours.
 pub fn has_hours(total: u64) -> bool {
     total >= HOUR
@@ -43,6 +49,13 @@ mod tests {
         assert_eq!(clock(3599, 3599), "59:59");
         assert_eq!(clock(61, 3600), "0:01:01");
         assert_eq!(clock(36_061, 40_000), "10:01:01");
+    }
+
+    #[test]
+    fn a_cut_is_said_with_tenths() {
+        assert_eq!(precise(127_290, 600_000, "."), "2:07.2");
+        assert_eq!(precise(0, 600_000, ","), "0:00,0");
+        assert_eq!(precise(127_290, 3_600_000, ","), "0:02:07,2");
     }
 
     #[test]

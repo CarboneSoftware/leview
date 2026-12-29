@@ -563,6 +563,7 @@ impl Supervisor {
             memory: IMAGE_WORKER_BYTES,
             sandbox: Some(self.sandbox),
             trace: trace.as_ref(),
+            is_behind: false,
         };
         let (worker, Pipes { requests, replies }) =
             Worker::start(&self.program, "image", &confinement)?;

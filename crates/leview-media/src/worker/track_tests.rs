@@ -464,3 +464,27 @@ fn the_speed_changes_how_long_it_takes_and_not_the_tone() {
         );
     }
 }
+
+/// FR-30: while it is edited, it is seen turned besides how it is turned in the file, and also the next time that it is
+/// opened.
+#[test]
+fn the_picture_is_turned_on_top_of_what_the_file_says() {
+    let mpv = mpv(&[("ao", "null")]);
+    let upright = sample("video/keyframes-10s.mp4");
+    let mut film = Trial::open(&mpv, &upright);
+    film.obey(MediaCommand::Pause).unwrap();
+    let is_turned = |film: &mut Trial<'_>, degrees: i64| {
+        film.until("it is not turned", |mpv, _| {
+            mpv.integer("video-params/rotate") == Some(degrees)
+        });
+    };
+    is_turned(&mut film, 0);
+    for degrees in [90, 180, 270, 0] {
+        film.obey(MediaCommand::Rotate { degrees }).unwrap();
+        is_turned(&mut film, i64::from(degrees));
+    }
+    film.obey(MediaCommand::Rotate { degrees: 270 }).unwrap();
+    film.obey(load(&sample("video/rotated.mp4"))).unwrap();
+    film.until("it does not start", |_, file| file.started);
+    is_turned(&mut film, 0);
+}

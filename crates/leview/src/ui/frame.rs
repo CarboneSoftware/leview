@@ -18,6 +18,8 @@ use crate::i18n::t;
 
 /// Width of the minimise, maximise and close buttons, in design pixels.
 const CONTROL_WIDTH: f32 = 46.0;
+/// What the three take with what is before them.
+pub const CONTROLS_WIDTH: f32 = 3.0 * CONTROL_WIDTH + 2.0 * space::S4;
 /// Size of their icons.
 const CONTROL_ICON: f32 = 16.0;
 /// Their focus ring is drawn inside, because they touch the edge of the window.

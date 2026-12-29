@@ -7,7 +7,9 @@ use gpui::{
     Window, div, px,
 };
 
-use super::media::{CopyFile, DeleteFile, PrintFile, SaveAs, SaveFrame, SaveFrameAs, ShowInFolder};
+use super::media::{
+    CopyFile, DeleteFile, EditFile, PrintFile, SaveAs, SaveFrame, SaveFrameAs, ShowInFolder,
+};
 use super::settings;
 use crate::app::OpenFiles;
 use crate::i18n::t;
@@ -126,6 +128,35 @@ pub fn separator(cx: &App) -> impl IntoElement + use<> {
         .h(px(SEPARATOR_HEIGHT))
         .mx(px(space::S4))
         .bg(Theme::of(cx).colours.line)
+}
+
+/// Whether the file can be edited.
+pub enum Editable {
+    Now,
+    /// Not until it is open.
+    Waiting,
+    /// It never can, because of this.
+    Never(SharedString),
+}
+
+/// The button that edits the file. `unseen` if the view hides its controls for now.
+pub fn edit_button(view: &FocusHandle, editable: Editable, unseen: bool, cx: &App) -> IconButton {
+    let button = IconButton::new("edit", Icon::Edit, t(cx, "edit-name")).unseen(unseen);
+    let button = match editable {
+        Editable::Never(reason) => return button.impossible(reason),
+        Editable::Waiting => button.disabled(true),
+        Editable::Now => button,
+    };
+    let view = view.clone();
+    button
+        .shortcut(t(cx, "shortcut-edit"))
+        .on_click(move |event: &ClickEvent, window, cx| {
+            // The pointer does not leave the focus on it, so that the keys go on being those of the view.
+            if !event.is_keyboard() {
+                window.focus(&view, cx);
+            }
+            window.dispatch_action(Box::new(EditFile), cx);
+        })
 }
 
 /// Whether the file can be copied and deleted.

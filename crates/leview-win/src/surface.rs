@@ -52,15 +52,16 @@ impl Surface {
         self.0.0 as i64
     }
 
-    /// Changes its size, in real pixels. The other process follows when it can: nobody waits for it.
-    pub fn resize(&self, [width, height]: [u32; 2]) -> io::Result<()> {
+    /// Changes its place in the parent and its size, in real pixels. The other process follows when it can: nobody waits
+    /// for it.
+    pub fn place(&self, [left, top]: [i32; 2], [width, height]: [u32; 2]) -> io::Result<()> {
         // SAFETY: the window is ours and exists while `self` does.
         unsafe {
             SetWindowPos(
                 self.0,
                 None,
-                0,
-                0,
+                left,
+                top,
                 width as i32,
                 height as i32,
                 SWP_NOZORDER

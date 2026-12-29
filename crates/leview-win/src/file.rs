@@ -17,8 +17,8 @@ use windows::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
     FILE_INFO_BY_HANDLE_CLASS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     FILE_TYPE_DISK, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType, SECURITY_IDENTIFICATION,
-    SetFileInformationByHandle,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType, LockFile,
+    SECURITY_IDENTIFICATION, SetFileInformationByHandle,
 };
 
 use crate::raw;
@@ -44,6 +44,22 @@ impl FileId {
     pub fn is_same_file(&self, other: &Self) -> bool {
         (self.drive, self.number) == (other.drive, other.number)
     }
+}
+
+/// Nobody else can read that part of a file while it is open, which gives them the errors of a disk that fails. It is for
+/// the tests.
+pub fn hold(file: &File, at: u64, bytes: u32) -> io::Result<()> {
+    // SAFETY: the handle is open while `file` lives, and Windows checks the rest.
+    unsafe {
+        LockFile(
+            raw(file.as_handle()),
+            at as u32,
+            (at >> 32) as u32,
+            bytes,
+            0,
+        )
+    }
+    .map_err(io::Error::from)
 }
 
 /// Opens a file to read it. Other programs can still write, rename and delete it.

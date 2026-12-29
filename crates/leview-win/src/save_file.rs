@@ -22,7 +22,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FileDispositionInfo, FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
-    MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW, WIN32_FIND_STREAM_DATA,
+    GetDiskFreeSpaceExW, MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW,
+    WIN32_FIND_STREAM_DATA,
 };
 use windows::core::{HRESULT, PCWSTR};
 
@@ -55,6 +56,8 @@ pub enum Outcome {
     },
     /// Nothing was touched, because this file is there and the user does not know it.
     Taken(FileId),
+    /// Nothing was touched, because nobody wants it any more.
+    Cancelled,
     /// Windows failed halfway and nothing has the name any more. Both files are whole, with these other names.
     Aside {
         old: PathBuf,
@@ -108,7 +111,23 @@ pub fn identify(path: &Path) -> io::Result<Option<FileId>> {
     }
 }
 
-/// A file that is being written. If it is not finished it goes away, even if Leview ends before.
+/// How many bytes the user can still write in the folder of a file.
+pub fn room_for(path: &Path) -> io::Result<u64> {
+    let target = target_of(path);
+    let folder = target
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // It wants the last bar in the names of the network.
+    let folder = wide(verbatim(folder).join(""));
+    let mut room = 0;
+    // SAFETY: the name ends with a zero, and the number is ours. Both live until the call returns.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(folder.as_ptr()), Some(&mut room), None, None) }
+        .map_err(plain)?;
+    Ok(room)
+}
+
+/// A file that is being written. If it is not finished it goes away, even if Leview ends before. That can wait for another
+/// program, so it has to be dropped where it was written.
 pub struct NewFile {
     /// Nothing once it is whole.
     file: Option<File>,
@@ -164,28 +183,46 @@ impl NewFile {
 
     /// Puts the file in its place, once all of it is on the disk. The file that it replaces is never opened to write in
     /// it, and leaves its permissions and its date of creation to the new one.
-    pub fn finish(self, place: Place) -> io::Result<Outcome> {
-        self.finish_by(&Windows, place)
+    ///
+    /// To put a large file on the disk takes seconds, and another program can make it wait, so `is_cancelled` is asked just
+    /// before each time that a file would change its name.
+    pub fn finish(self, place: Place, is_cancelled: impl Fn() -> bool) -> io::Result<Outcome> {
+        self.finish_by(&Windows, place, &is_cancelled)
     }
 
-    fn finish_by(mut self, steps: &impl Steps, place: Place) -> io::Result<Outcome> {
+    fn finish_by(
+        mut self,
+        steps: &impl Steps,
+        place: Place,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Outcome> {
         let Some(file) = self.file.take() else {
             return Err(io::Error::other("the file is finished"));
         };
         file.sync_all()?;
+        if is_cancelled() {
+            return Ok(Outcome::Cancelled);
+        }
         go_when_closed(&file, false)?;
         drop(file);
         match place {
-            Place::Free => self.take_free(steps),
-            Place::Over(known) => self.take_over(steps, known),
+            Place::Free => self.take_free(steps, is_cancelled),
+            Place::Over(known) => self.take_over(steps, known, is_cancelled),
         }
         // If it did not take its place, it goes away with `self`.
     }
 
-    fn take_free(&self, steps: &impl Steps) -> io::Result<Outcome> {
-        let result = patiently(&BUSY, || steps.rename(&self.path, &self.target));
+    fn take_free(
+        &self,
+        steps: &impl Steps,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Outcome> {
+        let result = patiently_unless(is_cancelled, &BUSY, || {
+            steps.rename(&self.path, &self.target)
+        });
         match result {
-            Ok(()) => Ok(Outcome::DONE),
+            Ok(None) => Ok(Outcome::Cancelled),
+            Ok(Some(())) => Ok(Outcome::DONE),
             Err(error) if is(&error, &[ERROR_ALREADY_EXISTS.0, ERROR_FILE_EXISTS.0]) => {
                 // It has appeared since it was looked at. If it has gone away again, that is an error.
                 identify(&self.target)?.map_or(Err(error), |file| Ok(Outcome::Taken(file)))
@@ -194,16 +231,25 @@ impl NewFile {
         }
     }
 
-    fn take_over(&mut self, steps: &impl Steps, known: FileId) -> io::Result<Outcome> {
+    fn take_over(
+        &mut self,
+        steps: &impl Steps,
+        known: FileId,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Outcome> {
         let mut options = OpenOptions::new();
         options
             .access_mode(GENERIC_READ.0 | DELETE.0)
             // From here on nobody can write in it.
             .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0);
-        let old = match patiently(&BUSY, || options.open(verbatim(&self.target))) {
-            Ok(old) => old,
+        let opened = patiently_unless(is_cancelled, &BUSY, || options.open(verbatim(&self.target)));
+        let old = match opened {
+            Ok(Some(old)) => old,
+            Ok(None) => return Ok(Outcome::Cancelled),
             // The user agreed to lose it, and it is already lost.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return self.take_free(steps),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return self.take_free(steps, is_cancelled);
+            }
             Err(error) => return Err(error),
         };
         let current = id_of(&old)?;
@@ -212,9 +258,14 @@ impl NewFile {
         }
         // Without a name for the old one, Windows can lose it if it fails halfway.
         let aside = self.target.with_file_name(temporary_name(&self.target)?);
-        let replaced = patiently(&BUSY, || steps.replace(&self.target, &self.path, &aside));
-        if let Err(error) = replaced {
-            return self.put_back(steps, known, aside, error);
+        let replaced = patiently_unless(is_cancelled, &BUSY, || {
+            steps.replace(&self.target, &self.path, &aside)
+        });
+        match replaced {
+            Ok(Some(())) => {}
+            // Both files are still as they were.
+            Ok(None) => return Ok(Outcome::Cancelled),
+            Err(error) => return self.put_back(steps, known, aside, error),
         }
         // This is still the old file, now with the other name. An antivirus may be looking at it.
         let deleted = patiently(&HELD, || steps.delete(&old));
@@ -267,8 +318,14 @@ impl Drop for NewFile {
         // Closed first, because nobody else can touch it while it is open.
         self.file = None;
         if !self.is_kept {
-            // It is almost always gone, or in its place under its own name.
-            let _ = fs::remove_file(verbatim(&self.path));
+            // It is almost always gone, or in its place under its own name. If not, an antivirus may be looking at it.
+            let path = verbatim(&self.path);
+            match patiently(&HELD, || fs::remove_file(&path)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    trace::failure("temporary_stays", &error);
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -410,9 +467,22 @@ const HELD: [u32; 3] = [
 ];
 
 /// Tries again for a while if the error is one of these.
-fn patiently<T>(busy: &[u32], mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+fn patiently<T>(busy: &[u32], attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let done = patiently_unless(&|| false, busy, attempt)?;
+    done.ok_or_else(|| io::Error::from(io::ErrorKind::Interrupted))
+}
+
+/// The same, but it does nothing any more, and says so with nothing, once `is_cancelled` says that nobody wants it.
+fn patiently_unless<T>(
+    is_cancelled: &dyn Fn() -> bool,
+    busy: &[u32],
+    mut attempt: impl FnMut() -> io::Result<T>,
+) -> io::Result<Option<T>> {
     let start = Instant::now();
     loop {
+        if is_cancelled() {
+            return Ok(None);
+        }
         match attempt() {
             Err(error) if is(&error, busy) && start.elapsed() < RELEASE => sleep(AGAIN),
             Err(error) if is(&error, busy) => {
@@ -420,7 +490,7 @@ fn patiently<T>(busy: &[u32], mut attempt: impl FnMut() -> io::Result<T>) -> io:
                     ERROR_SHARING_VIOLATION.0 as i32,
                 ));
             }
-            result => return result,
+            result => return result.map(Some),
         }
     }
 }
@@ -504,10 +574,17 @@ mod tests {
             panic!("{:?}", names(&folder));
         };
         assert!(temporary.starts_with(".Añil 日本.jpg.") && temporary.ends_with(".leview-tmp"));
-        assert_eq!(new.finish(Place::Free).unwrap(), Outcome::DONE);
+        assert_eq!(new.finish(Place::Free, || false).unwrap(), Outcome::DONE);
         assert_eq!(names(&folder), ["Añil 日本.jpg"]);
         assert_eq!(read(&target), "whole");
         assert!(identify(&target).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_room_of_a_disk_is_known() {
+        let folder = folder("room");
+        assert!(room_for(&folder.path().join("a.mp4")).unwrap() > 0);
+        assert!(room_for(&folder.path().join("none").join("a.mp4")).is_err());
     }
 
     #[test]
@@ -533,7 +610,7 @@ mod tests {
         let target = folder.path().join("a.jpg");
         let new = begin(&target, "new");
         fs::write(&target, "of another program").unwrap();
-        let outcome = new.finish(Place::Free).unwrap();
+        let outcome = new.finish(Place::Free, || false).unwrap();
         let there = identify(&target).unwrap().unwrap();
         assert_eq!(outcome, Outcome::Taken(there));
         assert_eq!(read(&target), "of another program");
@@ -541,7 +618,10 @@ mod tests {
 
         // The user has said yes.
         let new = begin(&target, "new");
-        assert_eq!(new.finish(Place::Over(there)).unwrap(), Outcome::DONE);
+        assert_eq!(
+            new.finish(Place::Over(there), || false).unwrap(),
+            Outcome::DONE
+        );
         assert_eq!(read(&target), "new");
         assert_eq!(names(&folder), ["a.jpg"]);
     }
@@ -557,7 +637,10 @@ mod tests {
         fs::write(beside("Zone.Identifier"), "[ZoneTransfer]").unwrap();
         let known = identify(&target).unwrap().unwrap();
         let new = begin(&target, "new");
-        assert_eq!(new.finish(Place::Over(known)).unwrap(), Outcome::DONE);
+        assert_eq!(
+            new.finish(Place::Over(known), || false).unwrap(),
+            Outcome::DONE
+        );
         assert!(fs::exists(beside("small copy")).unwrap());
         forget_streams(&target).unwrap();
         assert!(!fs::exists(beside("small copy")).unwrap());
@@ -610,7 +693,7 @@ mod tests {
         let file = OpenOptions::new().write(true).open(&target).unwrap();
         file.set_modified(later).unwrap();
         drop(file);
-        let Outcome::Taken(current) = new.finish(Place::Over(known)).unwrap() else {
+        let Outcome::Taken(current) = new.finish(Place::Over(known), || false).unwrap() else {
             panic!("it was replaced");
         };
         assert!(current != known && current.is_same_file(&known));
@@ -621,7 +704,7 @@ mod tests {
         fs::write(&other, "other").unwrap();
         let new = begin(&target, "new");
         fs::rename(&other, &target).unwrap();
-        let Outcome::Taken(current) = new.finish(Place::Over(current)).unwrap() else {
+        let Outcome::Taken(current) = new.finish(Place::Over(current), || false).unwrap() else {
             panic!("it was replaced");
         };
         assert!(!current.is_same_file(&known));
@@ -631,7 +714,10 @@ mod tests {
         // One that is gone does not stop anything.
         let new = begin(&target, "new");
         fs::remove_file(&target).unwrap();
-        assert_eq!(new.finish(Place::Over(current)).unwrap(), Outcome::DONE);
+        assert_eq!(
+            new.finish(Place::Over(current), || false).unwrap(),
+            Outcome::DONE
+        );
         assert_eq!(read(&target), "new");
     }
 
@@ -654,7 +740,9 @@ mod tests {
         drop(file);
         let created = target.metadata().unwrap().creation_time();
         let known = identify(&target).unwrap().unwrap();
-        let outcome = begin(&target, "new").finish(Place::Over(known)).unwrap();
+        let outcome = begin(&target, "new")
+            .finish(Place::Over(known), || false)
+            .unwrap();
         assert_eq!(outcome, Outcome::DONE);
         assert_eq!(target.metadata().unwrap().creation_time(), created);
         assert_eq!(read(&target), "new");
@@ -675,7 +763,7 @@ mod tests {
                 .open(&target)
                 .unwrap();
             let error = begin(&target, "new")
-                .finish(Place::Over(known))
+                .finish(Place::Over(known), || false)
                 .unwrap_err();
             assert_eq!(Error::from(error).kind, ErrorKind::InUse);
             drop(lock);
@@ -685,7 +773,9 @@ mod tests {
 
         // One that is only reading it, as Leview does, goes on with what it had.
         let mut reader = crate::file::open(&target).unwrap();
-        let outcome = begin(&target, "new").finish(Place::Over(known)).unwrap();
+        let outcome = begin(&target, "new")
+            .finish(Place::Over(known), || false)
+            .unwrap();
         assert_eq!(outcome, Outcome::DONE);
         let mut text = String::new();
         io::Read::read_to_string(&mut reader, &mut text).unwrap();
@@ -710,7 +800,9 @@ mod tests {
             sleep(Duration::from_millis(300));
             drop(lock);
         });
-        let outcome = begin(&target, "new").finish(Place::Over(known)).unwrap();
+        let outcome = begin(&target, "new")
+            .finish(Place::Over(known), || false)
+            .unwrap();
         release.join().unwrap();
         assert_eq!(outcome, Outcome::DONE);
         assert_eq!(read(&target), "new");
@@ -726,7 +818,7 @@ mod tests {
         fs::set_permissions(&target, permissions.clone()).unwrap();
         let known = identify(&target).unwrap().unwrap();
         let error = begin(&target, "new")
-            .finish(Place::Over(known))
+            .finish(Place::Over(known), || false)
             .unwrap_err();
         assert_eq!(Error::from(error).kind, ErrorKind::NoPermission);
         assert_eq!(read(&target), "original");
@@ -771,10 +863,14 @@ mod tests {
         for name in ["a.jpg".to_owned(), format!("{}.jpg", "🙂".repeat(125))] {
             let target = deep.join(name);
             assert!(target.as_os_str().len() > 260);
-            let first = begin(&target, "first").finish(Place::Free).unwrap();
+            let first = begin(&target, "first")
+                .finish(Place::Free, || false)
+                .unwrap();
             assert_eq!(first, Outcome::DONE);
             let known = identify(&verbatim(&target)).unwrap().unwrap();
-            let second = begin(&target, "second").finish(Place::Over(known)).unwrap();
+            let second = begin(&target, "second")
+                .finish(Place::Over(known), || false)
+                .unwrap();
             assert_eq!(second, Outcome::DONE);
             assert_eq!(read(&verbatim(&target)), "second");
         }
@@ -794,7 +890,7 @@ mod tests {
         }
         let known = identify(&far).unwrap().unwrap();
         assert_eq!(
-            begin(&far, "new").finish(Place::Free).unwrap(),
+            begin(&far, "new").finish(Place::Free, || false).unwrap(),
             Outcome::Taken(known)
         );
         drop(begin(&far, "half"));
@@ -803,13 +899,15 @@ mod tests {
             ("original", 1)
         );
         assert_eq!(
-            begin(&far, "new").finish(Place::Over(known)).unwrap(),
+            begin(&far, "new")
+                .finish(Place::Over(known), || false)
+                .unwrap(),
             Outcome::DONE
         );
         assert_eq!((read(&local).as_str(), names(&folder).len()), ("new", 1));
         let other = far.with_file_name("b.jpg");
         assert_eq!(
-            begin(&other, "b").finish(Place::Free).unwrap(),
+            begin(&other, "b").finish(Place::Free, || false).unwrap(),
             Outcome::DONE
         );
         assert_eq!(names(&folder), ["a.jpg", "b.jpg"]);
@@ -880,7 +978,7 @@ mod tests {
         let target = folder.path().join("a.jpg");
         fs::write(&target, "original").unwrap();
         let known = identify(&target).unwrap().unwrap();
-        begin(&target, "new").finish_by(steps, Place::Over(known))
+        begin(&target, "new").finish_by(steps, Place::Over(known), &|| false)
     }
 
     /// The second number is not the one that Windows documents for it.
@@ -954,6 +1052,97 @@ mod tests {
         // It could be put back, so it is intact.
         replace_by(&folder, &steps(false, ERROR_ACCESS_DENIED)).unwrap_err();
         assert_eq!(read(&folder.path().join("a.jpg")), "original");
+        assert_eq!(names(&folder), ["a.jpg"]);
+    }
+
+    /// BR-03: whoever cancels until the last moment has the old file.
+    #[test]
+    fn a_file_that_nobody_wants_any_more_does_not_take_its_place() {
+        // It is asked once it is on the disk, before the old one is opened and before both change their names.
+        for asked_until in 0..3 {
+            for is_free in [true, false] {
+                if is_free && asked_until > 1 {
+                    continue;
+                }
+                let folder = folder("cancelled");
+                let target = folder.path().join("a.jpg");
+                let mut place = Place::Free;
+                if !is_free {
+                    fs::write(&target, "original").unwrap();
+                    place = Place::Over(identify(&target).unwrap().unwrap());
+                }
+                let times = std::cell::Cell::new(0);
+                let is_cancelled = || times.replace(times.get() + 1) >= asked_until;
+                let outcome = begin(&target, "new").finish(place, is_cancelled).unwrap();
+                assert_eq!(outcome, Outcome::Cancelled, "{asked_until}");
+                if is_free {
+                    assert!(names(&folder).is_empty());
+                } else {
+                    assert_eq!(names(&folder), ["a.jpg"]);
+                    assert_eq!(read(&target), "original");
+                }
+            }
+        }
+    }
+
+    /// An antivirus looks at the new file as soon as it is closed, and the user cancels or it cannot take its place.
+    #[test]
+    fn a_file_that_is_held_for_a_moment_goes_away_too() {
+        for is_cancelled in [true, false] {
+            let folder = folder("held");
+            let target = folder.path().join("a.jpg");
+            let times = std::cell::Cell::new(0);
+            let holder = std::cell::Cell::new(None);
+            let asked = || {
+                times.set(times.get() + 1);
+                // The first time it is still open.
+                if times.get() == 2 {
+                    let path = folder.path().join(&names(&folder)[0]);
+                    let mut options = OpenOptions::new();
+                    let held = options.read(true).share_mode(1).open(path).unwrap();
+                    // For longer than it takes to give up the rename, in the second case.
+                    let time = if is_cancelled {
+                        AGAIN * 4
+                    } else {
+                        RELEASE + AGAIN * 10
+                    };
+                    holder.set(Some(std::thread::spawn(move || {
+                        sleep(time);
+                        drop(held);
+                    })));
+                }
+                is_cancelled && times.get() >= 2
+            };
+            let outcome = begin(&target, "new").finish(Place::Free, asked);
+            assert_eq!(names(&folder), [""; 0], "{outcome:?}");
+            if is_cancelled {
+                assert_eq!(outcome.unwrap(), Outcome::Cancelled);
+            } else {
+                assert!(is(&outcome.unwrap_err(), &BUSY));
+            }
+            holder.take().unwrap().join().unwrap();
+        }
+    }
+
+    /// Another program has the old file, and the user cancels while it is waited for.
+    #[test]
+    fn a_wait_can_be_cancelled() {
+        let folder = folder("cancelled-wait");
+        let target = folder.path().join("a.jpg");
+        fs::write(&target, "original").unwrap();
+        let known = identify(&target).unwrap().unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&target)
+            .unwrap();
+        let start = Instant::now();
+        let is_cancelled = || start.elapsed() > AGAIN * 2;
+        let outcome = begin(&target, "new").finish(Place::Over(known), is_cancelled);
+        assert_eq!(outcome.unwrap(), Outcome::Cancelled);
+        assert!(start.elapsed() < RELEASE);
+        drop(held);
+        assert_eq!(read(&target), "original");
         assert_eq!(names(&folder), ["a.jpg"]);
     }
 

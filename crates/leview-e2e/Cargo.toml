@@ -20,9 +20,10 @@ uiautomation = { workspace = true, features = ["screenshot"] }
 
 [dev-dependencies]
 image = { workspace = true, features = ["jpeg", "png"] }
-# To read what Windows shows in its media controls, and to press the media keys.
+# To read what Windows shows in its media controls, to press the media keys, and to know how soon a window answers.
 windows = { workspace = true, features = [
     "Foundation_Collections",
     "Media_Control",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }

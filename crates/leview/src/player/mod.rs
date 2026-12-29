@@ -5,7 +5,7 @@ pub mod media_controls;
 pub mod playback;
 mod preview;
 mod resume;
-mod surface;
+pub mod surface;
 pub mod time;
 pub mod tracks;
 
@@ -22,6 +22,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowBackgroundAppearance,
     actions, canvas, div, px, rgb, text,
 };
+use leview_core::export_plan::LEAST_MS;
 use leview_core::{Error, ErrorKind, trace};
 
 use self::bar::Bar;
@@ -44,7 +45,7 @@ use crate::ui::tokens::{BODY, StyledText, Theme, size as sizes, space};
 use crate::viewer::file_error::file_name;
 use crate::viewer::image::LOADING_DELAY;
 use crate::windows::file_notice::FileNotice;
-use crate::windows::more::{Acts, Edits, more_menu};
+use crate::windows::more::{Acts, Editable, Edits, edit_button, more_menu};
 
 actions!(
     player,
@@ -68,7 +69,7 @@ const STILL: Duration = Duration::from_secs(3);
 const HIDE_AGAIN: Duration = Duration::from_millis(50);
 
 /// Behind a video there is black in both themes.
-const BLACK: u32 = 0x000000;
+pub const BLACK: u32 = 0x000000;
 const WHITE: u32 = 0xFFFFFF;
 
 /// How to hide the pointer until it moves, which GPUI only does by itself while the user types.
@@ -166,6 +167,8 @@ pub struct PlayerView {
     can_go: [bool; 2],
     message: Option<Message>,
     controls_hidden: bool,
+    /// An editor is in its place, with the same playback. It neither takes the focus nor hides anything.
+    is_aside: bool,
     /// The last time that the user did something, and where the pointer was.
     stirred: Instant,
     pointer: Option<Point<Pixels>>,
@@ -189,8 +192,12 @@ impl PlayerView {
         let Before { sound, late, place } = before;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
-            .detach();
+        cx.on_focus_lost(window, |this, window, cx| {
+            if !this.is_aside {
+                window.focus(&this.focus, cx);
+            }
+        })
+        .detach();
         let playback = cx.new(|cx| Playback::new(worker, news, sound, cx));
         let more = more_menu(&focus, window, cx);
         let speed = speed_menu(&playback, &focus, window, cx);
@@ -216,6 +223,7 @@ impl PlayerView {
             can_go: [false; 2],
             message: None,
             controls_hidden: false,
+            is_aside: false,
             stirred: cx.background_executor().now(),
             pointer: None,
             hiding: None,
@@ -263,6 +271,32 @@ impl PlayerView {
     #[cfg(test)]
     pub fn are_controls_hidden(&self) -> bool {
         self.controls_hidden
+    }
+
+    /// Whether an editor takes its place.
+    pub fn set_aside(&mut self, is_aside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_aside = is_aside;
+        self.withdraw_offer();
+        self.stir(window, cx);
+        cx.notify();
+    }
+
+    /// Whether the video can be edited now.
+    fn editable(&self, cx: &App) -> Editable {
+        let playback = self.playback.read(cx);
+        if !playback.has_picture() {
+            Editable::Waiting
+        } else if playback.duration_ms().is_none_or(|ms| ms < LEAST_MS) {
+            Editable::Never(t(cx, "trim-no-length"))
+        } else {
+            Editable::Now
+        }
+    }
+
+    /// How long the video is, if it can be edited now.
+    pub fn editable_length(&self, cx: &App) -> Option<u64> {
+        let is_now = matches!(self.editable(cx), Editable::Now);
+        self.playback.read(cx).duration_ms().filter(|_| is_now)
     }
 
     /// Whether there is a previous file and a next one.
@@ -405,7 +439,7 @@ impl PlayerView {
             self.keeping_hidden = None;
             cx.notify();
         }
-        if !self.playback.read(cx).is_playing() {
+        if self.is_aside || !self.playback.read(cx).is_playing() {
             self.hiding = None;
         } else if self.hiding.is_none() {
             self.hiding = Some(cx.spawn_in(window, async move |this, cx| {
@@ -487,7 +521,12 @@ impl PlayerView {
             let info = info::button(&self.focus, self.info.is_some(), cx);
             let acts = Acts {
                 view: &self.focus,
-                edit: None,
+                edit: Some(edit_button(
+                    &self.focus,
+                    self.editable(cx),
+                    self.controls_hidden,
+                    cx,
+                )),
                 info: info.unseen(self.controls_hidden),
                 more: &self.more,
                 edits: Edits::Allowed,

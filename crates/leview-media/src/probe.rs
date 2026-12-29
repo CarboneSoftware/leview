@@ -13,6 +13,10 @@ use leview_core::{Error, ErrorKind};
 use leview_win::process::output_of;
 use serde_json::{Map, Value};
 
+mod contents;
+
+pub use contents::{contents, key_before};
+
 /// The program, beside that of Leview.
 pub const PROBE: &str = "ffprobe.exe";
 
@@ -26,36 +30,57 @@ const ENTRIES: &str = "format=format_name,duration,size,bit_rate:format_tags\
     sample_rate,channels,channel_layout:stream_tags:stream_disposition=attached_pic\
     :stream_side_data=rotation:packet=stream_index,size";
 
+/// How FFmpeg is told which file it reads. With its protocol before it, no name is taken for an option or for an address.
+pub(crate) fn input(file: &Path) -> Result<String, Error> {
+    let name = file
+        .to_str()
+        .ok_or_else(|| Error::new(ErrorKind::Unsupported, "its name is not a text"))?;
+    Ok(format!("file:{name}"))
+}
+
+/// What goes before each file that FFmpeg opens: it reads no other, whatever is in it.
+pub(crate) fn only_files() -> [String; 4] {
+    let demuxers: Vec<_> = formats::demuxers().into_iter().collect();
+    [
+        "-protocol_whitelist".to_owned(),
+        "file,pipe".to_owned(),
+        "-format_whitelist".to_owned(),
+        demuxers.join(","),
+    ]
+}
+
+/// What the program writes about a file.
+fn answer(
+    program: &Path,
+    file: &Path,
+    questions: &[&str],
+    time: Duration,
+    is_needless: impl Fn() -> bool,
+) -> Result<Vec<u8>, Error> {
+    let (input, only_files) = (input(file)?, only_files());
+    let mut arguments = vec!["-v", "quiet", "-hide_banner"];
+    arguments.extend(only_files.iter().map(String::as_str));
+    arguments.extend(questions);
+    arguments.extend(["-i", &input]);
+    let answer = output_of(program, &arguments, MEMORY, ANSWER_BYTES, time, is_needless)?;
+    Ok(answer)
+}
+
 /// Reads what a file says. It takes up to 10 seconds, less if `is_needless` says that nobody waits for it.
 pub fn probe(
     program: &Path,
     file: &Path,
     is_needless: impl Fn() -> bool,
 ) -> Result<MediaFacts, Error> {
-    let name = file
-        .to_str()
-        .ok_or_else(|| Error::new(ErrorKind::Unsupported, "its name is not a text"))?;
-    // With its protocol before it, no name is taken for an option or for an address.
-    let input = format!("file:{name}");
-    let demuxers: Vec<_> = formats::demuxers().into_iter().collect();
-    let arguments = [
-        "-v",
-        "quiet",
-        "-hide_banner",
-        "-protocol_whitelist",
-        "file,pipe",
-        "-format_whitelist",
-        &demuxers.join(","),
+    let questions = [
         "-print_format",
         "json=compact=1",
         "-show_entries",
         ENTRIES,
         "-read_intervals",
         PACKETS,
-        "-i",
-        &input,
     ];
-    let answer = output_of(program, &arguments, MEMORY, ANSWER_BYTES, TIME, is_needless)?;
+    let answer = answer(program, file, &questions, TIME, is_needless)?;
     let answer = serde_json::from_slice(&answer).map_err(io::Error::from)?;
     let extension = file.extension().and_then(|name| name.to_str());
     facts(&answer, extension.unwrap_or_default())
@@ -111,12 +136,12 @@ fn facts(answer: &Value, extension: &str) -> Option<MediaFacts> {
     })
 }
 
-fn text<'a>(of: &'a Value, name: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(of: &'a Value, name: &str) -> Option<&'a str> {
     of.get(name)?.as_str()
 }
 
 /// It writes some numbers as texts.
-fn number(of: &Value, name: &str) -> Option<f64> {
+pub(crate) fn number(of: &Value, name: &str) -> Option<f64> {
     let number = match of.get(name)? {
         Value::String(text) => text.parse().ok()?,
         number => number.as_f64()?,
@@ -125,17 +150,17 @@ fn number(of: &Value, name: &str) -> Option<f64> {
 }
 
 /// One that says something, without its decimals.
-fn whole(number: f64) -> Option<u64> {
+pub(crate) fn whole(number: f64) -> Option<u64> {
     let number = number.round();
     (number >= 1.0 && number < u64::MAX as f64).then_some(number as u64)
 }
 
-fn is_cover(stream: &Value) -> bool {
+pub(crate) fn is_cover(stream: &Value) -> bool {
     let of = stream.get("disposition");
     of.and_then(|of| number(of, "attached_pic")) == Some(1.0)
 }
 
-fn language(stream: &Value) -> Option<String> {
+pub(crate) fn language(stream: &Value) -> Option<String> {
     value(text(stream.get("tags")?, "language")?)
 }
 
