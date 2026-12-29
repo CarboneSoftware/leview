@@ -7,6 +7,7 @@ use leview_core::facts::{AudioFacts, Channels, Location, MediaFacts, PhotoFacts}
 use leview_core::formats::{FormatId, FormatInfo};
 use leview_core::ipc::ImageInfo;
 use leview_core::text::steady;
+use leview_media::tag_name;
 use leview_win::locale::Regional;
 
 use super::source::{self, Basics, Languages, Media};
@@ -360,17 +361,40 @@ impl List<'_> {
     fn song(&mut self, facts: &MediaFacts) {
         let song = &facts.song;
         let details = [
-            ("info-song-title", &song.title),
-            ("info-artist", &song.artist),
-            ("info-album", &song.album),
-            ("info-album-artist", &song.album_artist),
-            ("info-track", &song.track),
-            ("info-year", &song.year),
-            ("info-genre", &song.genre),
+            (TITLE, &song.title),
+            (ARTIST, &song.artist),
+            (ALBUM, &song.album),
+            (ALBUM_ARTIST, &song.album_artist),
+            (TRACK, &song.track),
+            (YEAR, &song.year),
+            (GENRE, &song.genre),
         ];
         let details = details.map(|(key, value)| (key, value.clone()));
         self.grouped("info-song", details.into());
     }
+}
+
+const TITLE: &str = "info-song-title";
+const ARTIST: &str = "info-artist";
+const ALBUM: &str = "info-album";
+const ALBUM_ARTIST: &str = "info-album-artist";
+const TRACK: &str = "info-track";
+const YEAR: &str = "info-year";
+const GENRE: &str = "info-genre";
+
+/// How a tag of a song is called here, by the name that it has in the file. The rest have no other name.
+pub fn name_of_tag(tag: &str, texts: &Texts) -> String {
+    let key = match tag.to_lowercase().as_str() {
+        "title" => TITLE,
+        "artist" => ARTIST,
+        "album" => ALBUM,
+        "album_artist" | "albumartist" => ALBUM_ARTIST,
+        "track" => TRACK,
+        "date" | "year" | "tyer" => YEAR,
+        "genre" => GENRE,
+        _ => return tag_name(tag),
+    };
+    texts.text(key).to_string()
 }
 
 fn name_of(format: FormatId) -> String {

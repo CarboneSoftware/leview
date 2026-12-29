@@ -553,6 +553,7 @@ print-silent = El controlador de la impresora, que es de su fabricante, no respo
 
 # Editar un video
 trim-title = Editar video
+trim-song-title = Editar canción
 trim-options = Corte, giro y sonido
 trim-range = Tramo elegido
 trim-start = Inicio
@@ -575,20 +576,27 @@ trim-selected-text = Tramo: { $start } – { $end }, { $length }
 trim-start-here = Inicio aquí
 trim-end-here = Fin aquí
 trim-no-length = Este video no se puede editar porque no se conoce su duración o es demasiado corto
+trim-song-no-length = Esta canción no se puede editar porque no se conoce su duración o es demasiado corta
 film-title = Guardar video
+film-song-title = Guardar canción
 # Va entre paréntesis después del nombre del original: Bay crossing (recortado).mp4
 film-mark-trimmed = recortado
 film-mark-edited = editado
 film-earlier = Corte rápido: la copia empezará en { $start }, un poco antes de { $chosen }.
 film-format-unwritable = La copia será { $to }, porque Leview no puede escribir { $from }. Por el mismo motivo no se puede reemplazar el original.
+film-only-copy = Este archivo solo se puede guardar como copia. No se puede reemplazar el original.
 film-format-picture = La copia será { $to }, porque hay que volver a comprimir la imagen y así no cabe en { $from }. Por el mismo motivo no se puede reemplazar el original.
 film-format-codec = La copia será { $to }, porque Leview no puede escribir este tipo de imagen en { $from }. Por el mismo motivo no se puede reemplazar el original.
+film-song-format-codec = La copia será { $to }, porque Leview no puede escribir este tipo de sonido en { $from }. Por el mismo motivo no se puede reemplazar el original.
 film-compressed = La imagen se volverá a comprimir para girarla. Tarda más y se pierde algo de calidad.
 film-sound-compressed = El sonido se volverá a comprimir, porque { $format } no lo admite como está. Se pierde algo de calidad.
 film-lost-one = Una pista no se puede conservar: { $tracks }.
 film-lost-many = { $count } pistas no se pueden conservar: { $tracks }.
 # subtítulos «English (forced)»
 film-lost-named = { $kind } «{ $name }»
+# Por ejemplo «Album artist, Composer».
+film-lost-tags = { $format } no tiene lugar para algunos datos de esta canción: { $tags }.
+film-lost-tags-more = { $format } no tiene lugar para algunos datos de esta canción: { $tags } y { $count } más.
 film-lost-picture = imagen
 film-lost-cover = portada
 film-lost-sound = sonido
@@ -600,11 +608,19 @@ film-replace-cut = El original se sobrescribirá y se perderán las partes que c
 film-replace-cut-sound = El original se sobrescribirá y se perderán las partes que cortaste y el sonido. Esto no se puede deshacer.
 film-replace-sound = El original se sobrescribirá y se perderá su sonido. Esto no se puede deshacer.
 film-replace-turn = El original se sobrescribirá con el video girado. Esto no se puede deshacer.
+film-replace-tags = También se perderán estos datos: { $tags }.
+film-replace-tags-more = También se perderán estos datos: { $tags } y { $count } más.
 film-cancelled = Guardado cancelado. No quedó ningún archivo.
 film-failed-title = El video no se guardó
 film-failed-memory = Falta memoria para este video. Cierra otros programas e inténtalo de nuevo.
 film-failed-damaged = Una parte del video no se puede leer. Elige otro tramo e inténtalo de nuevo.
 film-failed-changed = El video cambió después de abrirlo. Ábrelo de nuevo para editarlo.
+film-song-failed-title = La canción no se guardó
+film-song-failed-memory = Falta memoria para esta canción. Cierra otros programas e inténtalo de nuevo.
+film-song-failed-damaged = Una parte de la canción no se puede leer. Elige otro tramo e inténtalo de nuevo.
+film-song-failed-changed = La canción cambió después de abrirla. Ábrela de nuevo para editarla.
 film-failed-edits = Tu selección sigue aquí y el original no cambió.
 film-aside-text = Windows apartó { $name } y no pudo devolverlo a su lugar. El archivo que estaba ahora se llama { $old }, y el video nuevo { $new }. Los dos están en la misma carpeta: cambia a { $name } el nombre del que quieras.
 film-unsure-text = Windows falló mientras reemplazaba { $name }, y Leview no pudo comprobar cómo quedaron los archivos. Si el archivo que estaba no está en su lugar, está en la misma carpeta como { $old }. El video nuevo está allí como { $new }.
+film-song-aside-text = Windows apartó { $name } y no pudo devolverlo a su lugar. El archivo que estaba ahora se llama { $old }, y la canción nueva { $new }. Los dos están en la misma carpeta: cambia a { $name } el nombre del que quieras.
+film-song-unsure-text = Windows falló mientras reemplazaba { $name }, y Leview no pudo comprobar cómo quedaron los archivos. Si el archivo que estaba no está en su lugar, está en la misma carpeta como { $old }. La canción nueva está allí como { $new }.

@@ -15,11 +15,7 @@ impl MediaWindow {
     /// Tells Windows how what plays here is now. During a change of file nothing is told: without a player for a
     /// moment, the next press of a key would be for the one of another window.
     pub(super) fn tell_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let playback = if let Some(player) = self.player() {
-            player.read(cx).playback().clone()
-        } else if let Some(music) = self.music() {
-            music.read(cx).playback().clone()
-        } else {
+        let Some(playback) = self.playback(cx) else {
             return self.follow_controls(None, cx);
         };
         let is_shown = |controls: &WindowControls| controls.told.is_shown();
@@ -106,11 +102,7 @@ impl MediaWindow {
         if steps != 0 {
             return self.browse(steps, window, cx);
         }
-        let playback = if let Some(player) = self.player() {
-            player.read(cx).playback().clone()
-        } else if let Some(music) = self.music() {
-            music.read(cx).playback().clone()
-        } else {
+        let Some(playback) = self.playback(cx) else {
             return;
         };
         // Windows says which one it wants, and may be a little late.

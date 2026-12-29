@@ -1,6 +1,7 @@
 //! Changes to a file, and how they are saved. This is the editor of an image (FR-11): its tools, what is done with them and
 //! the picture that they give. It covers the whole window. Design: `image-editor-*`.
 
+mod audio;
 pub mod canvas;
 mod options;
 mod panel;
@@ -12,8 +13,9 @@ mod strip;
 #[cfg(test)]
 mod tests;
 mod text;
+pub mod trim;
 mod turns;
-pub mod video;
+mod video;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -89,14 +91,14 @@ pub fn keys() -> Vec<KeyBinding> {
     let free = format!("{EDITOR} && !{WRITING}");
     let free = Some(free.as_str());
     let outside = format!("{EDITOR} && !{CONTROL} && !{WRITING}");
-    let video = Some(video::VIDEO_EDITOR);
+    let trim = Some(trim::TRIM_EDITOR);
     vec![
-        KeyBinding::new("ctrl-z", Undo, video),
-        KeyBinding::new("ctrl-y", Redo, video),
-        KeyBinding::new("ctrl-shift-z", Redo, video),
-        KeyBinding::new("ctrl-s", SaveAs, video),
-        KeyBinding::new("pageup", Previous, video),
-        KeyBinding::new("pagedown", Next, video),
+        KeyBinding::new("ctrl-z", Undo, trim),
+        KeyBinding::new("ctrl-y", Redo, trim),
+        KeyBinding::new("ctrl-shift-z", Redo, trim),
+        KeyBinding::new("ctrl-s", SaveAs, trim),
+        KeyBinding::new("pageup", Previous, trim),
+        KeyBinding::new("pagedown", Next, trim),
         KeyBinding::new("ctrl-z", Undo, view),
         KeyBinding::new("ctrl-y", Redo, view),
         KeyBinding::new("ctrl-shift-z", Redo, view),

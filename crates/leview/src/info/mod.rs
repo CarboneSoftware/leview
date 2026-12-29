@@ -150,6 +150,11 @@ impl InfoPanel {
             return;
         }
         self.subject = subject;
+        self.read_again(cx);
+    }
+
+    /// The file has other contents.
+    pub fn read_again(&mut self, cx: &mut Context<Self>) {
         self.known = Known::default();
         self.keeping = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LOADING_DELAY).await;

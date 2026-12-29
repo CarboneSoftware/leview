@@ -17,6 +17,8 @@ use crate::opening::testing::{FakeFolder, FakeTags, FakeWorker, Fakes, use_fake_
 use crate::ui::testing::{accessibility_tree, assert_announced, can_press, focused, press};
 use crate::windows::media::MediaWindow;
 
+mod trim;
+
 const TWELVE: [&str; 12] = [
     "1.mp3", "2.mp3", "3.mp3", "4.mp3", "5.mp3", "6.mp3", "7.mp3", "8.mp3", "9.mp3", "10.mp3",
     "11.mp3", "12.mp3",
@@ -52,8 +54,18 @@ fn open_with<'a>(
     prepare: impl FnOnce(&Fakes),
     cx: &'a mut TestAppContext,
 ) -> Music<'a> {
+    open_in(Language::English, first, songs, prepare, cx)
+}
+
+fn open_in<'a>(
+    language: Language,
+    first: &str,
+    songs: &[&str],
+    prepare: impl FnOnce(&Fakes),
+    cx: &'a mut TestAppContext,
+) -> Music<'a> {
     let fakes = cx.update(|cx| {
-        app::init(Language::English, cx);
+        app::init(language, cx);
         use_fake_files(cx)
     });
     prepare(&fakes);

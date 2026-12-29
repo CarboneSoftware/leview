@@ -171,10 +171,11 @@ impl Worker {
     pub fn writer(
         program: &Path,
         arguments: &[&str],
+        given: Vec<u8>,
         file: &File,
         memory: usize,
     ) -> io::Result<(Self, PipeReader)> {
-        let (input, _) = io::pipe()?;
+        let (input, mut giver) = io::pipe()?;
         let (answer, errors) = io::pipe()?;
         // C programs ask what kind of file it is before they write.
         let access = FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
@@ -203,6 +204,12 @@ impl Worker {
             ..Confinement::of_memory(memory)
         };
         let tool = Self::launch_with(program, arguments, handles, &confinement)?;
+        // It may not read it all, and it may not fit in the pipe. It ends when the program does, at the latest.
+        if !given.is_empty() {
+            thread::Builder::new()
+                .name("input".to_owned())
+                .spawn(move || io::Write::write_all(&mut giver, &given).ok())?;
+        }
         Ok((tool, answer))
     }
 
@@ -879,7 +886,10 @@ mod tests {
             // SAFETY: it only asks about this process.
             let class = unsafe { GetPriorityClass(GetCurrentProcess()) };
             assert_eq!(class, BELOW_NORMAL_PRIORITY_CLASS.0);
-            assert_eq!(io::stdin().read(&mut [0; 8]).unwrap(), 0);
+            // More than what fits in a pipe, and then nothing else.
+            let mut given = Vec::new();
+            io::stdin().read_to_end(&mut given).unwrap();
+            assert_eq!(given, [7; 300_000]);
             io::Write::write_all(&mut io::stderr(), b"an error\n").unwrap();
             // SAFETY: the handle is that of the output, which stays open.
             let mut file = std::mem::ManuallyDrop::new(unsafe {
@@ -893,7 +903,9 @@ mod tests {
         let file = File::create_new(&path).unwrap();
         let arguments = ["--exact", name, "--nocapture", "--", MARK];
         let program = std::env::current_exe().unwrap();
-        let (tool, mut errors) = Worker::writer(&program, &arguments, &file, 1 << 30).unwrap();
+        let given = vec![7; 300_000];
+        let (tool, mut errors) =
+            Worker::writer(&program, &arguments, given, &file, 1 << 30).unwrap();
         let mut text = String::new();
         errors.read_to_string(&mut text).unwrap();
         let ending = tool.ending(Duration::from_secs(10)).unwrap();

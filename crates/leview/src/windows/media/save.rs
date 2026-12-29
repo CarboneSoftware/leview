@@ -1,4 +1,4 @@
-//! "Save as": the image of the window, or the video that is being edited, is saved from it, and the window then shows what
+//! "Save as": the image of the window, or the video or the song that is being edited, is saved from it, and the window then shows what
 //! was saved (FR-18).
 
 use std::path::Path;
@@ -66,8 +66,8 @@ impl MediaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.edited_video().is_some() {
-            return self.save_video(after, window, cx);
+        if self.trimming().is_some() {
+            return self.save_trimmed(after, window, cx);
         }
         let again = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.save_edits(after, window, cx);
@@ -183,9 +183,17 @@ impl MediaWindow {
         match after {
             // Nobody would see what has to be said of the old file.
             Some(Intent::Close) if leftover.is_none() && !is_exposed => window.remove_window(),
-            Some(Intent::Browse(steps)) if self.can_browse(steps) => {
+            Some(Intent::Browse(steps)) if self.can_browse(steps, cx) => {
+                self.forget_replaced(path, is_copy, cx);
                 self.carry_out(Intent::Browse(steps), window, cx);
                 self.say(Some(said(Said::SavedBefore)), cx);
+            }
+            _ if let Some(music) = self.music().cloned() => {
+                // The songs that go with it go on being the same.
+                self.carry_out(Intent::Leave, window, cx);
+                self.forget_replaced(path, is_copy, cx);
+                music.update(cx, |music, cx| music.play_saved(path, window, cx));
+                self.say(Some(said(Said::Saved)), cx);
             }
             _ => {
                 // What played the original, if it is a video, ends and says how loud it was.
@@ -193,6 +201,17 @@ impl MediaWindow {
                 self.show(Opening::from(path.to_owned()), window, cx);
                 self.say(Some(said(Said::Saved)), cx);
             }
+        }
+    }
+
+    /// What is known of a song that was replaced is not true any more.
+    fn forget_replaced(&self, path: &Path, is_copy: bool, cx: &mut Context<Self>) {
+        let Some(music) = self.music().filter(|_| !is_copy).cloned() else {
+            return;
+        };
+        music.update(cx, |music, cx| music.forget(path, cx));
+        if let Some((info, _)) = &self.info {
+            info.update(cx, |info, cx| info.read_again(cx));
         }
     }
 
@@ -206,7 +225,7 @@ impl MediaWindow {
                 None => self.resume_video(cx),
             }
         }
-        self.play_edited_again(window, cx);
+        self.play_trimmed_again(window, cx);
         let focus = self.right_focus(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -231,7 +250,7 @@ impl MediaWindow {
         // The question takes the place of the dialog that was saving them.
         self.saving = None;
         self.printing = None;
-        self.play_edited_again(window, cx);
+        self.play_trimmed_again(window, cx);
         self.finish_editing(Intent::Close, window, cx);
         false
     }

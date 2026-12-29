@@ -13,13 +13,14 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div, img, px,
     size, text,
 };
+use leview_core::export_plan::LEAST_MS;
 use leview_core::ipc::SongInfo;
-use leview_core::queue::{Queue, Removed, Repeat};
+use leview_core::queue::{Queue, RESTART_MS, Removed, Repeat};
 use leview_core::{Error, ErrorKind, sequence, trace};
 use leview_win::smtc::About;
 
 use super::file_notice::FileNotice;
-use super::more::{Acts, Edits, more_menu};
+use super::more::{Acts, Editable, Edits, edit_button, more_menu};
 use super::queue_panel::{self, QueueEvent, QueuePanel};
 use crate::i18n::{t, t_with, t_with_all};
 use crate::info::{self, InfoPanel};
@@ -41,7 +42,7 @@ use crate::viewer::image::{LOADING_DELAY, real_pixels, to_image};
 
 /// The sides of the cover: alone in the stage, and with less room.
 const COVER: f32 = 288.0;
-const SMALL_COVER: f32 = 208.0;
+pub const SMALL_COVER: f32 = 208.0;
 const NEUTRAL_ICON: f32 = 72.0;
 const TITLE_LINES: usize = 3;
 
@@ -64,6 +65,8 @@ pub enum MusicEvent {
     Empty,
     /// The queue is on screen, where the information was.
     QueueShown,
+    /// The song that is being edited cannot be played any more. See [`MusicView::fail`].
+    Broken(ErrorKind),
 }
 
 impl EventEmitter<MusicEvent> for MusicView {}
@@ -79,6 +82,19 @@ enum Message {
         goes_on: bool,
     },
     NothingPlays,
+}
+
+impl Message {
+    /// A song of that length, if it is known, is damaged from a point.
+    fn damaged(name: SharedString, ms: u64, length_ms: Option<u64>, goes_on: bool) -> Self {
+        let total = time::total(length_ms.unwrap_or(ms));
+        let from = time::clock(time::elapsed(ms, total), total);
+        Self::Damaged {
+            name,
+            from,
+            goes_on,
+        }
+    }
 }
 
 /// What Windows is told of a song.
@@ -125,6 +141,8 @@ pub struct MusicView {
     /// The other panel. There is only one at a time.
     info: Option<Entity<InfoPanel>>,
     file_notice: Option<Entity<FileNotice>>,
+    /// The song is being edited in another view, which plays it. The queue waits.
+    is_aside: bool,
     _events: Subscription,
 }
 
@@ -141,8 +159,12 @@ impl MusicView {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
-            .detach();
+        cx.on_focus_lost(window, |this, window, cx| {
+            if !this.is_aside {
+                window.focus(&this.focus, cx);
+            }
+        })
+        .detach();
         cx.on_release_in(window, |this, window, cx| {
             this.show(None, window, cx);
         })
@@ -179,6 +201,7 @@ impl MusicView {
             panel: None,
             info: None,
             file_notice: None,
+            is_aside: false,
             playback,
         };
         if late {
@@ -207,6 +230,33 @@ impl MusicView {
 
     pub fn playback(&self) -> &Entity<Playback> {
         &self.playback
+    }
+
+    /// Another view plays the song, or gives it back.
+    pub fn set_aside(&mut self, is_aside: bool, cx: &mut Context<Self>) {
+        self.is_aside = is_aside;
+        if is_aside {
+            self.message = None;
+        }
+        cx.notify();
+    }
+
+    /// Whether the song can be edited now.
+    fn editable(&self, cx: &App) -> Editable {
+        let playback = self.playback.read(cx);
+        if !playback.is_ready() {
+            Editable::Waiting
+        } else if playback.duration_ms().is_none_or(|ms| ms < LEAST_MS) {
+            Editable::Never(t(cx, "trim-song-no-length"))
+        } else {
+            Editable::Now
+        }
+    }
+
+    /// How long the song is, if it can be edited now.
+    pub fn editable_length(&self, cx: &App) -> Option<u64> {
+        let is_now = matches!(self.editable(cx), Editable::Now);
+        self.duration_ms(cx).filter(|_| is_now)
     }
 
     /// The panel of the information, which takes the place of the queue.
@@ -243,6 +293,15 @@ impl MusicView {
     pub fn can_go(&self, cx: &App) -> [bool; 2] {
         let can_go_back = self.playback.read(cx).is_ready() || self.queue.has_previous();
         [can_go_back, self.queue.has_next()]
+    }
+
+    /// Whether the user, who asks for the song before this one or after it, would hear another one.
+    pub fn would_change(&self, steps: isize, cx: &App) -> bool {
+        if steps > 0 {
+            self.queue.has_next()
+        } else {
+            self.queue.has_previous() && self.playback.read(cx).position_ms() < RESTART_MS
+        }
     }
 
     pub fn queue(&self) -> &Queue {
@@ -286,6 +345,14 @@ impl MusicView {
 
     fn hear(&mut self, event: &PlaybackEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            // Who edits it hears its end many times.
+            PlaybackEvent::Ended if self.is_aside => self.has_played(),
+            PlaybackEvent::Stopped { ms, .. } if self.is_aside => {
+                // It is said when the user comes back, and meanwhile another point may be fine.
+                let name = self.name_of(self.queue.current(), cx);
+                let message = Message::damaged(name, *ms, self.duration_ms(cx), false);
+                self.message = Some(message);
+            }
             PlaybackEvent::Ended => {
                 let playback = self.playback.read(cx);
                 // One without any sound would go round for ever if it is repeated.
@@ -306,15 +373,15 @@ impl MusicView {
                     self.cut(*ms, window, cx);
                 }
             }
-            PlaybackEvent::Silent => self.fail(ErrorKind::Unsupported, window, cx),
+            PlaybackEvent::Silent => self.lose(ErrorKind::Unsupported, window, cx),
             PlaybackEvent::Refused(error) => {
                 trace::failure("open_failed", error);
-                self.fail(error.kind, window, cx);
+                self.lose(error.kind, window, cx);
             }
             PlaybackEvent::Failed(error) => {
                 trace::failure("worker_failed", error);
                 self.need_worker(cx);
-                self.fail(error.kind, window, cx);
+                self.lose(error.kind, window, cx);
             }
             PlaybackEvent::Moved { new_second } => {
                 if self.playback.read(cx).position_ms() >= TOO_SOON_MS {
@@ -393,23 +460,26 @@ impl MusicView {
 
     /// The song is damaged from that point, and what comes before has played.
     fn cut(&mut self, ms: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let total = time::total(self.duration_ms(cx).unwrap_or(ms));
-        let name = self.name_of(self.queue.current(), cx);
-        let from = time::clock(time::elapsed(ms, total), total);
         self.has_played();
+        let (name, length) = (self.name_of(self.queue.current(), cx), self.duration_ms(cx));
         let goes_on = self.queue.advance();
         if goes_on {
             self.play(window, cx);
         }
-        self.message = Some(Message::Damaged {
-            name,
-            from,
-            goes_on,
-        });
+        self.message = Some(Message::damaged(name, ms, length, goes_on));
+    }
+
+    /// The current song cannot be played. Who is editing it has to leave it first.
+    fn lose(&mut self, kind: ErrorKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_aside {
+            cx.emit(MusicEvent::Broken(kind));
+        } else {
+            self.fail(kind, window, cx);
+        }
     }
 
     /// The current song cannot be played: another one plays, if there is one.
-    fn fail(&mut self, kind: ErrorKind, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn fail(&mut self, kind: ErrorKind, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         self.playback.update(cx, |playback, _| playback.close());
         if self.reading.is_some() {
@@ -457,19 +527,60 @@ impl MusicView {
         self.forget_file_notice(cx);
         for _ in 0..steps.unsigned_abs() {
             let position = self.playback.read(cx).position_ms();
-            let moved = if steps > 0 {
-                self.queue.forward()
-            } else {
-                self.queue.back(position)
-            };
-            if moved {
-                self.message = None;
-                self.skipped = 0;
-                self.play(window, cx);
-            } else if steps < 0 {
+            if !self.step(steps, position, window, cx) && steps < 0 {
                 self.playback
                     .update(cx, |playback, cx| playback.jump(0, true, cx));
             }
+        }
+    }
+
+    /// Plays the next song, or the one before if the current one is not further than there. It says whether there is one.
+    fn step(
+        &mut self,
+        steps: isize,
+        position_ms: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let has_moved = if steps > 0 {
+            self.queue.forward()
+        } else {
+            self.queue.back(position_ms)
+        };
+        if has_moved {
+            self.message = None;
+            self.skipped = 0;
+            self.play(window, cx);
+        }
+        has_moved
+    }
+
+    /// Goes to another song because the user asked for it before, wherever the current one is now.
+    pub fn go(&mut self, steps: isize, window: &mut Window, cx: &mut Context<Self>) {
+        for _ in 0..steps.unsigned_abs() {
+            self.step(steps, 0, window, cx);
+        }
+    }
+
+    /// Plays what was made of the current song: a copy, which goes after it in the queue, or itself with other contents.
+    pub fn play_saved(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget(path, cx);
+        self.message = None;
+        self.skipped = 0;
+        if self.queue.current() != path {
+            self.queue.play_after(path.to_owned());
+            if self.reading.is_some() {
+                // What is on its way does not have it.
+                self.read_folder(window, cx);
+            }
+        }
+        self.play(window, cx);
+    }
+
+    /// The file of a song has other contents.
+    pub fn forget(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if let Some((panel, _)) = &self.panel {
+            panel.update(cx, |panel, cx| panel.forget(path, cx));
         }
     }
 
@@ -622,10 +733,13 @@ impl MusicView {
             .into_any_element()
     }
 
-    /// The cover and the texts of the song.
-    fn identity(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
-        let shown = self.shown.as_ref()?;
-        let colours = Theme::of(cx).colours;
+    /// The cover and the texts of the song that is being edited, with a cover of that side.
+    pub fn edited(&self, side: f32, cx: &App) -> Option<impl IntoElement + use<>> {
+        self.identity(side, false, false, cx)
+    }
+
+    /// The same in this view.
+    fn playing(&self, window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
         let is_narrow = is_narrow(window);
         let side = if self.panel.is_some() || self.info.is_some() || is_narrow {
             SMALL_COVER
@@ -633,6 +747,19 @@ impl MusicView {
             COVER
         };
         let is_opening = self.late && !self.stopped && !self.playback.read(cx).is_ready();
+        self.identity(side, is_narrow, is_opening, cx)
+    }
+
+    /// The cover and the texts of the song. `is_narrow` if they go below it.
+    fn identity(
+        &self,
+        side: f32,
+        is_narrow: bool,
+        is_opening: bool,
+        cx: &App,
+    ) -> Option<impl IntoElement + use<>> {
+        let shown = self.shown.as_ref()?;
+        let colours = Theme::of(cx).colours;
         let title = shown
             .info
             .title
@@ -854,7 +981,7 @@ impl Render for MusicView {
             .children(self.file_notice.clone());
         let acts = Acts {
             view: &self.focus,
-            edit: None,
+            edit: Some(edit_button(&self.focus, self.editable(cx), false, cx)),
             info: info::button(&self.focus, self.info.is_some(), cx),
             more: &self.more,
             edits: Edits::Allowed,
@@ -886,7 +1013,7 @@ impl Render for MusicView {
                     .child(
                         stage(cx)
                             .relative()
-                            .children(self.identity(window, cx))
+                            .children(self.playing(window, cx))
                             .child(notices),
                     )
                     .children(self.panel.as_ref().map(|(panel, _)| panel.clone()))

@@ -6,7 +6,7 @@ pub mod file_notice;
 mod licences;
 pub mod media;
 pub mod more;
-mod music;
+pub mod music;
 mod queue_panel;
 pub mod settings;
 mod start;

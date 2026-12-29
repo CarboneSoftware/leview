@@ -8,5 +8,5 @@ mod probe;
 mod worker;
 
 pub use export::{EXPORTER, export};
-pub use probe::{PROBE, contents, key_before, probe};
+pub use probe::{PROBE, contents, key_before, probe, tag_name};
 pub use worker::{LIBRARY, Plays, run};

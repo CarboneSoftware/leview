@@ -82,6 +82,13 @@ impl QueuePanel {
         self.known.get(path)
     }
 
+    /// The file of a song is another one now.
+    pub fn forget(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.known.remove(path);
+        self.asked.remove(path);
+        cx.notify();
+    }
+
     /// Asks for the tags of the songs of these rows, and forgets the other requests.
     fn read_tags(&mut self, songs: &[PathBuf], cx: &mut Context<Self>) {
         self.asked.retain(|path, _| songs.contains(path));

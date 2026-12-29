@@ -49,11 +49,11 @@ use crate::workers::{Opened, Pending};
 
 mod controls;
 mod edit;
-mod edit_video;
 mod files;
 mod frame;
 mod print;
 mod save;
+mod trim;
 
 use controls::WindowControls;
 use edit::{Editing, Intent};
@@ -241,7 +241,7 @@ pub struct MediaWindow {
     printing: Option<Printing>,
     /// A frame of the video is being saved.
     is_framing: bool,
-    /// The image is being edited, over its view.
+    /// The file is being edited, over its view.
     editing: Option<Editing>,
     offer: Option<Offer>,
     /// What happened with a file that the user did something with.
@@ -849,6 +849,13 @@ impl MediaWindow {
                 this.tell_info(cx);
             }
             MusicEvent::Failed(kind) => this.fail(*kind, window, cx),
+            MusicEvent::Broken(kind) => {
+                // Without what plays it, nobody can go on editing it.
+                this.carry_out(Intent::Leave, window, cx);
+                if let Some(music) = this.music().cloned() {
+                    music.update(cx, |music, cx| music.fail(*kind, window, cx));
+                }
+            }
             MusicEvent::Empty => this.empty(window, cx),
             MusicEvent::QueueShown => {
                 this.info = None;
@@ -1029,7 +1036,14 @@ impl MediaWindow {
             return;
         }
         if self.editing.is_some() {
-            return self.finish_editing(Intent::Browse(steps), window, cx);
+            return match self.music().map(|music| music.read(cx)) {
+                // As in the player, it only starts again.
+                Some(music) if steps < 0 && !music.would_change(steps, cx) => {
+                    let playback = music.playback().clone();
+                    playback.update(cx, |playback, cx| playback.jump(0, true, cx));
+                }
+                _ => self.finish_editing(Intent::Browse(steps), window, cx),
+            };
         }
         // Nobody asks about a file that is not on screen any more.
         self.deletion = None;

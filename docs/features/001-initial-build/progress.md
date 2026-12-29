@@ -23,7 +23,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 15 Player extras | done | pass | pass | review: general only; 2 reviews, none with blocking findings (the second one of the application identity); 2 test rounds: the first stopped because a panel of Windows stayed open, no criterion failed. Only the relevant end-to-end tests ran: player_extras 5 of 5, 6 of play_video and 3 of play_song. `bench audio`: 103 MB, over the target of 100 |
 | 16 Timeline preview, resume and frames | done | pass | pass | review: general, performance; 2 general reviews and 1 of performance, none with blocking findings; 2 test rounds (1 fix: menus and the offer went out of a narrow window in Spanish). In the second round only the known intermittent pointer test of phase 04 failed, 1 of 5; see the notes. `bench preview` on the final code: 39 ms, no frames dropped. Only the relevant end-to-end tests ran: video_moments 12 of 12 and 9 chosen ones of other files |
 | 17 Trim, rotate and mute a video | done | pass | pass | review: general, security; 2 review rounds (1 fix: the original could be replaced after a late cancel or by a shortened result, and a false closing question), then small fixes without a new review; 2 test rounds (1 fix: the close button was cut off in the narrowest window). Quick cut of 2.6 GB in 15.4 s; slowest answer of the window during an exact cut 1.2 ms. Only the relevant end-to-end tests ran: edit_video 15 of 15, and 20 and 11 chosen ones of other files |
-| 18 Trim audio | pending | — | — | |
+| 18 Trim audio | done | pass | pass | review: general only; 1 review round without blocking findings, then three small fixes of notices without a new review; 1 test round, no criterion failed. Only the relevant end-to-end tests ran: edit_song 16 of 16, edit_video 15 of 15 and 12 chosen ones of other files |
 | 19 Updates | pending | — | — | |
 | 20 Release 1.0 readiness | pending | — | — | |
 
@@ -209,6 +209,14 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 17: the Edit button is disabled, with its reason, when the length is unknown or under 0.1 s.
 - 17: when the file name would have less than 72 px, in both editors, Leave is a back arrow before the name and Save an icon. The design draws nothing narrower than 560 px.
 - 17: new version of the samples. `leview_win::file::hold` is public only for the tests.
+- 18: the editor of videos and songs is one, `editor/trim.rs` and `windows/media/trim.rs`; `video.rs` and `audio.rs` hold only what is their own.
+- 18: a quick cut of FLAC, WAV and AIFF is written again without loss instead of copied, because a copied FLAC keeps the old length and checksum. It starts exactly at the mark.
+- 18: tags that have no place in M4A or WAV are named in the save dialog and in the confirmation, and replacing stays available: BR-02 is read as not covering tags, as in phase 11. The user was told. A lost cover (WAV, MKA, or several covers in Ogg and Opus) does block replacing.
+- 18: formats that Leview does not write give M4A if the resulting sound is AAC or ALAC, and MKA otherwise. WMA, DTS and AMR give MKA with a quick cut and M4A with an exact one; AC-3 and APE always MKA. An MKA itself is only saved as a copy.
+- 18: a quick copy of a lossy song looks for its start 50 ms before the mark (80 in Opus, 100 in WMA), because the first packets do not sound right.
+- 18: while a song is edited the queue does not advance. The copy goes after the original in the queue and plays, unless the user saved because of going to another song. Previous after 3 s only goes back to the start; otherwise Next and Previous ask about the edits.
+- 18: under 900 px the audio editor has a cover of 96 px, which the design does not show.
+- 18: the cover of Ogg and Opus reaches ffmpeg by its standard input as a metadata text, at most 64 MB.
 
 ## Non-blocking review notes
 
@@ -302,4 +310,8 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 17 (test): a quick cut can keep one or two pictures after the chosen end, with gaps between them, because of the order in which they are stored. All that was selected is there.
 - 17 (test): E pressed in the same instant in which the first picture of an image appears did nothing, once. Not investigated.
 - 17 (test): not checked: that the sound goes silent while editing (the tests run at volume 0), the result in another graphical player, scales other than 175 %, the folder picker after a failure, a full disk, camera data tracks and damaged videos on screen, and a real screen reader.
+- 18 (test): the player shows an MKA copy, such as that of a quick cut of a WMA, by its file name, although its tags are in the file: Leview does not read the tags of MKA (see phase 05).
+- 18: tags without a name in the information panel, such as Composer or Lyrics, are in English in the Spanish dialog, as in that panel.
+- 18 (test): "Try again" after a failed save goes back to the name and folder instead of saving at once, also in videos.
+- 18 (test): not checked: listening by ear, a global media key while editing, AIFF and ALAC and lost tags or covers on screen, a real APE file, the folder picker after a failure, a full disk, scales other than 175 %, a real screen reader, and the result in another player.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

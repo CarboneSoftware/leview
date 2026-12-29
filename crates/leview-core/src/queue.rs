@@ -252,6 +252,23 @@ impl Queue {
         self.order.insert(self.place, song);
     }
 
+    /// The user has made another song from the current one, and it is its turn: it goes after it. If it was already there,
+    /// it is as if the user had picked it.
+    pub fn play_after(&mut self, path: PathBuf) {
+        let has_it = |place: &usize| self.song(*place) == Some(&path);
+        if let Some(place) = (0..self.len()).find(has_it) {
+            return self.pick(place);
+        }
+        self.backwards = false;
+        let new = self.order[self.place] + 1;
+        for other in self.order.iter_mut().filter(|other| **other >= new) {
+            *other += 1;
+        }
+        self.songs.insert(new, song(path));
+        self.place += 1;
+        self.order.insert(self.place, new);
+    }
+
     /// Takes out a song that has been deleted. If it was the current one, the next one takes its place, or the one
     /// before it if there are no more.
     pub fn remove(&mut self, path: &Path) -> Removed {
@@ -689,6 +706,36 @@ mod tests {
             let all: BTreeSet<_> = (0..queue.len()).map(|place| queue.song(place)).collect();
             assert_eq!(all.len(), 7);
             assert!(!all.contains(&Some(Path::new(&deleted))));
+        }
+    }
+
+    #[test]
+    fn what_was_made_of_a_song_goes_after_it() {
+        for is_shuffled in [false, true] {
+            let mut queue = queue(5);
+            queue.pick(2);
+            queue.set_shuffled(is_shuffled);
+            queue.set_repeat(Repeat::All);
+            let songs = |queue: &Queue| {
+                let songs = (0..queue.len()).filter_map(|place| queue.song(place));
+                songs.map(Path::to_owned).collect::<Vec<_>>()
+            };
+            let mut expected = songs(&queue);
+            let place = queue.place();
+            queue.play_after("copy".into());
+            expected.insert(place + 1, "copy".into());
+            assert_eq!(songs(&queue), expected);
+            assert_eq!((name(&queue).as_str(), queue.place()), ("copy", place + 1));
+            assert_eq!(queue.is_shuffled(), is_shuffled);
+            // It is there also in the order in which they were given.
+            queue.set_shuffled(false);
+            let all: Vec<_> = ["1", "2", "3", "copy", "4", "5"].map(PathBuf::from).into();
+            assert_eq!(songs(&queue), all);
+            assert!(queue.back(0));
+            assert_eq!(name(&queue), "3");
+            // The next time it is over that one.
+            queue.play_after("copy".into());
+            assert_eq!((name(&queue).as_str(), queue.len()), ("copy", 6));
         }
     }
 }

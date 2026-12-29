@@ -1,4 +1,5 @@
-//! The video of the window is edited over its player, which goes on being the one that plays it (FR-29, FR-30).
+//! The video or the song of the window is edited over its player, which goes on being the one that plays it (FR-29, FR-30,
+//! FR-37).
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -9,7 +10,7 @@ use leview_core::Error;
 use super::MediaWindow;
 use super::edit::{Editing, Editor, Intent};
 use crate::editor::save_dialog::{Reel, Subject};
-use crate::editor::video::{VideoEditor, VideoEvent, Work};
+use crate::editor::trim::{Seen, TrimEditor, TrimEvent, Work};
 use crate::file_actions::Reason;
 use crate::opening::{Source, Sources, received};
 use crate::player::playback::{Place, Playback};
@@ -19,23 +20,38 @@ use crate::viewer::image::whole_stage;
 use crate::windows::file_notice::{Action, Said};
 
 impl MediaWindow {
-    /// The video that is being edited.
-    pub(super) fn edited_video(&self) -> Option<&Entity<VideoEditor>> {
-        self.editing.as_ref().and_then(Editing::video)
+    /// The editor of the video or the song.
+    pub(super) fn trimming(&self) -> Option<&Entity<TrimEditor>> {
+        self.editing.as_ref().and_then(Editing::trim)
     }
 
-    fn playback(&self, cx: &App) -> Option<Entity<Playback>> {
-        self.player()
-            .map(|player| player.read(cx).playback().clone())
+    /// What plays the video or the song of the window.
+    pub(super) fn playback(&self, cx: &App) -> Option<Entity<Playback>> {
+        let playback = if let Some(player) = self.player() {
+            player.read(cx).playback()
+        } else {
+            self.music()?.read(cx).playback()
+        };
+        Some(playback.clone())
     }
 
-    pub(super) fn edit_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(path), Some(player), None) =
-            (self.file_at_hand(cx), self.player().cloned(), &self.editing)
+    pub(super) fn trim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), Some(playback), None) =
+            (self.file_at_hand(cx), self.playback(cx), &self.editing)
         else {
             return;
         };
-        let Some(length_ms) = player.read(cx).editable_length(cx) else {
+        let (seen, length_ms) = if let Some(music) = self.music() {
+            (
+                Seen::Song(music.clone()),
+                music.read(cx).editable_length(cx),
+            )
+        } else {
+            let player = self.player();
+            let length_ms = player.and_then(|player| player.read(cx).editable_length(cx));
+            (Seen::Video, length_ms)
+        };
+        let Some(length_ms) = length_ms else {
             return;
         };
         self.say(None, cx);
@@ -43,26 +59,25 @@ impl MediaWindow {
         if window.is_fullscreen() {
             window.toggle_fullscreen();
         }
-        player.update(cx, |player, cx| player.set_aside(true, window, cx));
-        let playback = player.read(cx).playback().clone();
-        let (name, notice) = (file_name(&path), self.notice.clone());
+        self.set_aside(true, window, cx);
+        let notice = self.notice.clone();
         let editor =
-            cx.new(|cx| VideoEditor::new(path, name, length_ms, playback, notice, window, cx));
+            cx.new(|cx| TrimEditor::new(seen, path, length_ms, playback, notice, window, cx));
         let events = cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
-            VideoEvent::Leave => this.finish_editing(Intent::Leave, window, cx),
-            VideoEvent::Save { is_late } => {
+            TrimEvent::Leave => this.finish_editing(Intent::Leave, window, cx),
+            TrimEvent::Save { is_late } => {
                 let after = this
                     .editing
                     .as_mut()
                     .and_then(|editing| editing.after.take());
                 this.save_edits(after.filter(|_| *is_late), window, cx);
             }
-            VideoEvent::Failed(error) => {
+            TrimEvent::Failed(error) => {
                 this.carry_out(Intent::Leave, window, cx);
                 this.say_not_edited(error.clone(), cx);
             }
         });
-        let editing = Editing::new(Editor::Video(editor), events);
+        let editing = Editing::new(Editor::Trim(editor), events);
         window.focus(&editing.focus(cx), cx);
         self.editing = Some(editing);
         cx.notify();
@@ -80,21 +95,28 @@ impl MediaWindow {
         self.say(Some(said), cx);
     }
 
+    /// The player gives its place to the editor, or takes it again.
+    fn set_aside(&self, is_aside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(player) = self.player().cloned() {
+            player.update(cx, |player, cx| player.set_aside(is_aside, window, cx));
+        } else if let Some(music) = self.music().cloned() {
+            music.update(cx, |music, cx| music.set_aside(is_aside, cx));
+        }
+    }
+
     /// The player is again as the user left it.
-    pub(super) fn end_video(
+    pub(super) fn end_trimming(
         &self,
-        editor: &Entity<VideoEditor>,
+        editor: &Entity<TrimEditor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         editor.update(cx, |editor, cx| editor.end(cx));
-        if let Some(player) = self.player().cloned() {
-            player.update(cx, |player, cx| player.set_aside(false, window, cx));
-        }
+        self.set_aside(false, window, cx);
     }
 
-    /// Asks how to save the video. If it is not known yet where it would start, it waits.
-    pub(super) fn save_video(
+    /// Asks how to save the video or the song. If it is not known yet where it would start, it waits.
+    pub(super) fn save_trimmed(
         &mut self,
         after: Option<Intent>,
         window: &mut Window,
@@ -102,7 +124,7 @@ impl MediaWindow {
     ) {
         let (Some(path), Some(editor), Some(playback)) = (
             self.file_at_hand(cx),
-            self.edited_video().cloned(),
+            self.trimming().cloned(),
             self.playback(cx),
         ) else {
             return;
@@ -132,6 +154,7 @@ impl MediaWindow {
             plan,
             edit,
             languages,
+            is_song: editor.read(cx).is_song(),
             let_go: Rc::new(move |cx| {
                 playback.update(cx, |playback, _| {
                     playback.let_go();
@@ -141,15 +164,22 @@ impl MediaWindow {
         self.open_saving(Subject::of_film(path, file, film), false, after, window, cx);
     }
 
-    /// Opens again the video that was let go of to be replaced, if it was not.
-    pub(super) fn play_edited_again(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens again what was let go of to be replaced, if it was not.
+    pub(super) fn play_trimmed_again(&self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(file), Some(_), Some(playback)) =
-            (&self.file, self.edited_video(), self.playback(cx))
+            (&self.file, self.trimming(), self.playback(cx))
         else {
             return;
         };
         if playback.read(cx).has_worker() {
             return;
+        }
+        if let Some(music) = self.music().cloned() {
+            let place = Place {
+                ms: playback.read(cx).position_ms(),
+                paused: true,
+            };
+            return music.update(cx, |music, cx| music.take_back(place, cx));
         }
         let path: PathBuf = file.path.clone();
         let sources = cx.global::<Sources>().0.clone();

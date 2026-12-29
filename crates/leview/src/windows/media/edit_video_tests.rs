@@ -42,6 +42,7 @@ fn contents(format: FormatId, extension: &str) -> Contents {
         has_chapters: false,
         has_phone_tags: false,
         recorded: None,
+        tags: Vec::new(),
     }
 }
 

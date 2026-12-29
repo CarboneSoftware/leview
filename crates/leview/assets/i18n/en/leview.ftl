@@ -555,6 +555,7 @@ print-silent = The printer’s driver, made by its manufacturer, isn’t answeri
 
 # Editing a video
 trim-title = Edit video
+trim-song-title = Edit song
 trim-options = Cut, rotate and sound
 trim-range = Selected range
 trim-start = Start
@@ -577,20 +578,27 @@ trim-selected-text = Selected: { $start } – { $end }, { $length }
 trim-start-here = Start here
 trim-end-here = End here
 trim-no-length = This video can’t be edited because its length isn’t known or is too short
+trim-song-no-length = This song can’t be edited because its length isn’t known or is too short
 film-title = Save video
+film-song-title = Save song
 # Goes in brackets after the name of the original: Bay crossing (trimmed).mp4
 film-mark-trimmed = trimmed
 film-mark-edited = edited
 film-earlier = Quick cut: the copy will start at { $start }, slightly before { $chosen }.
 film-format-unwritable = The copy will be { $to }, because Leview can’t write { $from }. For the same reason the original can’t be replaced.
+film-only-copy = This file can only be saved as a copy. The original can’t be replaced.
 film-format-picture = The copy will be { $to }, because its picture has to be compressed again and { $from } can’t hold it then. For the same reason the original can’t be replaced.
 film-format-codec = The copy will be { $to }, because Leview can’t write this kind of picture in { $from }. For the same reason the original can’t be replaced.
+film-song-format-codec = The copy will be { $to }, because Leview can’t write this kind of sound in { $from }. For the same reason the original can’t be replaced.
 film-compressed = The picture will be compressed again to turn it. It takes longer, and some quality is lost.
 film-sound-compressed = The sound will be compressed again, because { $format } can’t have it as it is. Some quality is lost.
 film-lost-one = One track can’t be kept: { $tracks }.
 film-lost-many = { $count } tracks can’t be kept: { $tracks }.
 # subtitles “English (forced)”
 film-lost-named = { $kind } “{ $name }”
+# Such as “Album artist, Composer”.
+film-lost-tags = { $format } has no place for some details of this song: { $tags }.
+film-lost-tags-more = { $format } has no place for some details of this song: { $tags } and { $count } more.
 film-lost-picture = picture
 film-lost-cover = cover
 film-lost-sound = sound
@@ -602,11 +610,19 @@ film-replace-cut = The original will be overwritten and the parts you cut will b
 film-replace-cut-sound = The original will be overwritten, and the parts you cut and the sound will be lost. You can’t undo this.
 film-replace-sound = The original will be overwritten and its sound will be lost. You can’t undo this.
 film-replace-turn = The original will be overwritten with the turned video. You can’t undo this.
+film-replace-tags = These details will be lost too: { $tags }.
+film-replace-tags-more = These details will be lost too: { $tags } and { $count } more.
 film-cancelled = Save cancelled. No file was left behind.
 film-failed-title = The video wasn’t saved
 film-failed-memory = There isn’t enough memory for this video. Close other programs and try again.
 film-failed-damaged = Part of the video can’t be read. Choose another part of it and try again.
 film-failed-changed = The video has changed since you opened it. Open it again to edit it.
+film-song-failed-title = The song wasn’t saved
+film-song-failed-memory = There isn’t enough memory for this song. Close other programs and try again.
+film-song-failed-damaged = Part of the song can’t be read. Choose another part of it and try again.
+film-song-failed-changed = The song has changed since you opened it. Open it again to edit it.
 film-failed-edits = Your selection is still here and the original hasn’t changed.
 film-aside-text = Windows moved { $name } aside and couldn’t put it back. The file that was there is now called { $old }, and the new video { $new }. Both are in the same folder: rename the one you want to { $name }.
 film-unsure-text = Windows failed while it was replacing { $name }, and Leview couldn’t check how the files were left. If the file that was there isn’t in its place, it is in the same folder as { $old }. The new video is there as { $new }.
+film-song-aside-text = Windows moved { $name } aside and couldn’t put it back. The file that was there is now called { $old }, and the new song { $new }. Both are in the same folder: rename the one you want to { $name }.
+film-song-unsure-text = Windows failed while it was replacing { $name }, and Leview couldn’t check how the files were left. If the file that was there isn’t in its place, it is in the same folder as { $old }. The new song is there as { $new }.

@@ -13,6 +13,8 @@ use serde_json::Value;
 use super::*;
 use crate::probe::{PROBE, contents, key_before};
 
+mod songs;
+
 const RATE: f64 = 25.0;
 /// The number of a picture is written in squares of this side.
 const SIDE: usize = 24;

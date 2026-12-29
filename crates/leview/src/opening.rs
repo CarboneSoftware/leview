@@ -428,7 +428,7 @@ pub mod testing {
                     let (player, news) = new_player();
                     now(Ok(Source::Video(player, news)))
                 }
-                Some("mp3") => {
+                Some("mp3" | "flac") => {
                     let (player, news) = new_player();
                     let is_broken = path.ends_with("broken.mp3");
                     let error = is_broken.then(|| Error::new(ErrorKind::Damaged, "a test"));

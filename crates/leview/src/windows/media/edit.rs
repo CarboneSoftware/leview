@@ -1,11 +1,12 @@
-//! The image or the video of the window is edited in it, and nobody leaves its edits behind without being asked (FR-11).
+//! The image, the video or the song of the window is edited in it, and nobody leaves its edits behind without being asked
+//! (FR-11).
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, IntoElement, Subscription, Window,
 };
 
 use super::{EditFile, MediaWindow, View};
-use crate::editor::video::VideoEditor;
+use crate::editor::trim::TrimEditor;
 use crate::editor::{EditorEvent, ImageEditor, Start};
 use crate::file_actions::Reason;
 use crate::i18n::{t, t_with};
@@ -30,28 +31,29 @@ pub(super) enum Intent {
 #[derive(Clone)]
 pub(super) enum Editor {
     Image(Entity<ImageEditor>),
-    Video(Entity<VideoEditor>),
+    /// Of a video or a song.
+    Trim(Entity<TrimEditor>),
 }
 
 impl Editor {
     pub(super) fn view(&self) -> AnyElement {
         match self {
             Self::Image(editor) => editor.clone().into_any_element(),
-            Self::Video(editor) => editor.clone().into_any_element(),
+            Self::Trim(editor) => editor.clone().into_any_element(),
         }
     }
 
     fn is_edited(&self, cx: &App) -> bool {
         match self {
             Self::Image(editor) => editor.read(cx).is_edited(),
-            Self::Video(editor) => editor.read(cx).is_edited(),
+            Self::Trim(editor) => editor.read(cx).is_edited(),
         }
     }
 
     fn can_save(&self, cx: &App) -> bool {
         match self {
             Self::Image(editor) => editor.read(cx).can_save(),
-            Self::Video(editor) => editor.read(cx).can_save(),
+            Self::Trim(editor) => editor.read(cx).can_save(),
         }
     }
 }
@@ -79,14 +81,14 @@ impl Editing {
     pub(super) fn image(&self) -> &Entity<ImageEditor> {
         match &self.editor {
             Editor::Image(editor) => editor,
-            Editor::Video(_) => panic!("it is a video"),
+            Editor::Trim(_) => panic!("it is not an image"),
         }
     }
 
-    pub(super) fn video(&self) -> Option<&Entity<VideoEditor>> {
+    pub(super) fn trim(&self) -> Option<&Entity<TrimEditor>> {
         match &self.editor {
             Editor::Image(_) => None,
-            Editor::Video(editor) => Some(editor),
+            Editor::Trim(editor) => Some(editor),
         }
     }
 
@@ -94,7 +96,7 @@ impl Editing {
     pub(super) fn focus(&self, cx: &App) -> FocusHandle {
         match &self.editor {
             Editor::Image(editor) => editor.read(cx).home(),
-            Editor::Video(editor) => editor.read(cx).focus().clone(),
+            Editor::Trim(editor) => editor.read(cx).focus().clone(),
         }
     }
 
@@ -121,8 +123,8 @@ impl MediaWindow {
     }
 
     pub(super) fn edit_file(&mut self, _: &EditFile, window: &mut Window, cx: &mut Context<Self>) {
-        if self.player().is_some() {
-            return self.edit_video(window, cx);
+        if self.player().is_some() || self.music().is_some() {
+            return self.trim(window, cx);
         }
         let (Some(path), Some(image), Some(images), None) = (
             self.file_at_hand(cx),
@@ -203,8 +205,11 @@ impl MediaWindow {
     }
 
     /// Whether there is a file on that side.
-    pub(super) fn can_browse(&self, steps: isize) -> bool {
-        let [has_previous, has_next] = self.can_go();
+    pub(super) fn can_browse(&self, steps: isize, cx: &App) -> bool {
+        let [has_previous, has_next] = match self.music().map(|music| music.read(cx).queue()) {
+            Some(queue) => [queue.has_previous(), queue.has_next()],
+            None => self.can_go(),
+        };
         if steps < 0 { has_previous } else { has_next }
     }
 
@@ -216,7 +221,7 @@ impl MediaWindow {
         cx: &mut Context<Self>,
     ) {
         // There is nothing to ask if there is nowhere to go.
-        if matches!(intent, Intent::Browse(steps) if !self.can_browse(steps)) {
+        if matches!(intent, Intent::Browse(steps) if !self.can_browse(steps, cx)) {
             return;
         }
         let again = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
@@ -247,8 +252,8 @@ impl MediaWindow {
         cx: &mut Context<Self>,
     ) {
         let editing = self.editing.take();
-        if let Some(editor) = editing.as_ref().and_then(Editing::video) {
-            self.end_video(editor, window, cx);
+        if let Some(editor) = editing.as_ref().and_then(Editing::trim) {
+            self.end_trimming(editor, window, cx);
         }
         let focus = self.right_focus(cx);
         window.focus(&focus, cx);
@@ -256,7 +261,14 @@ impl MediaWindow {
         match intent {
             Intent::Leave => {}
             Intent::Close => window.remove_window(),
-            Intent::Browse(steps) => self.browse(steps, window, cx),
+            Intent::Browse(steps) => match self.music().cloned() {
+                // It is known that it is to another one.
+                Some(music) => {
+                    self.say(None, cx);
+                    music.update(cx, |music, cx| music.go(steps, window, cx));
+                }
+                None => self.browse(steps, window, cx),
+            },
         }
     }
 

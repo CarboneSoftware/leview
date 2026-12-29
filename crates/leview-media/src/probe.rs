@@ -92,25 +92,16 @@ fn facts(answer: &Value, extension: &str) -> Option<MediaFacts> {
     let format = answer.get("format")?;
     let list = |name: &str| answer.get(name).and_then(Value::as_array);
     let streams: Vec<_> = list("streams").into_iter().flatten().collect();
-    let packets: Vec<_> = list("packets").into_iter().flatten().collect();
     let of_kind = |kind: &'static str| {
         let streams = streams.iter().copied();
         streams.filter(move |stream| text(stream, "codec_type") == Some(kind))
     };
 
     let seconds = number(format, "duration").filter(|seconds| *seconds > 0.0);
-    let size = number(format, "size");
-    let covers: f64 = of_kind("video")
-        .filter(|stream| is_cover(stream))
-        .filter_map(|cover| {
-            let is_its = |packet: &&&Value| packet.get("stream_index") == cover.get("index");
-            number(packets.iter().find(is_its)?, "size")
-        })
-        .sum();
     let sound = of_kind("audio").next();
     let sound_bit_rate = sound
         .and_then(|sound| number(sound, "bit_rate"))
-        .or_else(|| Some((size? - covers) * 8.0 / seconds?))
+        .or_else(|| rate_without_covers(answer))
         .and_then(whole);
     let video = of_kind("video").find(|stream| !is_cover(stream)).map(video);
 
@@ -134,6 +125,23 @@ fn facts(answer: &Value, extension: &str) -> Option<MediaFacts> {
         song,
         tags: rest,
     })
+}
+
+/// How large a cover is, if it is one of the first packets of the file.
+fn cover_bytes(answer: &Value, cover: &Value) -> Option<f64> {
+    let packets = answer.get("packets").and_then(Value::as_array)?;
+    let is_its = |packet: &&Value| packet.get("stream_index") == cover.get("index");
+    number(packets.iter().find(is_its)?, "size")
+}
+
+/// Bits per second of a file that has only a sound, besides its covers.
+fn rate_without_covers(answer: &Value) -> Option<f64> {
+    let format = answer.get("format")?;
+    let streams = answer.get("streams").and_then(Value::as_array)?;
+    let covers = streams.iter().filter(|stream| is_cover(stream));
+    let covers: f64 = covers.filter_map(|cover| cover_bytes(answer, cover)).sum();
+    let seconds = number(format, "duration").filter(|seconds| *seconds > 0.0)?;
+    Some((number(format, "size")? - covers) * 8.0 / seconds)
 }
 
 pub(crate) fn text<'a>(of: &'a Value, name: &str) -> Option<&'a str> {
@@ -384,7 +392,7 @@ impl Tags<'_> {
 }
 
 /// `encoded_by` and `COMPOSER` as people write them. The codes of four letters of ID3 stay as they are.
-fn tag_name(name: &str) -> String {
+pub fn tag_name(name: &str) -> String {
     let mut name = name.replace('_', " ");
     if name.len() > 4 && !name.chars().any(char::is_lowercase) {
         name = name.to_lowercase();

@@ -1,4 +1,4 @@
-//! Saving videos with the real FFmpeg, in new temporary folders and from copies of the files of `cargo xtask fixtures`. It
+//! Saving videos and songs with the real FFmpeg, in new temporary folders and from copies of the files of `cargo xtask fixtures`. It
 //! opens no window.
 #![allow(
     clippy::unwrap_used,
@@ -18,7 +18,7 @@ use std::time::Duration;
 use common::saving::{Exporter, Film, Saved, Saver, Target, follow};
 use common::{mark, names, next, sample, wait};
 use leview_core::ErrorKind;
-use leview_core::export_plan::{Contents, Cut, VideoEdit, plan_export};
+use leview_core::export_plan::{Contents, Cut, Stream, VideoEdit, plan_export};
 use leview_win::process::children;
 use leview_win::recycle::TrialFolder;
 use leview_win::sandbox::Sandbox;
@@ -39,10 +39,15 @@ struct Original {
 
 impl Original {
     fn of(video: &str, name: &str) -> Self {
+        Self::from("video", video, name)
+    }
+
+    /// That sample of a folder of them, with a name.
+    fn from(kind: &str, file: &str, name: &str) -> Self {
         let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = TrialFolder::new("saving-film").unwrap();
         let path = folder.path().join(name);
-        fs::copy(sample("video", video), &path).unwrap();
+        fs::copy(sample(kind, file), &path).unwrap();
         let exporter = Exporter::new(env!("CARGO_BIN_EXE_leview").into(), Sandbox::new(false));
         Self {
             mark: mark(&path),
@@ -255,6 +260,57 @@ fn a_list_with_the_name_of_a_video_is_refused() {
     };
     assert!(original.save(film, original.target("copy.mp4")).is_err());
     original.is_intact_with(&["list.mp4"]);
+}
+
+/// FR-37/AC-1, P18/AC-1 and BR-01, from the program that the window has.
+#[test]
+fn a_song_is_saved_with_its_tags_and_its_cover() {
+    for (file, copy) in [
+        ("mp3.mp3", "copy.mp3"),
+        ("aac.m4a", "copy.m4a"),
+        ("flac.flac", "copy.flac"),
+        ("vorbis.ogg", "copy.ogg"),
+        ("opus.opus", "copy.opus"),
+    ] {
+        let original = Original::from("audio", file, file);
+        for way in [Cut::Quick, Cut::Exact] {
+            let mut edit = VideoEdit::new(3_000);
+            edit.set_start(1_000);
+            edit.set_end(2_000);
+            edit.cut = way;
+            let film = original.film(&edit);
+            let target = original.target(copy);
+            let is_told = film.plan.notices.is_empty() && film.plan.replacement.is_ok();
+            assert!(is_told, "{file}: {:?}", film.plan.notices);
+            assert_eq!(original.save(film.clone(), target.clone()), Ok(Saved::DONE));
+            original.is_intact_with(&[copy]);
+            let saved = wait(original.exporter.contents(target.path.clone())).unwrap();
+            let kinds = |contents: &Contents| {
+                let of = |stream: &Stream| (stream.kind, stream.codec.clone(), stream.cover_bytes);
+                contents.streams.iter().map(of).collect::<Vec<_>>()
+            };
+            assert_eq!(kinds(&saved), kinds(&original.contents), "{file}");
+            for tag in ["title", "artist", "album"] {
+                let has_it = saved.tags.iter().any(|name| name.eq_ignore_ascii_case(tag));
+                assert!(has_it, "{file}: {tag}");
+            }
+            fs::remove_file(&target.path).unwrap();
+            // In its place, with the same.
+            if way == Cut::Exact {
+                let place = Place::Over(identify(&original.path).unwrap().unwrap());
+                let target = Target {
+                    path: original.path.clone(),
+                    place,
+                    original: None,
+                };
+                assert_eq!(original.save(film, target), Ok(Saved::DONE));
+                assert_ne!(mark(&original.path), original.mark);
+                assert_eq!(names(original.folder.path()), [file]);
+                let saved = wait(original.exporter.contents(original.path.clone())).unwrap();
+                assert_eq!(kinds(&saved), kinds(&original.contents), "{file}");
+            }
+        }
+    }
 }
 
 /// Whoever closes the window while it saves does not leave a program behind.

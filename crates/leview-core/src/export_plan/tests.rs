@@ -28,6 +28,7 @@ fn film(format: FormatId, extension: &str, picture: &str, sound: &str) -> Conten
         has_chapters: false,
         has_phone_tags: false,
         recorded: None,
+        tags: Vec::new(),
     }
 }
 
@@ -453,8 +454,12 @@ fn a_file_without_a_picture_is_not_a_video() {
     let mut contents = film(FormatId::Mkv, "mkv", "", "aac");
     let refused = |contents: &Contents| plan_export(contents, &cut(Cut::Quick), 0).unwrap_err();
     assert_eq!(refused(&contents).kind, ErrorKind::Unsupported);
-    contents.streams.remove(0);
+    contents.streams.truncate(1);
     assert_eq!(refused(&contents).kind, ErrorKind::Unsupported);
+    // Neither is it a song, without a sound that can be read.
+    let mut silent = song(FormatId::Mp3, "mp3", "mp3");
+    silent.streams.remove(0);
+    assert_eq!(refused(&silent).kind, ErrorKind::Unsupported);
 }
 
 #[test]
@@ -581,4 +586,463 @@ fn how_long_the_picture_is_does_not_depend_on_the_other_tracks() {
     assert_eq!(length(&contents, &cut(Cut::Quick)), 15_000_000);
     contents.streams[0].end_us = Some(5_000_000);
     assert_eq!(length(&contents, &cut(Cut::Quick)), 0);
+}
+
+/// A minute of sound, with the front of its album.
+fn song(format: FormatId, extension: &str, sound: &str) -> Contents {
+    let mut contents = film(format, extension, "", sound);
+    contents.bytes = Some(6_000_000);
+    contents.streams = vec![
+        Stream {
+            bit_rate: Some(192_000),
+            ..stream(0, StreamKind::Audio, sound)
+        },
+        Stream {
+            size: [600, 600],
+            cover_of: FRONT,
+            cover_bytes: Some(20_000),
+            ..stream(1, StreamKind::Cover, "mjpeg")
+        },
+    ];
+    contents.tags = ["title", "ARTIST", "album"].map(str::to_owned).into();
+    contents
+}
+
+const COPY: Action = Action::Copy;
+const DROP: Action = Action::Drop;
+
+/// One of each container that a song can have: its sound, where a quick copy goes and what happens to its sound and its
+/// cover, and the same of an exact one.
+type Case = (
+    (FormatId, &'static str, &'static str),
+    (FormatId, Action, Action),
+    (FormatId, Action, Action),
+);
+
+fn each_song() -> Vec<Case> {
+    use Action::{Encode, Tag};
+    use FormatId::*;
+    vec![
+        (
+            (Mp3, "mp3", "mp3"),
+            (Mp3, COPY, COPY),
+            (Mp3, Encode("libmp3lame"), COPY),
+        ),
+        (
+            (M4a, "m4a", "aac"),
+            (M4a, COPY, COPY),
+            (M4a, Encode("aac"), COPY),
+        ),
+        (
+            (M4a, "m4b", "alac"),
+            (M4a, COPY, COPY),
+            (M4a, Encode("alac"), COPY),
+        ),
+        (
+            (Aac, "aac", "aac"),
+            (M4a, COPY, COPY),
+            (M4a, Encode("aac"), COPY),
+        ),
+        (
+            (Flac, "flac", "flac"),
+            (Flac, Encode("flac"), COPY),
+            (Flac, Encode("flac"), COPY),
+        ),
+        (
+            (Wav, "wav", "pcm_s24le"),
+            (Wav, Encode("pcm_s24le"), DROP),
+            (Wav, Encode("pcm_s24le"), DROP),
+        ),
+        (
+            (Opus, "opus", "opus"),
+            (Opus, COPY, Tag),
+            (Opus, Encode("libopus"), Tag),
+        ),
+        (
+            (Ogg, "ogg", "vorbis"),
+            (Ogg, COPY, Tag),
+            (Ogg, Encode("libvorbis"), Tag),
+        ),
+        (
+            (Ogg, "oga", "flac"),
+            (Ogg, Encode("flac"), Tag),
+            (Ogg, Encode("flac"), Tag),
+        ),
+        (
+            (Wma, "wma", "wmav2"),
+            (Mka, COPY, DROP),
+            (M4a, Encode("aac"), COPY),
+        ),
+        (
+            (Wma, "wma", "wmalossless"),
+            (Mka, COPY, DROP),
+            (Mka, Encode("flac"), DROP),
+        ),
+        (
+            (Aiff, "aiff", "pcm_s16be"),
+            (Aiff, Encode("pcm_s16be"), COPY),
+            (Aiff, Encode("pcm_s16be"), COPY),
+        ),
+        (
+            (Aiff, "aifc", "pcm_s16le"),
+            (Aiff, Encode("pcm_s16le"), COPY),
+            (Aiff, Encode("pcm_s16le"), COPY),
+        ),
+        (
+            (Ape, "ape", "ape"),
+            (Mka, Encode("flac"), DROP),
+            (Mka, Encode("flac"), DROP),
+        ),
+        (
+            (Ac3, "ac3", "ac3"),
+            (Mka, COPY, DROP),
+            (Mka, Encode("ac3"), DROP),
+        ),
+        (
+            (Dts, "dts", "dts"),
+            (Mka, COPY, DROP),
+            (M4a, Encode("aac"), COPY),
+        ),
+        (
+            (Amr, "amr", "amr_nb"),
+            (Mka, COPY, DROP),
+            (M4a, Encode("aac"), COPY),
+        ),
+        (
+            (Mka, "mka", "opus"),
+            (Mka, COPY, DROP),
+            (Mka, Encode("libopus"), DROP),
+        ),
+        (
+            (Mka, "mka", "aac"),
+            (M4a, COPY, COPY),
+            (M4a, Encode("aac"), COPY),
+        ),
+    ]
+}
+
+#[test]
+fn every_audio_format_is_here() {
+    let songs = FORMATS.iter().filter(|info| info.family == Family::Audio);
+    for info in songs {
+        let is_its = |case: &Case| case.0.0 == info.id;
+        assert!(each_song().iter().any(is_its), "{}", info.name);
+    }
+}
+
+/// FR-37/AC-1 and P18/AC-3.
+#[test]
+fn a_song_keeps_its_container_if_leview_writes_it_and_says_another_one_before() {
+    for (of, quick, exact) in each_song() {
+        for (way, expected) in [(Cut::Quick, quick), (Cut::Exact, exact)] {
+            let (format, extension, sound) = of;
+            let contents = song(format, extension, sound);
+            assert!(contents.is_song());
+            // Where a packet of it starts.
+            let edit = cut(way);
+            let plan = plan_export(&contents, &edit, 12_280_000).unwrap();
+            let said = format!("{extension} {sound} {way:?}: {}", line(&plan));
+            let (to, action, cover) = expected;
+            let (is_dropped, is_tag) = (cover == DROP, cover == Action::Tag);
+            let actions = plan.tracks.iter().map(|(_, action)| action.clone());
+            assert_eq!(
+                actions.collect::<Vec<_>>(),
+                [action.clone(), cover],
+                "{said}"
+            );
+            assert_eq!(plan.format, to, "{said}");
+            // Whatever is written again starts exactly there.
+            let start_us = if action == COPY {
+                12_280_000
+            } else {
+                12_340_000
+            };
+            assert_eq!(plan.start_us, start_us, "{said}");
+            // To be written again, it is read from a bit before.
+            let from = if action == COPY {
+                "12.279999"
+            } else {
+                "11.840000"
+            };
+            assert!(has(&plan, &format!("-ss {from} -i file:x")), "{said}");
+            let length = if action == COPY {
+                "12.720000"
+            } else {
+                "12.660000"
+            };
+            assert!(has(&plan, &format!("-t {length}")), "{said}");
+            let is_moved = notice_of_format(&plan, format);
+            assert_eq!(is_moved, !FormatInfo::of(format).writable, "{said}");
+            // A cover that is lost, or another format, leaves only the copy.
+            let is_lost = lost(&plan) == [StreamKind::Cover];
+            assert_eq!(is_lost, is_dropped, "{said}");
+            assert_eq!(plan.replacement.is_ok(), !is_moved && !is_lost, "{said}");
+            let is_said = |notice: &Notice| {
+                matches!(
+                    notice,
+                    Notice::StartsEarlier { .. }
+                        | Notice::Compressed
+                        | Notice::SoundCompressed(_)
+                        | Notice::LostTags(..)
+                )
+            };
+            assert!(!plan.notices.iter().any(is_said), "{said}");
+            assert_eq!(plan.cover.is_some(), is_tag, "{said}");
+        }
+    }
+}
+
+/// Whether it says that only a copy can be saved, and nothing that contradicts itself.
+fn notice_of_format(plan: &ExportPlan, from: FormatId) -> bool {
+    let expected = if plan.format == from {
+        Notice::OnlyCopy
+    } else {
+        Notice::OtherFormat {
+            to: plan.format,
+            from,
+            because: Because::Unwritable,
+        }
+    };
+    plan.notices.contains(&expected)
+}
+
+/// Whatever a file has, it is never said that its copy has another format when it is the same.
+#[test]
+fn another_format_is_never_that_of_the_original() {
+    let pictures = [
+        "h264",
+        "hevc",
+        "vp8",
+        "vp9",
+        "av1",
+        "mpeg4",
+        "mpeg2video",
+        "mjpeg",
+        "prores",
+        "ffv1",
+        "theora",
+        "wmv2",
+        "flv1",
+        "h263",
+    ];
+    let sounds = [
+        "aac",
+        "mp3",
+        "mp2",
+        "ac3",
+        "eac3",
+        "alac",
+        "flac",
+        "opus",
+        "vorbis",
+        "pcm_s16le",
+        "pcm_s16be",
+        "dts",
+        "truehd",
+        "wmav2",
+        "speex",
+        "ape",
+        "amr_nb",
+        "adpcm_ms",
+    ];
+    let formats = FORMATS.iter().filter(|info| info.family != Family::Image);
+    for info in formats {
+        let extension = info.extensions[0];
+        let films = pictures.map(|picture| film(info.id, extension, picture, "aac"));
+        let songs = sounds.map(|sound| song(info.id, extension, sound));
+        let all = films.into_iter().chain(songs);
+        for (contents, way) in all.flat_map(|of| [(of.clone(), Cut::Quick), (of, Cut::Exact)]) {
+            let plan = plan(&contents, &cut(way));
+            let is_same = plan.format == info.id;
+            let said = format!("{} {:?}: {:?}", info.name, contents.streams, plan.notices);
+            let is_other = |notice: &Notice| matches!(notice, Notice::OtherFormat { .. });
+            assert_eq!(plan.notices.iter().any(is_other), !is_same, "{said}");
+            let is_only_copy = plan.notices.contains(&Notice::OnlyCopy);
+            assert_eq!(is_only_copy, is_same && !info.writable, "{said}");
+            assert!(!is_only_copy || info.id == FormatId::Mka, "{said}");
+        }
+    }
+}
+
+/// P18/AC-2: only the sound is cut, because the cover is at the beginning.
+#[test]
+fn what_is_left_out_of_a_song_does_not_take_its_cover_away() {
+    let contents = song(FormatId::Flac, "flac", "flac");
+    let plan = plan_export(&contents, &cut(Cut::Exact), 12_300_000).unwrap();
+    for part in [
+        "-ss 11.840000 -i file:x -common -i file:x -t 12.660000",
+        "-map 0:0 -map 1:1",
+        "-filter:0 atrim=start=0.500000,asetpts=PTS-STARTPTS",
+        "-strict:0 experimental",
+        "-disposition:1 attached_pic",
+        "-f flac",
+    ] {
+        assert!(has(&plan, part), "{part}: {}", line(&plan));
+    }
+    assert_eq!(plan.bytes, None);
+    let quick = plan_export(&contents, &cut(Cut::Quick), 12_300_000).unwrap();
+    assert_eq!(quick.bytes, Some(1_266_000));
+}
+
+/// P18/AC-1.
+#[test]
+fn the_cover_of_an_ogg_is_the_front_of_its_album() {
+    let mut contents = song(FormatId::Opus, "opus", "opus");
+    contents.streams[1].cover_of = 4;
+    contents.streams.push(Stream {
+        cover_of: FRONT,
+        title: Some("Sea".to_owned()),
+        size: [300, 200],
+        ..stream(2, StreamKind::Cover, "png")
+    });
+    let both = plan(&contents, &cut(Cut::Quick));
+    let cover = Cover {
+        index: 2,
+        mime: "image/png",
+        of: FRONT,
+        size: [300, 200],
+        description: "Sea".to_owned(),
+    };
+    assert_eq!(both.cover, Some(cover));
+    let actions = [(0, COPY), (1, DROP), (2, Action::Tag)];
+    assert_eq!(both.tracks, actions);
+    assert_eq!(both.replacement, Err(NoReplacement::Lost));
+    let tags =
+        "-i file:x -protocol_whitelist pipe -format_whitelist ffmetadata -f ffmetadata -i pipe:0";
+    assert!(has(&both, tags), "{}", line(&both));
+    assert!(has(&both, "-map 0:0 -map_metadata 1"));
+    assert!(!has(&both, "-map 0:2"));
+    // One that is too large, and one that has no name there.
+    contents.streams.remove(1);
+    contents.streams[1].cover_bytes = Some(COVER_BYTES + 1);
+    assert_eq!(plan(&contents, &cut(Cut::Quick)).cover, None);
+    contents.streams[1].cover_bytes = None;
+    contents.streams[1].codec = "hevc".to_owned();
+    let unknown = plan(&contents, &cut(Cut::Quick));
+    assert_eq!(unknown.cover, None);
+    assert_eq!(lost(&unknown), [StreamKind::Cover]);
+}
+
+#[test]
+fn a_cover_that_its_container_does_not_have_is_said_before() {
+    for (format, extension, sound, picture, expected) in [
+        (FormatId::M4a, "m4a", "aac", "png", COPY),
+        (FormatId::M4a, "m4a", "aac", "webp", DROP),
+        (FormatId::Mp3, "mp3", "mp3", "webp", COPY),
+        (FormatId::Flac, "flac", "flac", "gif", DROP),
+        (FormatId::Mp3, "mp3", "mp3", "", DROP),
+    ] {
+        let mut contents = song(format, extension, sound);
+        contents.streams[1].codec = picture.to_owned();
+        let plan = plan(&contents, &cut(Cut::Exact));
+        assert_eq!(plan.tracks[1].1, expected, "{extension} {picture}");
+        assert_eq!(plan.replacement.is_ok(), expected == COPY);
+    }
+}
+
+/// The risk of the phase: a copy of a song starts almost always a bit before.
+#[test]
+fn where_a_song_starts_is_only_said_from_a_tenth_on() {
+    let contents = song(FormatId::Mp3, "mp3", "mp3");
+    let said = |key_us| {
+        let plan = plan_export(&contents, &cut(Cut::Quick), key_us).unwrap();
+        plan.notices.first().cloned()
+    };
+    assert_eq!(said(12_240_001), None);
+    let earlier = Notice::StartsEarlier {
+        at_ms: 12_240,
+        chosen_ms: 12_340,
+    };
+    assert_eq!(said(12_240_000), Some(earlier));
+}
+
+#[test]
+fn a_copy_of_a_song_starts_before_what_its_codec_needs() {
+    let lead = |sound: &str| song(FormatId::Mka, "mka", sound).lead_us();
+    assert_eq!((lead("mp3"), lead("opus")), (50_000, 80_000));
+    assert_eq!(lead("wmav2"), 100_000);
+    for sound in ["flac", "alac", "pcm_s16le", "ape", "wmalossless"] {
+        assert_eq!(lead(sound), 0, "{sound}");
+    }
+    let video = film(FormatId::Mp4, "mp4", "h264", "aac");
+    assert_eq!(video.lead_us(), 0);
+    assert_eq!(video.guide().unwrap().index, 0);
+    assert_eq!(song(FormatId::Mp3, "mp3", "mp3").guide().unwrap().index, 0);
+}
+
+#[test]
+fn a_song_that_is_written_again_has_as_much_as_it_had() {
+    let of = |format, extension: &str, sound: &str, rate: Option<u64>| {
+        let mut contents = song(format, extension, sound);
+        contents.streams[0].bit_rate = rate;
+        line(&plan(&contents, &cut(Cut::Exact)))
+    };
+    for (rate, expected) in [
+        (None, "-b:0 192k"),
+        (Some(96_000), "-b:0 192k"),
+        (Some(201_000), "-b:0 224k"),
+        (Some(320_000), "-b:0 320k"),
+        (Some(400_000), "-b:0 320k"),
+    ] {
+        let line = of(FormatId::Mp3, "mp3", "mp3", rate);
+        assert!(line.contains(expected), "{line}");
+    }
+    for (rate, expected) in [
+        (None, "-q:0 7"),
+        (Some(256_000), "-q:0 8"),
+        (Some(300_000), "-q:0 9"),
+        (Some(500_000), "-q:0 10"),
+    ] {
+        let line = of(FormatId::Ogg, "ogg", "vorbis", rate);
+        assert!(line.contains(expected), "{line}");
+    }
+}
+
+/// The titles and the like that are lost are said, but the song is the same.
+#[test]
+fn the_tags_that_a_container_does_not_have_are_said() {
+    let tags = ["title", "ALBUM_ARTIST", "encoder", "REPLAYGAIN_TRACK_GAIN"];
+    let lost = |format, extension: &str, sound: &str| {
+        let mut contents = song(format, extension, sound);
+        contents.streams.truncate(1);
+        contents.tags = tags.map(str::to_owned).into();
+        let plan = plan(&contents, &cut(Cut::Quick));
+        assert_eq!(plan.replacement, Ok(()), "{extension}");
+        let of = |notice: &Notice| match notice {
+            Notice::LostTags(of, tags) if *of == format => Some(tags.clone()),
+            _ => None,
+        };
+        plan.notices.iter().find_map(of).unwrap_or_default()
+    };
+    assert_eq!(lost(FormatId::M4a, "m4a", "aac"), tags[3..]);
+    assert_eq!(lost(FormatId::Wav, "wav", "pcm_s16le"), [tags[1], tags[3]]);
+    for (format, extension, sound) in [
+        (FormatId::Mp3, "mp3", "mp3"),
+        (FormatId::Flac, "flac", "flac"),
+        (FormatId::Ogg, "ogg", "vorbis"),
+        (FormatId::Opus, "opus", "opus"),
+        (FormatId::Aiff, "aiff", "pcm_s16be"),
+    ] {
+        assert!(lost(format, extension, sound).is_empty(), "{extension}");
+    }
+}
+
+/// A container of videos can also have only a sound.
+#[test]
+fn a_song_can_be_in_the_container_of_a_video() {
+    for (format, extension, sound) in [
+        (FormatId::Mp4, "mp4", "aac"),
+        (FormatId::Mkv, "mkv", "opus"),
+        (FormatId::Webm, "webm", "opus"),
+    ] {
+        let mut contents = song(format, extension, sound);
+        contents.streams.truncate(1);
+        assert!(contents.is_song());
+        for way in [Cut::Quick, Cut::Exact] {
+            let plan = plan(&contents, &cut(way));
+            assert_eq!(plan.format, format, "{extension}");
+            assert_eq!(plan.replacement, Ok(()));
+            assert_eq!(plan.picture_us, plan.length_us);
+        }
+    }
 }

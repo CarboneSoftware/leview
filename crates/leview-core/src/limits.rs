@@ -21,6 +21,8 @@ pub const FFMPEG_BYTES: usize = 8 << 30;
 /// Tracks of a video or a song, and letters of their titles: more than any real file has.
 pub const TRACKS: usize = 256;
 pub const TRACK_LETTERS: usize = 200;
+/// The cover of a song that is written as a text of its tags, which FFmpeg has whole in memory several times.
+pub const COVER_BYTES: u64 = 64 << 20;
 /// A message between processes, with its end of line.
 pub const MESSAGE_BYTES: usize = 1 << 20;
 

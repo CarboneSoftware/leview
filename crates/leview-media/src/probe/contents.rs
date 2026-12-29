@@ -1,4 +1,4 @@
-//! What there is in a video, for whoever has to write it again, and where it can be cut without compressing it.
+//! What there is in a video or a song, for whoever has to write it again, and where it can be cut without compressing it.
 
 use std::io;
 use std::path::Path;
@@ -7,15 +7,20 @@ use std::time::Duration;
 use leview_core::export_plan::{Contents, Stream, StreamKind};
 use leview_core::facts::value;
 use leview_core::formats;
+use leview_core::limits::{TRACK_LETTERS, TRACKS};
 use leview_core::{Error, ErrorKind};
 use serde_json::Value;
 
-use super::{TIME, answer, is_cover, language, number, text, whole};
+use super::{
+    PACKETS, TIME, answer, cover_bytes, is_cover, language, number, rate_without_covers, text,
+    whole,
+};
 
-const ENTRIES: &str = "format=format_name,size,start_time:format_tags:chapter=id\
+const ENTRIES: &str = "format=format_name,size,start_time,duration:format_tags:chapter=id\
     :stream=index,codec_type,codec_name,codec_tag_string,width,height,pix_fmt,color_transfer,field_order,\
-    bit_rate,sample_rate,channels,start_time,duration:stream_tags=language,title,DURATION\
-    :stream_disposition=default,forced,attached_pic:stream_side_data=rotation,displaymatrix";
+    bit_rate,sample_rate,channels,start_time,duration:stream_tags\
+    :stream_disposition=default,forced,attached_pic:stream_side_data=rotation,displaymatrix\
+    :packet=stream_index,size";
 /// Between two key pictures there can be many seconds of a large video, in a slow disk.
 const KEY_TIME: Duration = Duration::from_secs(30);
 /// How much earlier it looks each time that it has found no key picture: some containers lead to any picture.
@@ -23,13 +28,45 @@ const EARLIER_US: [i64; 4] = [0, 2_000_000, 10_000_000, 60_000_000];
 /// How far it reads after the point, because pictures are not in the order in which they are seen.
 const MARGIN_US: i64 = 500_000;
 
-/// Reads what tracks a video has.
+/// What a cover is of, as FFmpeg says it: the place of each one is the number that the tags of songs have for it.
+const COVERS: [&str; 21] = [
+    "Other",
+    "32x32 pixels 'file icon'",
+    "Other file icon",
+    "Cover (front)",
+    "Cover (back)",
+    "Leaflet page",
+    "Media (e.g. label side of CD)",
+    "Lead artist/lead performer/soloist",
+    "Artist/performer",
+    "Conductor",
+    "Band/Orchestra",
+    "Composer",
+    "Lyricist/text writer",
+    "Recording Location",
+    "During recording",
+    "During performance",
+    "Movie/video screen capture",
+    "A bright coloured fish",
+    "Illustration",
+    "Band/artist logotype",
+    "Publisher/Studio logotype",
+];
+
+/// Reads what tracks a video or a song has.
 pub fn contents(
     program: &Path,
     file: &Path,
     is_needless: impl Fn() -> bool,
 ) -> Result<Contents, Error> {
-    let questions = ["-print_format", "json=compact=1", "-show_entries", ENTRIES];
+    let questions = [
+        "-print_format",
+        "json=compact=1",
+        "-show_entries",
+        ENTRIES,
+        "-read_intervals",
+        PACKETS,
+    ];
     let answer = answer(program, file, &questions, TIME, is_needless)?;
     let answer = serde_json::from_slice(&answer).map_err(io::Error::from)?;
     let extension = file.extension().and_then(|name| name.to_str());
@@ -51,19 +88,40 @@ fn read(answer: &Value, extension: &str) -> Option<Contents> {
             .any(|of| name.starts_with(of))
     };
     let start_us = number(format, "start_time").map_or(0, micros);
+    let mut streams: Vec<_> = list("streams")
+        .filter_map(|of| {
+            let mut stream = stream(of, start_us)?;
+            if stream.kind == StreamKind::Cover {
+                stream.cover_bytes = cover_bytes(answer, of).and_then(whole);
+            }
+            Some(stream)
+        })
+        .collect();
+    let is_heard = |of: &&mut Stream| of.kind != StreamKind::Cover;
+    let mut heard: Vec<_> = streams.iter_mut().filter(is_heard).collect();
+    if let [sound] = &mut heard[..]
+        && sound.kind == StreamKind::Audio
+        && sound.bit_rate.is_none()
+    {
+        sound.bit_rate = rate_without_covers(answer).and_then(whole);
+    }
+    let sound = list("streams").find(|of| text(of, "codec_type") == Some("audio"));
+    let names = [Some(format), sound].into_iter().flatten();
+    let names = names.filter_map(|of| of.get("tags").and_then(Value::as_object));
+    let names = names.flat_map(|tags| tags.keys());
+    let names = names.filter(|name| name.chars().count() <= TRACK_LETTERS);
     Some(Contents {
         format: formats::of_demuxers(text(format, "format_name")?, extension)?,
         extension: extension.to_owned(),
         bytes: number(format, "size").and_then(whole),
         start_us,
-        streams: list("streams")
-            .filter_map(|of| stream(of, start_us))
-            .collect(),
+        streams,
         has_chapters: list("chapters").next().is_some(),
         has_phone_tags: tags.clone().any(|(name, _)| is_of_phone(name)),
         recorded: tags
             .find(|(name, _)| name.eq_ignore_ascii_case("creation_time"))
             .and_then(|(_, date)| recorded(date.as_str()?)),
+        tags: names.take(TRACKS).cloned().collect(),
     })
 }
 
@@ -113,6 +171,8 @@ fn stream(stream: &Value, start_us: i64) -> Option<Stream> {
         _ => StreamKind::Data,
     };
     let (rotation, is_mirrored) = turn(stream);
+    let of = |name| text(stream.get("tags")?, name);
+    let cover_of = of("comment").and_then(|name| COVERS.iter().position(|cover| *cover == name));
     Some(Stream {
         index: number(stream, "index")? as u32,
         kind,
@@ -142,6 +202,8 @@ fn stream(stream: &Value, start_us: i64) -> Option<Stream> {
         end_us: end(stream, start_us),
         is_default: is_marked("default"),
         is_forced: is_marked("forced"),
+        cover_of: cover_of.unwrap_or_default() as u32,
+        cover_bytes: None,
     })
 }
 
@@ -185,8 +247,8 @@ fn turn(stream: &Value) -> (i32, bool) {
     ((-degrees).round() as i32, is_mirrored)
 }
 
-/// Where the last key picture of a video is at or before a point, both in millionths of a second from its beginning. A copy
-/// can only start in one.
+/// Where a copy can start so that it has all that there is from a point, both in millionths of a second from the beginning of
+/// the file: the last key picture of a video at or before it, or the last packet of a song that is long enough before it.
 pub fn key_before(
     program: &Path,
     file: &Path,
@@ -194,12 +256,11 @@ pub fn key_before(
     at_us: u64,
     is_needless: impl Fn() -> bool,
 ) -> Result<u64, Error> {
-    let mut streams = contents.streams.iter();
-    let picture = streams.find(|stream| stream.kind == StreamKind::Video);
-    let Some(picture) = picture.map(|stream| stream.index.to_string()) else {
-        return Err(Error::new(ErrorKind::Unsupported, "it has no picture"));
+    let Some(guide) = contents.guide().map(|stream| stream.index.to_string()) else {
+        let detail = "it has neither a picture nor a sound";
+        return Err(Error::new(ErrorKind::Unsupported, detail));
     };
-    let at = i64::try_from(at_us)
+    let at = i64::try_from(at_us.saturating_sub(contents.lead_us()))
         .ok()
         .and_then(|at| at.checked_add(contents.start_us))
         .ok_or_else(|| Error::new(ErrorKind::Internal, "there is no such point"))?;
@@ -210,7 +271,7 @@ pub fn key_before(
             break;
         }
         let interval = format!("{}%{}", seconds(from), seconds(at + MARGIN_US));
-        let questions = questions(&picture, &interval);
+        let questions = questions(&guide, &interval);
         let answer = answer(program, file, &questions, KEY_TIME, &is_needless)?;
         if let Some(key) = last_key(&String::from_utf8_lossy(&answer), at) {
             return Ok(u64::try_from(key - contents.start_us).unwrap_or_default());
@@ -218,7 +279,7 @@ pub fn key_before(
     }
     // Everything until the point, which is only for what says very little of itself.
     let interval = format!("%{}", seconds(at + MARGIN_US));
-    let questions = questions(&picture, &interval);
+    let questions = questions(&guide, &interval);
     let answer = answer(program, file, &questions, KEY_TIME, &is_needless)?;
     let key = last_key(&String::from_utf8_lossy(&answer), at);
     // Without any before it, a copy starts at the beginning.
@@ -227,10 +288,10 @@ pub fn key_before(
     }))
 }
 
-fn questions<'a>(picture: &'a str, interval: &'a str) -> [&'a str; 8] {
+fn questions<'a>(track: &'a str, interval: &'a str) -> [&'a str; 8] {
     [
         "-select_streams",
-        picture,
+        track,
         "-read_intervals",
         interval,
         "-show_entries",
@@ -240,7 +301,8 @@ fn questions<'a>(picture: &'a str, interval: &'a str) -> [&'a str; 8] {
     ]
 }
 
-/// The last key picture that is seen at or before a point, of those in the lines `seen,decoded,flags`.
+/// The last key picture that is seen at or before a point, of those in the lines `seen,decoded,flags`. All the packets of
+/// most sounds are as one.
 fn last_key(lines: &str, at_us: i64) -> Option<i64> {
     lines
         .lines()

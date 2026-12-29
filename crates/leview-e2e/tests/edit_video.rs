@@ -8,168 +8,34 @@
 )]
 
 mod common;
+#[path = "common/trim.rs"]
+mod trim;
 
 use std::ffi::c_void;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use common::expected;
 use leview_e2e::{Leview, Picture};
-use leview_win::process::children;
-use leview_win::recycle::TrialFolder;
-use serde_json::Value;
-use uiautomation::UIElement;
+use trim::{
+    Media, choose_part, end_ffmpeg, ffmpeg_of, has, name, probe, said_in_dialog, seconds_at, set,
+    tool, tracks, trimmed, wait_for_name, wait_for_title, wait_until_enabled, wait_until_gone,
+};
 use uiautomation::patterns::UIRangeValuePattern;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{SMTO_NORMAL, SendMessageTimeoutW, WM_NULL};
 
-const FILM: &str = "keyframes-10s.mp4";
+const FILM: &str = "video/keyframes-10s.mp4";
 /// Long enough to do something while it is saved with an exact cut.
-const HEAVY: &str = "counter-1080p60.mp4";
+const HEAVY: &str = "video/counter-1080p60.mp4";
 /// The numbered samples: their size, their pictures in a second, and the bits of the number with the side of each square.
 const SIZE: [usize; 2] = [320, 180];
 const RATE: f64 = 25.0;
 const BITS: usize = 11;
 const SIDE: usize = 24;
-
-/// A copy of a sample, alone in a folder of its own.
-struct Film {
-    folder: TrialFolder,
-    path: PathBuf,
-    bytes: Vec<u8>,
-}
-
-impl Film {
-    fn of(sample: &str, name: &str) -> Self {
-        let folder = TrialFolder::new("e2e-film").unwrap();
-        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/video");
-        let path = folder.path().join(name);
-        fs::copy(samples.join(sample), &path).unwrap();
-        Self {
-            bytes: fs::read(&path).unwrap(),
-            folder,
-            path,
-        }
-    }
-
-    fn names(&self) -> Vec<String> {
-        let mut names: Vec<_> = fs::read_dir(self.folder.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
-
-    fn beside(&self, name: &str) -> PathBuf {
-        self.folder.path().join(name)
-    }
-
-    fn is_intact(&self) -> bool {
-        fs::read(&self.path).unwrap() == self.bytes
-    }
-
-    /// Nothing else is in the folder, not even something temporary, and it is as it was.
-    #[track_caller]
-    fn is_alone(&self) {
-        let own = self.path.file_name().unwrap().to_string_lossy();
-        assert_eq!(self.names(), [own]);
-        assert!(self.is_intact());
-    }
-
-    fn edit(&self) -> Leview {
-        self.edit_with(Leview::start(&[&self.path]).unwrap())
-    }
-
-    /// Begins to edit it with E, once there is a picture.
-    fn edit_with(&self, leview: Leview) -> Leview {
-        wait_until_enabled(&leview, "edit");
-        leview.press("e").unwrap();
-        leview.find("trim-start").unwrap();
-        wait_until_enabled(&leview, "trim-start-here");
-        leview
-    }
-}
-
-/// The name of the copy that is suggested for a video that was cut, without its extension.
-fn trimmed(name: &str) -> String {
-    format!("{name} ({})", expected("recortado", "trimmed"))
-}
-
-#[track_caller]
-fn wait_until_enabled(leview: &Leview, id: &str) {
-    leview
-        .wait_for(&format!("{id}, enabled"), || {
-            leview.find(id).ok()?.is_enabled().ok()?.then_some(())
-        })
-        .unwrap();
-}
-
-/// Moves a handle as a screen reader does.
-#[track_caller]
-fn set(leview: &Leview, id: &str, seconds: f64) {
-    let slider = leview.find(id).unwrap();
-    let slider = slider.get_pattern::<UIRangeValuePattern>().unwrap();
-    slider.set_value(seconds).unwrap();
-    leview
-        .wait_for(&format!("{id} at {seconds}"), || {
-            ((seconds_at(leview, id)? - seconds).abs() < 0.001).then_some(())
-        })
-        .unwrap();
-}
-
-fn seconds_at(leview: &Leview, id: &str) -> Option<f64> {
-    let slider = leview.find(id).ok()?;
-    let slider = slider.get_pattern::<UIRangeValuePattern>().ok()?;
-    slider.get_value().ok()
-}
-
-/// The part that is kept, from 0:12 to 0:25.
-#[track_caller]
-fn choose_part(leview: &Leview) {
-    set(leview, "trim-start", 12.0);
-    set(leview, "trim-end", 25.0);
-}
-
-#[track_caller]
-fn wait_for_name(leview: &Leview, id: &str, wanted: &str) {
-    let named = leview.wait_for(&format!("{id} with the name {wanted}"), || {
-        (leview.find(id).ok()?.get_name().ok()? == wanted).then_some(())
-    });
-    if let Err(error) = named {
-        panic!("it says {:?}\n{error}", name(leview, id));
-    }
-}
-
-fn name(leview: &Leview, id: &str) -> String {
-    leview.find(id).unwrap().get_name().unwrap()
-}
-
-#[track_caller]
-fn wait_for_title(leview: &Leview, title: &str) {
-    let has_it = leview.wait_for(&format!("the title {title}"), || {
-        (leview.titles().ok()? == [title]).then_some(())
-    });
-    has_it.unwrap();
-}
-
-/// Whether it is there now, without waiting.
-fn has(leview: &Leview, id: &str) -> bool {
-    let parts = leview.parts_of_window(&leview.window().unwrap()).unwrap();
-    parts
-        .iter()
-        .any(|part| part.get_automation_id().is_ok_and(|its| its == id))
-}
-
-/// All that a dialog says, in order.
-fn said_in_dialog(leview: &Leview) -> String {
-    let parts = leview.parts_of("dialog").unwrap();
-    let names = parts.iter().filter_map(|part| part.get_name().ok());
-    names.collect::<Vec<_>>().join("\n")
-}
 
 /// The number of the picture that is on screen, turned so many quarters clockwise.
 fn shown(leview: &Leview, quarters: usize) -> Option<usize> {
@@ -216,45 +82,6 @@ fn wait_for_picture(leview: &Leview, quarters: usize, wanted: usize) {
     }
 }
 
-fn tool(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../native/cache/ffmpeg")
-        .join(name)
-}
-
-/// What `ffprobe` says of a file, its tracks and how long it is.
-fn probe(path: &Path) -> Value {
-    let output = Command::new(tool("ffprobe.exe"))
-        .args([
-            "-v",
-            "error",
-            "-show_streams",
-            "-show_format",
-            "-of",
-            "json",
-        ])
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    serde_json::from_slice(&output.stdout).unwrap()
-}
-
-/// The kind and the codec of each track.
-fn tracks(path: &Path) -> Vec<String> {
-    let told = probe(path);
-    let one = |stream: &Value| {
-        let text = |key: &str| stream[key].as_str().unwrap_or_default().to_owned();
-        format!("{} {}", text("codec_type"), text("codec_name"))
-    };
-    told["streams"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(one)
-        .collect()
-}
-
 /// How the picture of a file is turned, in degrees clockwise.
 fn turned(path: &Path) -> i64 {
     let told = probe(path);
@@ -294,41 +121,6 @@ fn numbers(path: &Path) -> Vec<usize> {
     pictures.map(number).collect()
 }
 
-/// The `ffmpeg.exe` that this Leview has started.
-fn ffmpeg_of(leview: &Leview) -> Option<u32> {
-    children(leview.process()).ok()?.into_iter().find(|id| {
-        let output = Command::new("tasklist")
-            .args(["/FO", "CSV", "/NH", "/FI", &format!("PID eq {id}")])
-            .output();
-        output.is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("ffmpeg.exe"))
-    })
-}
-
-/// Presses the main button of the dialog that saves, and waits until its file has begun to be made.
-#[track_caller]
-fn begin_long_save(leview: &Leview, film: &Film) {
-    leview.invoke("dialog-accept").unwrap();
-    leview.find("save-progress").unwrap();
-    leview
-        .wait_for("a file that is not whole", || {
-            film.names()
-                .iter()
-                .any(|name| name.ends_with(".leview-tmp"))
-                .then_some(())
-        })
-        .unwrap();
-}
-
-/// Opens the dialog that saves an exact cut that takes some seconds.
-fn about_to_save_for_long(film: &Film) -> Leview {
-    let leview = film.edit();
-    set(&leview, "trim-start", 1.0);
-    leview.click("trim-exact").unwrap();
-    leview.press("{ctrl}s").unwrap();
-    leview.find("save-name").unwrap();
-    leview
-}
-
 /// Drags a handle of the timeline to a second with the pointer. The first one ends where the part begins, and the last one
 /// begins where it ends.
 fn drag(leview: &Leview, id: &str, seconds: f64) {
@@ -346,7 +138,7 @@ fn drag(leview: &Leview, id: &str, seconds: f64) {
 /// FR-29/AC-1, with the pointer.
 #[test]
 fn a_part_is_chosen_with_the_pointer_and_played_before_saving() {
-    let film = Film::of(FILM, "Bay.mp4");
+    let film = Media::of(FILM, "Bay.mp4");
     let leview = film.edit();
     drag(&leview, "trim-start", 12.0);
     drag(&leview, "trim-end", 25.0);
@@ -405,7 +197,7 @@ fn a_part_is_chosen_with_the_pointer_and_played_before_saving() {
 /// FR-29/AC-2 and P17/AC-1. The result is then in the player.
 #[test]
 fn a_quick_cut_begins_where_it_was_said_and_has_all_that_was_chosen() {
-    let film = Film::of(FILM, "Bay.mp4");
+    let film = Media::of(FILM, "Bay.mp4");
     let leview = film.edit();
     choose_part(&leview);
     let before = leview.find("trim-earlier").unwrap().get_name().unwrap();
@@ -477,15 +269,11 @@ fn packets(path: &Path, from: &str, count: usize) -> Vec<String> {
 /// FR-29/AC-3.
 #[test]
 fn an_exact_cut_has_only_what_was_chosen() {
-    let film = Film::of(FILM, "Bay.mp4");
+    let film = Media::of(FILM, "Bay.mp4");
     let leview = film.edit();
     choose_part(&leview);
     leview.click("trim-exact").unwrap();
-    leview
-        .wait_for("no other start", || {
-            (!has(&leview, "trim-earlier")).then_some(())
-        })
-        .unwrap();
+    wait_until_gone(&leview, "trim-earlier");
     leview.press("{ctrl}s").unwrap();
     leview.find("save-name").unwrap();
     assert!(!has(&leview, "film-earlier"));
@@ -513,9 +301,9 @@ fn an_exact_cut_has_only_what_was_chosen() {
 /// FR-29/AC-4.
 #[test]
 fn a_save_that_is_cancelled_leaves_the_editor_as_it_was() {
-    let film = Film::of(HEAVY, "Bay.mp4");
-    let leview = about_to_save_for_long(&film);
-    begin_long_save(&leview, &film);
+    let film = Media::of(HEAVY, "Bay.mp4");
+    let leview = film.about_to_save_for_long();
+    film.begin_long_save(&leview);
     let percent = || {
         let bar = leview.find("save-progress").ok()?;
         bar.get_pattern::<UIRangeValuePattern>()
@@ -544,7 +332,7 @@ fn a_save_that_is_cancelled_leaves_the_editor_as_it_was() {
 /// FR-29/AC-5.
 #[test]
 fn the_tracks_are_kept_and_the_one_that_cannot_be_is_announced() {
-    let film = Film::of("several-tracks.mkv", "Bay.mkv");
+    let film = Media::of("video/several-tracks.mkv", "Bay.mkv");
     let leview = film.edit();
     choose_part(&leview);
     leview.press("{ctrl}s").unwrap();
@@ -567,7 +355,7 @@ fn the_tracks_are_kept_and_the_one_that_cannot_be_is_announced() {
 /// FR-29/AC-6.
 #[test]
 fn an_flv_is_only_saved_as_a_copy_that_is_an_mp4() {
-    let film = Film::of("keyframes-10s.flv", "Bay.flv");
+    let film = Media::of("video/keyframes-10s.flv", "Bay.flv");
     let leview = film.edit();
     choose_part(&leview);
     leview.press("{ctrl}s").unwrap();
@@ -603,9 +391,9 @@ fn an_flv_is_only_saved_as_a_copy_that_is_an_mp4() {
 /// FR-29/AC-7.
 #[test]
 fn closing_during_a_save_asks_whether_to_wait_or_to_cancel() {
-    let film = Film::of(HEAVY, "Bay.mp4");
-    let mut leview = about_to_save_for_long(&film);
-    begin_long_save(&leview, &film);
+    let film = Media::of(HEAVY, "Bay.mp4");
+    let mut leview = film.about_to_save_for_long();
+    film.begin_long_save(&leview);
     leview.close().unwrap();
     leview.find("save-leave").unwrap();
     let said = said_in_dialog(&leview);
@@ -618,17 +406,13 @@ fn closing_during_a_save_asks_whether_to_wait_or_to_cancel() {
     film.is_alone();
     drop(leview);
 
-    let leview = about_to_save_for_long(&film);
-    begin_long_save(&leview, &film);
+    let leview = film.about_to_save_for_long();
+    film.begin_long_save(&leview);
     leview.close().unwrap();
     leview.find("save-leave").unwrap();
     // To wait is the main button.
     leview.press("{enter}").unwrap();
-    leview
-        .wait_for("the save again", || {
-            (!has(&leview, "save-leave")).then_some(())
-        })
-        .unwrap();
+    wait_until_gone(&leview, "save-leave");
     let copy = format!("{}.mp4", trimmed("Bay"));
     let title = format!("{copy} - Leview");
     // It takes longer than what is waited for once.
@@ -641,21 +425,11 @@ fn closing_during_a_save_asks_whether_to_wait_or_to_cancel() {
 /// FR-29/AC-8. Only the `ffmpeg.exe` of this Leview is ended.
 #[test]
 fn a_save_that_fails_says_so_and_can_be_tried_again() {
-    let film = Film::of(HEAVY, "Bay.mp4");
-    let leview = about_to_save_for_long(&film);
-    begin_long_save(&leview, &film);
-    let ffmpeg = leview
-        .wait_for("ffmpeg.exe", || ffmpeg_of(&leview))
-        .unwrap();
-    let ended = Command::new("taskkill")
-        .args(["/F", "/PID", &ffmpeg.to_string()])
-        .output();
-    assert!(ended.unwrap().status.success());
-    leview
-        .wait_for("the failure", || {
-            (!has(&leview, "save-progress")).then_some(())
-        })
-        .unwrap();
+    let film = Media::of(HEAVY, "Bay.mp4");
+    let leview = film.about_to_save_for_long();
+    film.begin_long_save(&leview);
+    end_ffmpeg(&leview);
+    wait_until_gone(&leview, "save-progress");
     let said = said_in_dialog(&leview);
     println!("{said}");
     let title = expected("El video no se guardó", "The video wasn’t saved");
@@ -666,9 +440,7 @@ fn a_save_that_fails_says_so_and_can_be_tried_again() {
     assert!(said.contains(title) && said.contains(why), "{said}");
     film.is_alone();
     leview.press("{esc}").unwrap();
-    leview
-        .wait_for("the editor", || (!has(&leview, "dialog")).then_some(()))
-        .unwrap();
+    wait_until_gone(&leview, "dialog");
     assert_eq!(seconds_at(&leview, "trim-start"), Some(1.0));
 }
 
@@ -676,7 +448,7 @@ fn a_save_that_fails_says_so_and_can_be_tried_again() {
 /// in the player.
 #[test]
 fn a_video_is_replaced_by_itself_turned_and_without_sound() {
-    let film = Film::of(FILM, "Bay.mp4");
+    let film = Media::of(FILM, "Bay.mp4");
     let pictures = packets(&film.path, "0", 1500);
     let leview = film.edit();
     set(&leview, "trim-position", 20.0);
@@ -708,8 +480,8 @@ fn a_video_is_replaced_by_itself_turned_and_without_sound() {
 /// The player had let go of the video to replace it.
 #[test]
 fn a_replacement_that_is_cancelled_gives_the_video_back() {
-    let film = Film::of(HEAVY, "Bay.mp4");
-    let leview = about_to_save_for_long(&film);
+    let film = Media::of(HEAVY, "Bay.mp4");
+    let leview = film.about_to_save_for_long();
     leview.invoke("save-replace").unwrap();
     wait_for_name(
         &leview,
@@ -726,7 +498,7 @@ fn a_replacement_that_is_cancelled_gives_the_video_back() {
         "dialog",
         expected("¿Reemplazar Bay.mp4?", "Replace Bay.mp4?"),
     );
-    begin_long_save(&leview, &film);
+    film.begin_long_save(&leview);
     leview.press("{esc}").unwrap();
     leview.find("file-notice").unwrap();
     film.is_alone();
@@ -753,7 +525,7 @@ fn a_replacement_that_is_cancelled_gives_the_video_back() {
 /// FR-45 and P17/AC-6, without the pointer.
 #[test]
 fn a_part_is_saved_with_the_keyboard_in_a_few_steps() {
-    let film = Film::of(FILM, "-y it's 100% & \u{1F3AC}.mp4");
+    let film = Media::of(FILM, "-y it's 100% & \u{1F3AC}.mp4");
     let leview = Leview::start(&[&film.path]).unwrap();
     wait_until_enabled(&leview, "edit");
     let mut steps = 0;
@@ -828,22 +600,10 @@ fn a_part_is_saved_with_the_keyboard_in_a_few_steps() {
     assert!(steps < 8, "{steps}");
 }
 
-/// How much of the rectangle of a window, at each of its sides, is only for Windows to resize it. In a window with room
-/// enough, the last button ends where the rest begins.
-fn border(leview: &Leview) -> i32 {
-    leview.resize(800.0, 560.0).unwrap();
-    sleep(Duration::from_millis(500));
-    let bounds = |part: UIElement| part.get_bounding_rectangle().unwrap();
-    let close = bounds(leview.find("window-close").unwrap());
-    let border = bounds(leview.window().unwrap()).get_right() - close.get_right();
-    assert!((0..30).contains(&border), "{border}");
-    border
-}
-
 /// The least window, in both languages: nothing of the bars is out of it, and what is chosen is over the picture.
 #[test]
 fn everything_is_inside_the_narrowest_window() {
-    let film = Film::of(FILM, "Bay.mp4");
+    let film = Media::of(FILM, "Bay.mp4");
     let mut outside = Vec::new();
     for language in ["es", "en"] {
         let settings = format!(
@@ -851,47 +611,9 @@ fn everything_is_inside_the_narrowest_window() {
         );
         let leview = film.edit_with(Leview::start_with_settings(&[&film.path], &settings).unwrap());
         choose_part(&leview);
-        let border = border(&leview);
-        for width in [420.0, 440.0, 480.0] {
-            leview.resize(width, 560.0).unwrap();
-            sleep(Duration::from_millis(500));
-            wait_for_picture(&leview, 0, 625);
-            leview.toggle("edit-panel-open").unwrap();
-            leview.find("trim-mute").unwrap();
-            let window = leview.window().unwrap().get_bounding_rectangle().unwrap();
-            for id in [
-                "undo",
-                "redo",
-                "edit-panel-open",
-                "edit-leave",
-                "edit-save",
-                "window-minimise",
-                "window-maximise",
-                "window-close",
-                "trim-quick",
-                "trim-exact",
-                "turn-left",
-                "turn-right",
-                "trim-mute",
-                "trim-start",
-                "trim-end",
-                "play",
-                "trim-play",
-                "trim-selected",
-                "trim-start-here",
-                "trim-end-here",
-            ] {
-                let bounds = leview.find(id).unwrap().get_bounding_rectangle().unwrap();
-                if bounds.get_left() < window.get_left() + border
-                    || bounds.get_right() > window.get_right() - border
-                {
-                    outside.push(format!(
-                        "{id} at {width} in {language}: {bounds} of {window}"
-                    ));
-                }
-            }
-            leview.toggle("edit-panel-open").unwrap();
-        }
+        let own = ["turn-left", "turn-right", "trim-mute"];
+        let out = trim::outside(&leview, &own, || wait_for_picture(&leview, 0, 625));
+        outside.extend(out.iter().map(|one| format!("in {language}, {one}")));
     }
     assert!(outside.is_empty(), "{outside:#?}");
 }
@@ -899,13 +621,13 @@ fn everything_is_inside_the_narrowest_window() {
 /// NFR-09: the window goes on answering while every core compresses.
 #[test]
 fn leview_answers_during_an_exact_cut() {
-    let film = Film::of(HEAVY, "Bay.mp4");
+    let film = Media::of(HEAVY, "Bay.mp4");
     let leview = film.edit_with(Leview::start_optimised(&[&film.path]).unwrap());
     set(&leview, "trim-start", 1.0);
     leview.click("trim-exact").unwrap();
     leview.press("{ctrl}s").unwrap();
     leview.find("save-name").unwrap();
-    begin_long_save(&leview, &film);
+    film.begin_long_save(&leview);
     let window: isize = leview
         .window()
         .unwrap()
@@ -949,7 +671,7 @@ fn answer(window: HWND) -> Duration {
 /// FR-30 with a cut.
 #[test]
 fn a_part_is_saved_turned_and_without_sound() {
-    let film = Film::of(FILM, "Bay.mp4");
+    let film = Media::of(FILM, "Bay.mp4");
     let leview = film.edit();
     choose_part(&leview);
     leview.click("trim-exact").unwrap();
@@ -972,7 +694,7 @@ fn a_part_is_saved_turned_and_without_sound() {
 /// P17/AC-5. That nothing reads what it names is in the tests of the workers.
 #[test]
 fn a_playlist_with_the_name_of_a_video_is_not_edited() {
-    let film = Film::of(FILM, "inside.mp4");
+    let film = Media::of(FILM, "inside.mp4");
     let list = film.beside("Bay.mp4");
     let path = film.path.display();
     fs::write(&list, format!("#EXTM3U\n#EXTINF:60,Bay\n{path}\n")).unwrap();

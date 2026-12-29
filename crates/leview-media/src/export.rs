@@ -8,10 +8,10 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
-use leview_core::export_plan::ExportPlan;
-use leview_core::limits::FFMPEG_BYTES;
+use leview_core::export_plan::{Cover, ExportPlan};
+use leview_core::limits::{COVER_BYTES, FFMPEG_BYTES};
 use leview_core::{Error, ErrorKind};
-use leview_win::process::Worker;
+use leview_win::process::{Worker, output_of};
 
 use crate::probe::{input, only_files};
 
@@ -30,6 +30,9 @@ const CANNOT_READ: &str = "Error during demuxing";
 /// What can be missing at the end of the picture when there are errors: the last pictures of a file do not always say how
 /// long they are.
 const MISSING_US: u64 = 1_000_000;
+
+/// How long it may take to give the cover of a song.
+const COVER_TIME: Duration = Duration::from_secs(30);
 
 /// What it says while it works.
 enum Said {
@@ -53,6 +56,13 @@ pub fn export(
     let input = input(file)?;
     // It would only say that it could not, and not why.
     File::open(file)?;
+    let tags = match &plan.cover {
+        Some(cover) => match cover_of(program, &input, cover, &is_cancelled) {
+            Err(_) if is_cancelled() => return Ok(false),
+            bytes => tags_of(cover, &bytes?),
+        },
+        None => Vec::new(),
+    };
     let mut arguments: Vec<String> = [
         "-nostdin",
         "-hide_banner",
@@ -71,7 +81,7 @@ pub fn export(
     // Its standard output, in which it can also go back.
     arguments.push("fd:".to_owned());
     let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
-    let (tool, errors) = Worker::writer(program, &arguments, output, FFMPEG_BYTES)?;
+    let (tool, errors) = Worker::writer(program, &arguments, tags, output, FFMPEG_BYTES)?;
     let (sender, said) = mpsc::channel();
     // It ends when the program does.
     thread::Builder::new()
@@ -121,6 +131,77 @@ pub fn export(
         return Err(Error::new(ErrorKind::Damaged, detail));
     }
     Ok(true)
+}
+
+/// The bytes of a cover, as they are in the file. Nobody looks at what they say.
+fn cover_of(
+    program: &Path,
+    input: &str,
+    cover: &Cover,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, Error> {
+    let files = only_files();
+    let track = format!("0:{}", cover.index);
+    let mut arguments = vec!["-nostdin", "-hide_banner", "-v", "error"];
+    arguments.extend(files.iter().map(String::as_str));
+    arguments.extend(["-i", input, "-map", &track, "-c", "copy", "-frames:v", "1"]);
+    arguments.extend(["-f", "image2pipe", "pipe:1"]);
+    let limit = COVER_BYTES as usize;
+    let bytes = output_of(
+        program,
+        &arguments,
+        FFMPEG_BYTES,
+        limit,
+        COVER_TIME,
+        is_cancelled,
+    )?;
+    if bytes.is_empty() {
+        return Err(Error::new(ErrorKind::Damaged, "its cover cannot be read"));
+    }
+    Ok(bytes)
+}
+
+/// The tag that has a cover in an Ogg, in the text format of FFmpeg: a block of picture of a FLAC, in base 64.
+fn tags_of(cover: &Cover, bytes: &[u8]) -> Vec<u8> {
+    let mut block = Vec::with_capacity(bytes.len() + 512);
+    let number = |block: &mut Vec<u8>, number: usize| {
+        let number = u32::try_from(number).unwrap_or(u32::MAX);
+        block.extend(number.to_be_bytes());
+    };
+    number(&mut block, cover.of as usize);
+    for text in [cover.mime, &cover.description] {
+        number(&mut block, text.len());
+        block.extend(text.as_bytes());
+    }
+    // The bits of each pixel and the colours of its palette are not known, which is a 0.
+    for side in cover.size {
+        number(&mut block, side as usize);
+    }
+    number(&mut block, 0);
+    number(&mut block, 0);
+    number(&mut block, bytes.len());
+    block.extend(bytes);
+    let mut tags = b";FFMETADATA1\nMETADATA_BLOCK_PICTURE=".to_vec();
+    base64(&block, &mut tags);
+    tags.push(b'\n');
+    tags
+}
+
+/// Its signs of equal have a bar before them, because in that text they are the end of a name.
+fn base64(bytes: &[u8], text: &mut Vec<u8>) {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    text.reserve(bytes.len().div_ceil(3) * 4 + 4);
+    for three in bytes.chunks(3) {
+        let at = |place: usize| u32::from(three.get(place).copied().unwrap_or_default());
+        let all = at(0) << 16 | at(1) << 8 | at(2);
+        for place in 0..4 {
+            if place <= three.len() {
+                text.push(LETTERS[(all >> (18 - 6 * place) & 63) as usize]);
+            } else {
+                text.extend(b"\\=");
+            }
+        }
+    }
 }
 
 /// Why it has ended, with the numbers of the C runtime, which it says below zero.

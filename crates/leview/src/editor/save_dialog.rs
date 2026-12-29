@@ -33,6 +33,7 @@ use leview_win::save_file::Place;
 
 use crate::app::Underway;
 use crate::i18n::{Texts, t, t_with, t_with_all};
+use crate::info::rows::name_of_tag;
 use crate::info::source::{Languages, language_of};
 use crate::numbers::mark;
 use crate::opening::received;
@@ -143,7 +144,7 @@ pub struct Subject {
     pub edited: Option<Edited>,
     /// It is a frame of a video, which is the original and is never replaced.
     pub taken: Option<Taken>,
-    /// It is a video, and nothing of what is said of an image is true of it.
+    /// It is a video or a song, and nothing of what is said of an image is true of it.
     pub film: Option<Reel>,
     /// The number of the frame on screen, if it moves.
     pub frame: Option<u32>,
@@ -166,14 +167,22 @@ pub struct Taken {
     pub name: String,
 }
 
-/// A video with what was done to it.
+/// A video or a song with what was done to it.
 pub struct Reel {
     pub plan: ExportPlan,
     pub edit: VideoEdit,
     /// The names of those of its tracks.
     pub languages: Languages,
+    pub is_song: bool,
     /// Ends what plays the original, which has it open, so that it can be replaced.
     pub let_go: Rc<dyn Fn(&mut App)>,
+}
+
+impl Reel {
+    /// What is said of a video, or of a song.
+    fn key(&self, of_video: &'static str, of_song: &'static str) -> &'static str {
+        if self.is_song { of_song } else { of_video }
+    }
 }
 
 impl Subject {
@@ -185,7 +194,7 @@ impl Subject {
         }
     }
 
-    /// `file` is the video of that path, as it was when it began to be edited.
+    /// `file` is the video or the song of that path, as it was when it began to be edited.
     pub fn of_film(path: PathBuf, file: FileId, film: Reel) -> Self {
         Self {
             film: Some(film),
@@ -1288,12 +1297,23 @@ impl SaveDialog {
             Attached::Hdr => "save-replace-hdr",
             Attached::Depth => "save-replace-depth",
         });
+        let tags = self.subject.film.as_ref().and_then(|film| {
+            film.plan.notices.iter().find_map(|notice| match notice {
+                export_plan::Notice::LostTags(_, tags) => {
+                    let keys = ["film-replace-tags", "film-replace-tags-more"];
+                    Some(lost_tags(keys, None, tags, cx).to_string())
+                }
+                _ => None,
+            })
+        });
         let changed = has_changed.then_some("save-replace-changed");
+        let say = |key| t(cx, key).to_string();
         let parts: Vec<_> = [text]
             .into_iter()
             .chain(attached)
-            .chain(changed)
-            .map(|key| t(cx, key).to_string())
+            .map(say)
+            .chain(tags)
+            .chain(changed.map(say))
             .collect();
         let text = parts.join(" ");
         self.dialog(
@@ -1308,10 +1328,18 @@ impl SaveDialog {
     fn failure(&self, kind: ErrorKind, target: &Target, cx: &mut Context<Self>) -> Dialog {
         let is_copy = target.original.is_some();
         let name = || file_name(&target.path).to_string();
-        let is_film = self.subject.film.is_some();
-        let text = match kind {
-            ErrorKind::TooLarge if is_film => t(cx, "film-failed-memory"),
-            ErrorKind::Damaged if is_film => t(cx, "film-failed-damaged"),
+        let film = self.subject.film.as_ref();
+        let text = match (kind, film) {
+            (ErrorKind::TooLarge, Some(film)) => {
+                Some(film.key("film-failed-memory", "film-song-failed-memory"))
+            }
+            (ErrorKind::Damaged, Some(film)) => {
+                Some(film.key("film-failed-damaged", "film-song-failed-damaged"))
+            }
+            _ => None,
+        };
+        let text = text.map(|key| t(cx, key));
+        let text = text.unwrap_or_else(|| match kind {
             ErrorKind::DiskFull => {
                 t_with(cx, "save-failed-disk-full", "drive", drive_of(&target.path))
             }
@@ -1326,8 +1354,8 @@ impl SaveDialog {
             ErrorKind::NotFound | ErrorKind::Unsupported | ErrorKind::Internal => {
                 t(cx, "save-failed-unknown")
             }
-        };
-        let [stays, back] = if is_film {
+        });
+        let [stays, back] = if film.is_some() {
             ["film-failed-edits", "save-failed-editing"]
         } else if self.subject.edited.is_some() {
             ["save-failed-edits", "save-failed-editing"]
@@ -1349,14 +1377,11 @@ impl SaveDialog {
     }
 
     fn failed_title(&self, cx: &App) -> SharedString {
-        t(
-            cx,
-            if self.subject.film.is_some() {
-                "film-failed-title"
-            } else {
-                "save-failed-title"
-            },
-        )
+        let key = match &self.subject.film {
+            Some(film) => film.key("film-failed-title", "film-song-failed-title"),
+            None => "save-failed-title",
+        };
+        t(cx, key)
     }
 
     fn aside(
@@ -1366,11 +1391,11 @@ impl SaveDialog {
         is_certain: bool,
         cx: &mut Context<Self>,
     ) -> Dialog {
-        let text = match (self.subject.film.is_some(), is_certain) {
-            (false, true) => "save-aside-text",
-            (false, false) => "save-unsure-text",
-            (true, true) => "film-aside-text",
-            (true, false) => "film-unsure-text",
+        let text = match (&self.subject.film, is_certain) {
+            (None, true) => "save-aside-text",
+            (None, false) => "save-unsure-text",
+            (Some(film), true) => film.key("film-aside-text", "film-song-aside-text"),
+            (Some(film), false) => film.key("film-unsure-text", "film-song-unsure-text"),
         };
         let name = |path: &Path| file_name(path).to_string();
         let text = t_with_all(
@@ -1388,7 +1413,11 @@ impl SaveDialog {
 
     /// Nothing that is done with it would be true.
     fn changed(&self, cx: &mut Context<Self>) -> Dialog {
-        let (text, close) = (t(cx, "film-failed-changed"), t(cx, "save-failed-close"));
+        let film = self.subject.film.as_ref();
+        let text = film.map_or("film-failed-changed", |film| {
+            film.key("film-failed-changed", "film-song-failed-changed")
+        });
+        let (text, close) = (t(cx, text), t(cx, "save-failed-close"));
         self.dialog(self.failed_title(cx), text, close, cx)
             .only_accept()
     }
@@ -1425,7 +1454,7 @@ impl SaveDialog {
             .on_click(move |_, window, cx| replace(window, cx))
     }
 
-    /// That of a video: only its name and its folder, and what has to be known.
+    /// That of a video or a song: only its name and its folder, and what has to be known.
     fn film_form(&self, film: &Reel, cx: &mut Context<Self>) -> Dialog {
         let body = div()
             .flex()
@@ -1437,7 +1466,7 @@ impl SaveDialog {
         let notes = film_notices(film, cx).into_iter();
         let notes = notes.map(|note| note.flex_none().into_any_element());
         let replace = self.replace_button(cx);
-        let title = t(cx, "film-title");
+        let title = t(cx, film.key("film-title", "film-song-title"));
         self.dialog(title, SharedString::default(), t(cx, "save-copy"), cx)
             .width(FILM_WIDTH)
             .waiting(self.is_busy() || !self.is_right(cx))
@@ -1767,7 +1796,10 @@ pub(crate) fn hint(id: &'static str, image: Icon, text: SharedString, cx: &App) 
     )
 }
 
-/// What the user has to know before saving a video.
+/// How many tags that are lost are said by their names.
+const TAGS: usize = 4;
+
+/// What the user has to know before saving a video or a song.
 fn film_notices(film: &Reel, cx: &App) -> Vec<Div> {
     let time = |ms| time::precise(ms, film.edit.length_ms(), &mark(cx));
     let mut hints: Vec<_> = film
@@ -1784,11 +1816,15 @@ fn film_notices(film: &Reel, cx: &App) -> Vec<Div> {
                 let key = match because {
                     Because::Unwritable => "film-format-unwritable",
                     Because::Picture => "film-format-picture",
-                    Because::Codec => "film-format-codec",
+                    Because::Codec => film.key("film-format-codec", "film-song-format-codec"),
                 };
                 let names = [("to", *to), ("from", *from)];
                 let names = names.map(|(key, format)| (key, save::info_of(format).name));
                 let text = t_with_all(cx, key, names);
+                hint("film-format", Icon::Warning, text, cx)
+            }
+            export_plan::Notice::OnlyCopy => {
+                let text = t(cx, "film-only-copy");
                 hint("film-format", Icon::Warning, text, cx)
             }
             export_plan::Notice::Compressed => {
@@ -1817,6 +1853,11 @@ fn film_notices(film: &Reel, cx: &App) -> Vec<Div> {
                 let text = t_with_all(cx, key, values);
                 hint("film-lost", Icon::Warning, text, cx)
             }
+            export_plan::Notice::LostTags(format, tags) => {
+                let keys = ["film-lost-tags", "film-lost-tags-more"];
+                let text = lost_tags(keys, Some(*format), tags, cx);
+                hint("film-lost-tags", Icon::Warning, text, cx)
+            }
         })
         .collect();
     // The other reason is said with the format.
@@ -1825,6 +1866,27 @@ fn film_notices(film: &Reel, cx: &App) -> Vec<Div> {
         hints.push(hint("save-no-replace", Icon::Info, text, cx));
     }
     hints
+}
+
+/// Which tags are lost, as the panel of the information calls them. The second key is for more than those that are named.
+fn lost_tags(
+    [all, some]: [&'static str; 2],
+    format: Option<FormatId>,
+    tags: &[String],
+    cx: &App,
+) -> SharedString {
+    let texts = cx.global::<Texts>();
+    let names = tags.iter().take(TAGS);
+    let names = names.filter_map(|tag| cleaned_to(&name_of_tag(tag, texts), TITLE_LETTERS));
+    let names: Vec<_> = names.collect();
+    let more = tags.len().saturating_sub(names.len());
+    let format = format.map_or("", |format| save::info_of(format).name);
+    let values = [
+        ("format", format.to_owned()),
+        ("tags", names.join(", ")),
+        ("count", more.to_string()),
+    ];
+    t_with_all(cx, if more == 0 { all } else { some }, values)
 }
 
 /// `subtitles “English (forced)”`. Its texts come from the file.

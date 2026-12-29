@@ -327,3 +327,72 @@ fn a_song_whose_worker_ends_gives_way_to_the_next_one(cx: &mut TestAppContext) {
     trial.say(News::Failed(error), cx);
     assert!(trial.told(0).is_none_or(|status| !status.is_playing));
 }
+
+/// While a song is edited, what is pressed there does not take its edits away.
+#[gpui::test]
+fn the_buttons_of_windows_ask_about_the_edits_of_a_song(cx: &mut TestAppContext) {
+    use crate::editor::save_dialog::testing::use_fake_saver;
+    use leview_core::export_plan::{Contents, Stream, StreamKind};
+    use leview_core::formats::FormatId;
+    use leview_win::file::FileId;
+
+    let trial = start(&["1.mp3", "2.mp3", "3.mp3"], cx);
+    let saver = cx.update(use_fake_saver);
+    let sound = Stream {
+        kind: StreamKind::Audio,
+        codec: "mp3".to_owned(),
+        channels: 2,
+        ..Stream::default()
+    };
+    saver.lock().unwrap().contents = Some(Contents {
+        format: FormatId::Mp3,
+        extension: "mp3".to_owned(),
+        bytes: None,
+        start_us: 0,
+        streams: vec![sound],
+        has_chapters: false,
+        has_phone_tags: false,
+        recorded: None,
+        tags: Vec::new(),
+    });
+    let there = vec![("2.mp3", FileId::with_number(7))];
+    saver.lock().unwrap().there = there;
+    let mut window = trial.open("2.mp3", cx);
+    trial.plays(1, false, cx);
+    press(&mut window, "e");
+    let sees = |id: &'static str, window: &mut VisualTestContext| {
+        window.run_until_parked();
+        window.debug_bounds(id).is_some()
+    };
+    assert!(sees("trim", &mut window));
+    let time = |ms, cx: &mut TestAppContext| {
+        trial.say(News::Arrived, cx);
+        trial.say(News::Event(MediaEvent::Time { ms }), cx);
+    };
+    time(5_000, cx);
+    let place = window.debug_bounds("trim-start-here").unwrap().center();
+    window.simulate_click(place, gpui::Modifiers::default());
+    trial.commands(0);
+
+    // They go on being those of what is heard.
+    let told = trial.told(0).unwrap();
+    assert_eq!(told.about.title, "Title of 2.mp3");
+    assert_eq!((told.position_ms, told.can_go), (5_000, [true, true]));
+    trial.press(0, Button::Play, cx);
+    assert_eq!(trial.commands(0), [MediaCommand::Play]);
+    trial.press(0, Button::Previous, cx);
+    assert_eq!(
+        trial.commands(0),
+        [MediaCommand::Seek { ms: 0, exact: true }]
+    );
+    assert!(!sees("dialog-accept", &mut window));
+
+    trial.press(0, Button::Next, cx);
+    assert!(sees("dialog-accept", &mut window) && sees("trim", &mut window));
+    assert!(trial.loads(0).is_empty());
+    let place = window.debug_bounds("dialog-other").unwrap().center();
+    window.simulate_click(place, gpui::Modifiers::default());
+    window.run_until_parked();
+    assert_eq!(trial.loads(0), ["3.mp3"]);
+    assert!(!sees("trim", &mut window));
+}
