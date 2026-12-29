@@ -7,10 +7,12 @@ use std::time::{Duration, Instant};
 
 use futures_channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
-    App, AppContext, Context, FutureExt, Global, KeyBinding, Window, WindowHandle, actions,
+    AnyWindowHandle, App, AppContext, Context, FutureExt, Global, KeyBinding, Window, WindowHandle,
+    actions,
 };
 use leview_core::formats::{Family, family_of_name};
 use leview_core::open_plan::OpenPlan;
+use leview_core::reopen::{Kind, Reopened};
 use leview_core::settings::Preset;
 use leview_core::trace;
 use leview_win::instance::Listener;
@@ -27,13 +29,15 @@ use crate::numbers::Numbers;
 use crate::opening::{FolderSource, MusicTools, Opening, Sources};
 use crate::player::media_controls::ControlTools;
 use crate::player::{self, Pointer};
-use crate::preferences::{Preferences, Reading};
+use crate::preferences::{IS_TRIAL, Preferences, Reading};
 use crate::print::PrintTools;
 use crate::ui::focus::RingPlace;
 use crate::ui::frame::bring_to_front;
 use crate::ui::tokens::{Mode, Theme, preset};
 use crate::ui::{dialog, menu};
+use crate::update::{self, Updates};
 use crate::windows::media::{self, MediaWindow};
+use crate::windows::settings::{self, SettingsWindow};
 use crate::workers::recognise;
 
 actions!(leview, [OpenFiles, FocusNext, FocusPrevious]);
@@ -82,7 +86,7 @@ impl Underway {
         cx.global::<Self>().clone()
     }
 
-    fn is_anything(cx: &App) -> bool {
+    pub fn is_anything(cx: &App) -> bool {
         Rc::strong_count(&cx.global::<Self>().0) > 1
     }
 }
@@ -112,6 +116,8 @@ pub struct Start {
     pub settings: Reading,
     pub accents: Accents,
     pub pointer: Pointer,
+    /// The windows of before the update, if this is the first start after one.
+    pub reopened: Option<Vec<Reopened>>,
 }
 
 /// Prepares the program and opens its first windows.
@@ -124,6 +130,7 @@ pub fn start(start: Start, cx: &mut App) {
         settings,
         accents,
         pointer,
+        reopened,
     } = start;
     init(
         Language::for_windows(&leview_win::locale::display_languages()),
@@ -133,13 +140,17 @@ pub fn start(start: Start, cx: &mut App) {
     accents.follow(cx);
     Numbers::start(cx);
     cx.set_global(pointer);
-    cx.set_global(DefaultApp::new(Tools::windows()));
+    // The settings of Windows are about the Leview of the user, not about a trial.
+    if !IS_TRIAL {
+        cx.set_global(DefaultApp::new(Tools::windows()));
+    }
     cx.set_global(InfoTools::windows());
     cx.set_global(FileTools::windows());
     cx.set_global(SaveTools::windows());
     cx.set_global(PrintTools::windows());
     cx.set_global(ControlTools::windows());
     cx.set_global(VideoHistory::of_user());
+    cx.set_global(Updates::of_user());
     cx.on_app_quit(|cx| {
         media::remember_videos(cx);
         VideoHistory::of(cx).flush();
@@ -147,7 +158,11 @@ pub fn start(start: Start, cx: &mut App) {
         async {}
     })
     .detach();
-    open_files(files, origin, cx);
+    update::start(reopened.is_some(), cx);
+    match reopened {
+        Some(windows) if !windows.is_empty() => open_again(windows, cx),
+        _ => open_files(files, origin, cx),
+    }
     end_after_the_last_window(cx);
     if let Some(handed) = handed {
         receive(handed, cx);
@@ -155,6 +170,27 @@ pub fn start(start: Start, cx: &mut App) {
     if let Some(activation) = activation {
         activation.follow(cx);
     }
+}
+
+/// Opens the windows of before an update, the one that was in front the last one.
+pub fn open_again(windows: Vec<Reopened>, cx: &mut App) {
+    for window in windows {
+        match window.kind {
+            Kind::Settings => settings::open_again(&window, cx),
+            Kind::Media | Kind::Music => MediaWindow::open_again(window, cx),
+        }
+    }
+}
+
+/// How to open a window again, if it is of those that come back.
+pub fn as_it_is(window: AnyWindowHandle, cx: &mut App) -> Option<Reopened> {
+    if let Some(media) = window.downcast::<MediaWindow>() {
+        let was = media.update(cx, |media, window, cx| media.as_it_is(window, cx));
+        return was.ok();
+    }
+    let settings = window.downcast::<SettingsWindow>()?;
+    let was = settings.update(cx, |settings, window, _| settings.as_it_is(window));
+    was.ok()
 }
 
 fn end_after_the_last_window(cx: &mut App) {
@@ -195,7 +231,8 @@ fn end_when_idle(cx: &mut App) -> bool {
     true
 }
 
-fn end(cx: &mut App) {
+/// Ends the program with everything in it.
+pub fn end(cx: &mut App) {
     cx.set_global(Ending);
     cx.quit();
 }
@@ -210,7 +247,9 @@ fn receive(mut handed: UnboundedReceiver<Handed>, cx: &mut App) {
         }) = handed.recv().await
         {
             let accepted = cx.update(|cx| {
-                let accepted = !cx.has_global::<Ending>() && Instant::now() < until;
+                // One that comes when the windows to open again are written down would not come back with them.
+                let is_ending = cx.has_global::<Ending>() || Updates::is_leaving(cx);
+                let accepted = !is_ending && Instant::now() < until;
                 if accepted {
                     Activation::hold(cx);
                     open(paths, Origin::Outside, cx);
@@ -246,6 +285,7 @@ pub fn init(language: Language, cx: &mut App) {
     cx.set_global(VideoHistory::default());
     cx.set_global(Preferences::default());
     cx.set_global(Numbers::default());
+    cx.set_global(Updates::default());
     cx.set_global(DefaultApp::default());
     cx.set_global(Pointer::new(|| {}));
     cx.set_global(RingPlace::default());
@@ -396,6 +436,7 @@ mod tests {
     use super::*;
     use crate::opening::testing::{Fakes, use_fake_files};
     use crate::ui::testing::{announced, assert_announced, focused, press};
+    use crate::update::testing::use_fake_updates;
 
     #[gpui::test]
     fn files_that_come_too_late_are_left_to_the_process_that_brought_them(cx: &mut TestAppContext) {
@@ -424,6 +465,47 @@ mod tests {
         // The last window has closed, so this process is going away.
         cx.update(|cx| cx.set_global(Ending));
         assert_eq!(hand(Instant::now() + minute, cx), (false, 1));
+    }
+
+    /// Once the windows to open again are written down, the process that brought a file opens it itself. If the installer does
+    /// not start, everything is as before.
+    #[gpui::test]
+    fn files_that_come_when_an_update_begins_are_left_to_who_brought_them(cx: &mut TestAppContext) {
+        let (sender, handed) = unbounded();
+        let updates = cx.update(|cx| {
+            init(Language::English, cx);
+            use_fake_files(cx);
+            let updates = use_fake_updates(cx);
+            MediaWindow::open(None, false, cx);
+            update::check(true, cx);
+            receive(handed, cx);
+            updates
+        });
+        updates.borrow_mut().answer(Ok("99.0.0"));
+        cx.run_until_parked();
+        let hand = |cx: &mut TestAppContext| {
+            let (opened, answer) = mpsc::channel();
+            let handed = Handed {
+                paths: vec![PathBuf::from(r"C:\1x1.png")],
+                until: Instant::now() + Duration::from_secs(60),
+                opened,
+            };
+            sender.unbounded_send(handed).unwrap();
+            cx.run_until_parked();
+            answer.try_recv().unwrap()
+        };
+        updates.borrow_mut().hold = true;
+        updates.borrow_mut().start = Err(update::Trouble::NotInstalled);
+        let window = cx.windows()[0];
+        cx.update(|cx| update::accept(window, cx));
+        updates.borrow_mut().end(None);
+        cx.run_until_parked();
+        assert_eq!(updates.borrow().installed.len(), 1);
+        assert!(!hand(cx));
+        assert_eq!(cx.windows().len(), 1);
+        updates.borrow_mut().start_now();
+        cx.run_until_parked();
+        assert!(hand(cx));
     }
 
     #[gpui::test]

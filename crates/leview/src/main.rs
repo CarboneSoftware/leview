@@ -21,6 +21,7 @@ mod print;
 mod printing;
 mod saving;
 mod ui;
+mod update;
 mod viewer;
 mod windows;
 mod workers;
@@ -33,6 +34,7 @@ use std::{env, io, path};
 use gpui::{Application, Platform, QuitMode};
 use gpui_platform_windows::WindowsPlatform;
 use leview_core::ipc::{OpenRequest, WidePath};
+use leview_core::reopen::{self, Reopened};
 use leview_core::{Error, trace};
 use leview_media::Plays;
 use leview_win::activation::EMBEDDING_ARGUMENT;
@@ -48,12 +50,14 @@ use crate::appearance::Accents;
 use crate::i18n::{Language, Texts};
 use crate::opening::Opening;
 use crate::player::Pointer;
-use crate::preferences::{DATA_FOLDER, Reading, data_folder};
+use crate::preferences::{IS_TRIAL, Reading, data_folder, own_folder, sandbox};
 use crate::windows::media::first_stage;
 
 /// What the installer asks for before and after it copies the program.
 const REGISTER_ARGUMENT: &str = "--register";
 const UNREGISTER_ARGUMENT: &str = "--unregister";
+/// What it starts Leview with after an update, to open again the windows that there were.
+const AFTER_UPDATE_ARGUMENT: &str = "--after-update";
 
 fn main() -> anyhow::Result<()> {
     // Before anything that could load a library.
@@ -61,13 +65,24 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
         [first, kind, trace @ ..] if first == WORKER_ARGUMENT => work(kind, trace.first()),
+        [only] if IS_TRIAL && is_for_windows(only) => {
+            Err(anyhow::anyhow!("Windows knows nothing of a trial"))
+        }
         [only] if only == REGISTER_ARGUMENT => register(),
         [only] if only == UNREGISTER_ARGUMENT => unregister(),
         [only] if only.eq_ignore_ascii_case(EMBEDDING_ARGUMENT) => embedded(),
-        _ => show(args.into_iter().map(PathBuf::from).collect(), None),
+        [only] if only == AFTER_UPDATE_ARGUMENT => show_again(),
+        _ => show(args.into_iter().map(PathBuf::from).collect(), None, None),
     };
     trace::flush();
     result
+}
+
+/// Whether an argument is of those that change or use what Windows knows of the Leview of the user.
+fn is_for_windows(argument: &OsString) -> bool {
+    argument == REGISTER_ARGUMENT
+        || argument == UNREGISTER_ARGUMENT
+        || argument.eq_ignore_ascii_case(EMBEDDING_ARGUMENT)
 }
 
 /// A worker process, which has no window. Those in the sandbox get the file of their events already open, by the number
@@ -121,8 +136,12 @@ fn media_library() -> io::Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name(leview_media::LIBRARY))
 }
 
-/// Tells Windows what Leview opens.
+/// Tells Windows what Leview opens, and lets the workers of the images run this program. That permission goes away with the
+/// file that an update replaces, and without it the first image would take longer.
 fn register() -> anyhow::Result<()> {
+    if let Err(error) = sandbox().prepare(&env::current_exe()?) {
+        trace::failure("sandbox_failed", &error);
+    }
     let texts = Texts::new(Language::for_windows(&locale::display_languages()));
     let description = texts.text("application-description");
     registration::register(&env::current_exe()?, &description)?;
@@ -140,7 +159,12 @@ fn unregister() -> anyhow::Result<()> {
 fn begin_interface() {
     trace::init("ui");
     trace::event("process_start");
-    match identity::assume() {
+    let id = if IS_TRIAL {
+        identity::TRIAL_ID
+    } else {
+        identity::ID
+    };
+    match identity::assume(id) {
         Ok(()) => trace::event("identified"),
         // Windows works out a name by itself, and Leview works the same.
         Err(error) => trace::failure("identity_failed", &error),
@@ -152,7 +176,7 @@ fn embedded() -> anyhow::Result<()> {
     begin_interface();
     let mut activation = Activation::start()?;
     match activation.first() {
-        Some(paths) => show(paths, Some(activation)),
+        Some(paths) => show(paths, Some(activation), None),
         None => {
             trace::event("nothing_to_open");
             Ok(())
@@ -160,9 +184,27 @@ fn embedded() -> anyhow::Result<()> {
     }
 }
 
+/// The installer has ended. The windows of before come back, also if it did not do its work.
+fn show_again() -> anyhow::Result<()> {
+    let list = data_folder().map(|folder| folder.join(reopen::FILE));
+    let reopened = list.map(|list| reopen::take(&list)).transpose();
+    let reopened = reopened.unwrap_or_else(|error| {
+        trace::failure("reopen_failed", &error);
+        None
+    });
+    let reopened = reopened.unwrap_or_default();
+    // For another process of Leview, if the user has already opened one.
+    let files = reopened.iter().flat_map(|window| window.files.clone());
+    show(files.collect(), None, Some(reopened))
+}
+
 /// The process with the windows, or one that hands its files to it. `activation` brings the files that come from
-/// File Explorer, if it is what started this process.
-fn show(paths: Vec<PathBuf>, mut activation: Option<Activation>) -> anyhow::Result<()> {
+/// File Explorer, if it is what started this process. After an update, `reopened` has the windows that there were.
+fn show(
+    paths: Vec<PathBuf>,
+    mut activation: Option<Activation>,
+    reopened: Option<Vec<Reopened>>,
+) -> anyhow::Result<()> {
     let origin = if activation.is_some() {
         Origin::Outside
     } else {
@@ -192,7 +234,7 @@ fn show(paths: Vec<PathBuf>, mut activation: Option<Activation>) -> anyhow::Resu
         }
     };
     // One with a data folder of its own, such as those of the tests, leaves the files of the user alone.
-    if activation.is_none() && env::var_os(DATA_FOLDER).is_none() {
+    if activation.is_none() && own_folder().is_none() {
         activation = Activation::start()
             .inspect_err(|error| trace::failure("activation_failed", error))
             .ok();
@@ -204,6 +246,10 @@ fn show(paths: Vec<PathBuf>, mut activation: Option<Activation>) -> anyhow::Resu
     let settings = Reading::start();
     let accents = Accents::start();
     let mut files = Vec::new();
+    // Those of the windows that come back are opened with them.
+    if reopened.is_some() {
+        paths.clear();
+    }
     if !paths.is_empty()
         && let Some(screen) = main_screen()
     {
@@ -223,6 +269,7 @@ fn show(paths: Vec<PathBuf>, mut activation: Option<Activation>) -> anyhow::Resu
         settings,
         accents,
         pointer: Pointer::new(move || pointer.hide_cursor_until_mouse_moves()),
+        reopened,
     };
     Application::with_platform(platform)
         .with_assets(assets::Assets)
@@ -233,12 +280,11 @@ fn show(paths: Vec<PathBuf>, mut activation: Option<Activation>) -> anyhow::Resu
 }
 
 fn claim(paths: &[PathBuf]) -> io::Result<Instance> {
-    let data_folder = env::var_os(DATA_FOLDER).map(PathBuf::from);
     let request = OpenRequest {
         open: paths
             .iter()
             .map(|path| WidePath::from(path.as_path()))
             .collect(),
     };
-    instance::claim(&instance::name(data_folder.as_deref())?, &request)
+    instance::claim(&instance::name(own_folder().as_deref())?, &request)
 }

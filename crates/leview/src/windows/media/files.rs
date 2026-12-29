@@ -8,6 +8,7 @@ use leview_core::ErrorKind;
 use leview_core::sequence;
 
 use super::edit::Editing;
+use super::update::Updating;
 use super::{APP_NAME, CopyFile, DeleteFile, MediaWindow, ShowInFolder, View};
 use crate::app::Underway;
 use crate::file_actions::{Fate, FileTools, Judged, Outcome, Reason};
@@ -49,7 +50,7 @@ impl Deletion {
 
 impl MediaWindow {
     /// Says what happened with a file, instead of what was said before.
-    pub(super) fn say(&self, said: Option<Said>, cx: &mut Context<Self>) {
+    pub fn say(&self, said: Option<Said>, cx: &mut Context<Self>) {
         self.notice.update(cx, |notice, cx| notice.say(said, cx));
     }
 
@@ -430,13 +431,15 @@ impl MediaWindow {
     }
 
     pub(super) fn dialog_focus(&self) -> Option<&FocusHandle> {
-        let question = self.question.as_ref().map(|question| &question.focus);
+        let updating = self.updating.as_ref().and_then(Updating::focus);
+        let question = || self.question.as_ref().map(|question| &question.focus);
         let saving = || self.saving.as_ref().map(|saving| &saving.focus);
         let printing = || self.printing.as_ref().map(|printing| &printing.focus);
         let leaving = || self.editing.as_ref().and_then(Editing::question_focus);
         let deletion = || self.deletion.as_ref().and_then(Deletion::focus);
         let offer = || self.offer.as_ref().map(|offer| &offer.focus);
-        question
+        updating
+            .or_else(question)
             .or_else(saving)
             .or_else(printing)
             .or_else(leaving)

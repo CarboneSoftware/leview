@@ -1128,6 +1128,19 @@ impl SaveDialog {
         }
     }
 
+    /// Whether a file is being written, or is about to be.
+    pub fn is_working(&self) -> bool {
+        matches!(self.stage, Stage::Looking | Stage::Saving { .. })
+    }
+
+    /// Whether it says that something went wrong.
+    pub fn has_failed(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Failed { .. } | Stage::Changed | Stage::Aside { .. }
+        )
+    }
+
     /// Whether the window can close. If not, the user is asked.
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Stage::Saving {

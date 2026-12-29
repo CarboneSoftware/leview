@@ -256,6 +256,22 @@ fn about_has_the_maker_and_the_licences() {
         text("about-maker"),
         expected("Hecho por Servaltek", "Made by Servaltek")
     );
+    // It may be out of view, where a press does nothing. The keyboard brings it into view.
+    settings.set_focus().unwrap();
+    let is_there = (0..40).any(|_| {
+        leview.press("{Tab}").unwrap();
+        let focused = leview.focused().unwrap();
+        focused.get_automation_id().unwrap() == "about-licences"
+    });
+    assert!(is_there);
+    let whole = settings.get_bounding_rectangle().unwrap();
+    leview
+        .wait_for("the licences button in view", || {
+            let button = leview.find_in(&settings, "about-licences").ok()?;
+            let bottom = button.get_bounding_rectangle().ok()?.get_bottom();
+            (bottom <= whole.get_bottom()).then_some(())
+        })
+        .unwrap();
     invoke(&leview, &settings, "about-licences");
     let mpv = leview.find_in(&settings, "licence-libmpv-0.42.0").unwrap();
     let is_shown = |text: &str| {

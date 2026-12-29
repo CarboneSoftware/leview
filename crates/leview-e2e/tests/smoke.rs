@@ -36,7 +36,7 @@ fn the_start_screen_opens_and_nothing_remains_after_closing_it() {
     assert!(leview.wait_for_exit().unwrap().success());
     assert_eq!(
         leview.events().unwrap(),
-        ["process_start", "window_visible"]
+        ["process_start", "identified", "window_visible"]
     );
 }
 

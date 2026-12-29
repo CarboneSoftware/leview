@@ -24,7 +24,7 @@ use crate::windows::MIN_SIZE;
 
 pub(super) struct Editor<'a> {
     images: Shared,
-    saver: Arc<Mutex<FakeSaver>>,
+    pub(super) saver: Arc<Mutex<FakeSaver>>,
     media: Entity<MediaWindow>,
     pub(super) cx: &'a mut VisualTestContext,
 }
@@ -83,6 +83,31 @@ pub(super) fn edit(cx: &mut TestAppContext) -> Editor<'_> {
 }
 
 impl Editor<'_> {
+    /// Another window of the same program, which is being edited too.
+    pub(super) fn another(&mut self) -> Editor<'static> {
+        let path = PathBuf::from(r"C:\Fotos").join(PHOTOS[1]);
+        let before = self.cx.windows();
+        self.cx
+            .update(|_, cx| MediaWindow::open(Some(path.into()), false, cx));
+        self.cx.run_until_parked();
+        let mut windows = self.cx.windows().into_iter();
+        let window = windows.find(|window| !before.contains(window)).unwrap();
+        let media = window.downcast::<MediaWindow>().unwrap();
+        let media = self.cx.update(|_, cx| media.entity(cx)).unwrap();
+        let cx = VisualTestContext::from_window(window, self.cx).into_mut();
+        cx.simulate_accessibility_activation();
+        let mut editor = Editor {
+            images: self.images.clone(),
+            saver: self.saver.clone(),
+            media,
+            cx,
+        };
+        editor.resize(WIDE);
+        editor.press("e");
+        assert!(editor.is_editing());
+        editor
+    }
+
     pub(super) fn resize(&mut self, [width, height]: [f32; 2]) {
         self.cx.simulate_resize(size(px(width), px(height)));
         self.cx.run_until_parked();

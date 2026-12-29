@@ -3,6 +3,8 @@
 //! The tests open real windows, so they run one at a time and with nobody using the computer:
 //! `cargo test -p leview-e2e -- --test-threads=1`.
 
+pub mod updates;
+
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -14,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
 
 use anyhow::{Context, anyhow, bail};
-use leview_win::process::children;
+use leview_win::process::{children, is_running};
 use leview_win::sandbox::Trial;
 use leview_win::window::{front_program, main_screen};
 use serde_json::Value;
@@ -28,9 +30,13 @@ use uiautomation::types::{ControlType, Point, Rect, TreeScope, UIProperty, Windo
 use uiautomation::variants::Variant;
 use uiautomation::{UIAutomation, UIElement};
 
+use crate::updates::{ADDRESS, InstalledTrial, KEY, UpdateServer};
+
 /// Longest wait for something that has to happen.
 const TIMEOUT: Duration = Duration::from_secs(20);
 const INTERVAL: Duration = Duration::from_millis(50);
+/// Longest wait for an update, which copies some hundred megabytes and may wait for the end of Leview first.
+const INSTALLATION: Duration = Duration::from_secs(180);
 /// The variable with the program to test, if it is not the one of this source.
 const PROGRAM: &str = "LEVIEW_E2E_EXE";
 
@@ -44,6 +50,8 @@ const PRINTED: &str = "printed";
 /// A running Leview with a data folder of its own. Its process always ends with this value.
 pub struct Leview {
     process: Child,
+    /// The one that has the windows after an update, which the installer has started.
+    next: Option<u32>,
     exe: PathBuf,
     /// Without one if it is an installed Leview.
     _trial: Option<Trial>,
@@ -83,6 +91,28 @@ impl Leview {
         Self::start_program(optimised_executable()?, args, SILENT, None)
     }
 
+    /// The trial of the updates that is installed, which asks this server for them.
+    pub fn start_installed<A: AsRef<OsStr>>(
+        installed: &InstalledTrial,
+        args: &[A],
+        server: &UpdateServer,
+    ) -> anyhow::Result<Self> {
+        let server = [(ADDRESS, &*server.address), (KEY, &*server.key)];
+        Self::launch(installed.program(), None, args, SILENT, None, &server)
+    }
+
+    /// A debug build of this source that asks this server for the updates, without installing anything.
+    pub fn start_for_updates<A: AsRef<OsStr>>(
+        args: &[A],
+        settings: &str,
+        server: &UpdateServer,
+    ) -> anyhow::Result<Self> {
+        let trial = Trial::of(&build(&["--features", "e2e"])?)?;
+        let exe = trial.program().to_owned();
+        let server = [(ADDRESS, &*server.address), (KEY, &*server.key)];
+        Self::launch(exe, Some(trial), args, settings, None, &server)
+    }
+
     fn start_program<A: AsRef<OsStr>>(
         exe: PathBuf,
         args: &[A],
@@ -97,6 +127,17 @@ impl Leview {
         let exe = trial
             .as_ref()
             .map_or(exe, |trial| trial.program().to_owned());
+        Self::launch(exe, trial, args, settings, printers, &[])
+    }
+
+    fn launch<A: AsRef<OsStr>>(
+        exe: PathBuf,
+        trial: Option<Trial>,
+        args: &[A],
+        settings: &str,
+        printers: Option<&str>,
+        more: &[(&str, &str)],
+    ) -> anyhow::Result<Self> {
         let folder = new_folder()?;
         fs::create_dir_all(folder.join("data"))?;
         fs::create_dir_all(folder.join(PRINTED))?;
@@ -109,10 +150,12 @@ impl Leview {
             .env("LEVIEW_DATA_DIR", folder.join("data"))
             .env("LEVIEW_TRACE", folder.join("trace.jsonl"))
             .env("LEVIEW_TRIAL_PRINTER", printers)
+            .envs(more.iter().copied())
             .spawn()
             .with_context(|| format!("{} cannot start", exe.display()))?;
         let leview = Self {
             process,
+            next: None,
             exe,
             _trial: trial,
             folder,
@@ -207,14 +250,47 @@ impl Leview {
 
     /// The process that has the windows.
     pub fn process(&self) -> u32 {
-        self.process.id()
+        self.next.unwrap_or_else(|| self.process.id())
+    }
+
+    /// Waits until the installer has ended and has opened Leview again, which has the same data folder. From here on, this is
+    /// that one.
+    pub fn follow_update(&mut self) -> anyhow::Result<()> {
+        let before = self.process();
+        let start = Instant::now();
+        while start.elapsed() < INSTALLATION {
+            let started = self.interfaces().unwrap_or_default();
+            if let Some(next) = started.into_iter().rfind(|process| *process != before) {
+                self.next = Some(next);
+                if is_running(before) {
+                    bail!("the Leview of before goes on");
+                }
+                self.window()?;
+                return Ok(());
+            }
+            sleep(INTERVAL);
+        }
+        Err(self.missing("Leview after the update"))
+    }
+
+    /// The processes with windows that have written their events here, in order.
+    fn interfaces(&self) -> io::Result<Vec<u32>> {
+        let trace = self.trace()?;
+        let events = trace
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+        let starts =
+            events.filter(|event| event["event"] == "process_start" && event["process"] == "ui");
+        Ok(starts
+            .filter_map(|event| event["pid"].as_u64()?.try_into().ok())
+            .collect())
     }
 
     /// The process whose window the printer has opened to ask something, once it is in front.
     pub fn asking_printer(&self) -> anyhow::Result<u32> {
         self.wait_for("the window of the printer", || {
             let (_, process) = front_program()?;
-            let workers = children(self.process.id()).ok()?;
+            let workers = children(self.process()).ok()?;
             workers.contains(&process).then_some(process)
         })
     }
@@ -224,7 +300,7 @@ impl Leview {
     fn windows(&self) -> anyhow::Result<UICondition> {
         let process = self.automation.create_property_condition(
             UIProperty::ProcessId,
-            Variant::from(i32::try_from(self.process.id())?),
+            Variant::from(i32::try_from(self.process())?),
             None,
         )?;
         let window = self.automation.create_property_condition(
@@ -357,7 +433,7 @@ impl Leview {
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("wheel.ps1"))
             // PowerShell would take a negative number for the name of a parameter.
             .args([
-                self.process.id().to_string(),
+                self.process().to_string(),
                 notches.unsigned_abs().to_string(),
                 if notches < 0 { "towards" } else { "away" }.to_owned(),
             ])
@@ -386,7 +462,7 @@ impl Leview {
     /// Watches how loud the sound is that the processes that this Leview has now give to Windows, until the end of
     /// what it returns. It needs a sound device, and a volume above 0, which can be very low.
     pub fn listen(&self) -> anyhow::Result<Listener> {
-        let listener = Listener::start(&children(self.process.id())?)?;
+        let listener = Listener::start(&children(self.process())?)?;
         self.wait_for("the level of the sound", || {
             (!listener.levels().is_empty()).then_some(())
         })?;
@@ -415,7 +491,7 @@ impl Leview {
             .element_from_point(point)?
             .get_process_id()?;
         // The picture of a video is a window of its worker, inside the one of Leview.
-        if under != self.process.id() && !children(self.process.id())?.contains(&under) {
+        if under != self.process() && !children(self.process())?.contains(&under) {
             bail!("another program covers {id}");
         }
         Ok(())
@@ -443,7 +519,7 @@ impl Leview {
         let output = Command::new("powershell.exe")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("keys.ps1"))
-            .args([&self.process.id().to_string(), arrow, &times.to_string()])
+            .args([&self.process().to_string(), arrow, &times.to_string()])
             .arg("-Shift")
             .args(is_held.then_some("-Held"))
             .output()?;
@@ -460,7 +536,7 @@ impl Leview {
     /// The control that has the keyboard, which must be of this Leview.
     pub fn focused(&self) -> anyhow::Result<UIElement> {
         let focused = self.automation.get_focused_element()?;
-        if focused.get_process_id()? != self.process.id() {
+        if focused.get_process_id()? != self.process() {
             bail!("another program has the keyboard: {}", in_front());
         }
         Ok(focused)
@@ -713,7 +789,12 @@ impl Leview {
         Ok(self.window()?.get_pattern::<UIWindowPattern>()?.close()?)
     }
 
-    /// Waits until the process ends by itself.
+    /// The folder of this test, with the data of Leview in `data`.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Waits until the process ends by itself. After an update, see [`Self::follow_update`], it is that of before.
     pub fn wait_for_exit(&mut self) -> anyhow::Result<ExitStatus> {
         let ended = poll(|| self.process.try_wait().ok().flatten());
         ended.ok_or_else(|| self.missing("the end of leview.exe"))
@@ -734,7 +815,7 @@ impl Leview {
         anyhow!(
             "{what} did not appear in {} s\nPointer: {pointer}\nIn front: {front}\nThis Leview: process {}\nEvents:\n{}",
             TIMEOUT.as_secs(),
-            self.process.id(),
+            self.process(),
             self.trace().unwrap_or_else(|error| error.to_string())
         )
     }
@@ -778,6 +859,15 @@ impl Leview {
 
 impl Drop for Leview {
     fn drop(&mut self) {
+        if let Some(next) = self.next.filter(|next| is_running(*next)) {
+            // It is not a child of this process, so it is told by its number.
+            let _ = self.close();
+            if poll(|| (!is_running(next)).then_some(())).is_none() {
+                let _ = Command::new("taskkill.exe")
+                    .args(["/F", "/T", "/PID", &next.to_string()])
+                    .output();
+            }
+        }
         // Both fail if the process has already ended, which is the good case.
         let _ = self.process.kill();
         let _ = self.process.wait();

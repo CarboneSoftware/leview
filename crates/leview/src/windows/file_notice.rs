@@ -14,6 +14,7 @@ use crate::print::text_of;
 use crate::ui::button::Button;
 use crate::ui::icon::Icon;
 use crate::ui::notice::Notice;
+use crate::update::{self, Trouble};
 use crate::viewer::file_error::file_name;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +51,8 @@ pub enum Said {
         name: SharedString,
         reason: Reason,
     },
+    /// The new version is not installed, and this one goes on working.
+    NotUpdated(Trouble),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,28 +65,65 @@ pub enum Action {
     Frame,
 }
 
+impl Said {
+    /// Whether something went wrong with a file of the user or with what was done with it.
+    fn is_trouble(&self) -> bool {
+        match self {
+            Self::NotDrawn | Self::Exposed(..) | Self::NotPrinted(..) | Self::Failed { .. } => true,
+            Self::Saved(old)
+            | Self::SavedBefore(old)
+            | Self::Replaced(_, old)
+            | Self::FrameSaved(_, old) => old.is_some(),
+            Self::Copied { .. }
+            | Self::Deleted(..)
+            | Self::NotEditable
+            | Self::NotSaved
+            | Self::Printed(_)
+            | Self::NotUpdated(_) => false,
+        }
+    }
+}
+
 #[derive(Default)]
-pub struct FileNotice(Option<Said>);
+pub struct FileNotice {
+    said: Option<Said>,
+    /// It is from after the last time that the user wanted to update Leview.
+    is_new: bool,
+}
 
 impl FileNotice {
     /// Says something instead of what it said, or nothing any more.
     pub fn say(&mut self, said: Option<Said>, cx: &mut Context<Self>) {
-        if self.0 != said {
-            self.0 = said;
+        self.is_new = true;
+        if self.said != said {
+            self.said = said;
             cx.notify();
         }
     }
 
     /// Says no more something that is not so any more. If it says something else, that stays.
     pub fn take_back(&mut self, said: &Said, cx: &mut Context<Self>) {
-        if self.0.as_ref() == Some(said) {
+        if self.said.as_ref() == Some(said) {
             self.say(None, cx);
         }
     }
 
+    /// The user wants to update Leview. It says no more why there was no update, and the rest was there to be seen.
+    pub fn begin_update(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.said, Some(Said::NotUpdated(_))) {
+            self.say(None, cx);
+        }
+        self.is_new = false;
+    }
+
+    /// Whether something has gone wrong since then, and is still said.
+    pub fn has_new_trouble(&self) -> bool {
+        self.is_new && self.said.as_ref().is_some_and(Said::is_trouble)
+    }
+
     /// The image that the notice is about, if it is a frame of a video.
     pub fn saved_frame(&self) -> Option<&Path> {
-        match &self.0 {
+        match &self.said {
             Some(Said::FrameSaved(path, _)) => Some(path),
             _ => None,
         }
@@ -92,7 +132,7 @@ impl FileNotice {
     fn notice(&self, cx: &mut Context<Self>) -> Option<Notice> {
         // The control that had the focus goes away, and the view takes it.
         let dismiss = cx.listener(|this, _: &ClickEvent, _, cx| this.say(None, cx));
-        let notice = match self.0.as_ref()? {
+        let notice = match self.said.as_ref()? {
             Said::Copied { is_picture } => {
                 let text = if *is_picture {
                     "picture-copied"
@@ -170,6 +210,11 @@ impl FileNotice {
                 };
                 let text = format!("{} {}", with_name(text, name, cx), t(cx, reason.text()));
                 Notice::warning(text.into(), dismiss, cx)
+            }
+            Said::NotUpdated(trouble) => {
+                let again = Button::new("update-again", t(cx, "update-again"))
+                    .on_click(|_, window, cx| update::accept(window.window_handle(), cx));
+                Notice::warning(t(cx, trouble.text()), dismiss, cx).action(again)
             }
         };
         Some(notice.named("file-notice", "file-notice-dismiss"))

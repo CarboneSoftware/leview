@@ -11,10 +11,12 @@ use gpui::{
     AnyElement, App, AppContext, Context, DispatchPhase, Div, DragMoveEvent, Empty, Entity,
     ExternalPaths, FileDropEvent, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
     MouseUpEvent, ParentElement, PathPromptOptions, Render, SharedString, Size, Styled,
-    Subscription, Task, Window, WindowBackgroundAppearance, canvas, div, prelude::FluentBuilder,
+    Subscription, Task, Window, WindowBackgroundAppearance, WindowOptions, canvas, div,
+    prelude::FluentBuilder,
 };
 use leview_core::formats::{Family, family_of_name};
 use leview_core::open_plan::OpenPlan;
+use leview_core::queue::Queue;
 use leview_core::sequence::{self, FolderSequence};
 use leview_core::{Error, ErrorKind, picture, trace};
 use leview_win::window::Screen;
@@ -43,6 +45,7 @@ use crate::ui::icon::Icon;
 use crate::ui::menu::{MENU, MenuButton};
 use crate::ui::notice::notices;
 use crate::ui::tokens::size as sizes;
+use crate::update::{self as updates, notice};
 use crate::viewer::file_error::{file_error, file_name};
 use crate::viewer::image::{ImageSource, ImageView, LOADING_DELAY, loading, whole_stage};
 use crate::workers::{Opened, Pending};
@@ -54,12 +57,14 @@ mod frame;
 mod print;
 mod save;
 mod trim;
+mod update;
 
 use controls::WindowControls;
 use edit::{Editing, Intent};
 use files::Deletion;
 use print::Printing;
 use save::Saving;
+use update::Updating;
 
 pub use frame::remember_videos;
 
@@ -182,6 +187,8 @@ struct OpenFile {
     folder: Option<FolderSequence>,
     /// The songs that were opened together with it.
     songs: Vec<PathBuf>,
+    /// The queue that they had, if they come back after an update.
+    queue: Option<Queue>,
     reading: Option<Task<()>>,
     /// The next file is on its way. Until it takes long, the one before it stays on screen.
     change: Option<Change>,
@@ -254,16 +261,31 @@ pub struct MediaWindow {
     info: Option<(Entity<InfoPanel>, Subscription)>,
     /// What Windows shows of what plays here, from the first time that something does.
     controls: Option<WindowControls>,
+    /// What there is to do here before Leview can end to be updated.
+    updating: Option<Updating>,
 }
 
 impl MediaWindow {
     /// Opens a new window with a file, or with the start screen. `from_outside` if the user is in another
     /// program, whose windows would cover it.
     pub fn open(file: Option<Opening>, from_outside: bool, cx: &mut App) {
-        let first_size = match &file {
+        let size = Self::first_size(file.as_ref());
+        Self::open_file(
+            file,
+            from_outside,
+            window_options(size, APP_NAME.into(), cx),
+            cx,
+        );
+    }
+
+    fn first_size(file: Option<&Opening>) -> Size<f32> {
+        match file {
             Some(file) if !file.is_song() => MEDIA_SIZE,
             _ => START_SIZE,
-        };
+        }
+    }
+
+    fn open_file(file: Option<Opening>, from_outside: bool, options: WindowOptions, cx: &mut App) {
         let show = move |media: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             if from_outside {
                 bring_to_front(window);
@@ -273,7 +295,7 @@ impl MediaWindow {
                 None => media.consider_offer(window, cx),
             }
         };
-        Self::open_with(first_size, show, cx);
+        Self::open_as(options, show, cx);
     }
 
     /// Opens a new window, which `init` prepares before it is seen.
@@ -282,7 +304,14 @@ impl MediaWindow {
         init: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut App,
     ) {
-        let options = window_options(first_size, APP_NAME.into(), cx);
+        Self::open_as(window_options(first_size, APP_NAME.into(), cx), init, cx);
+    }
+
+    fn open_as(
+        options: WindowOptions,
+        init: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut App,
+    ) {
         let opening = cx.open_window(options, move |window, cx| {
             // The first frame is on screen when the second one starts.
             window.on_next_frame(|window, _| {
@@ -291,6 +320,10 @@ impl MediaWindow {
             cx.new(|cx| {
                 let mut media = Self::new(window, cx);
                 init(&mut media, window, cx);
+                // It opens again after the update. If it has something to answer, it is asked for first.
+                if updates::is_installing(cx) && media.question.is_none() {
+                    media.wait_for_update(window, cx);
+                }
                 media
             })
         });
@@ -368,6 +401,7 @@ impl MediaWindow {
             resuming: None,
             info: None,
             controls: None,
+            updating: None,
         }
     }
 
@@ -398,7 +432,10 @@ impl MediaWindow {
 
     /// Whether a file can be shown in it, and nobody is asking anything in it.
     pub fn is_start_screen(&self) -> bool {
-        self.file.is_none() && self.question.is_none() && self.offer.is_none()
+        self.file.is_none()
+            && self.question.is_none()
+            && self.offer.is_none()
+            && self.updating.is_none()
     }
 
     /// Asks whether to open all these windows.
@@ -419,6 +456,8 @@ impl MediaWindow {
         let Some(Question { plan, .. }) = self.question.take() else {
             return;
         };
+        // An update may have been waiting for this. The window is a start screen again.
+        self.updating = None;
         let focus = self.right_focus(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -551,6 +590,9 @@ impl MediaWindow {
     }
 
     fn dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(updating) = self.updating_dialog(cx) {
+            return Some(updating.into_any_element());
+        }
         if self.question.is_none() {
             if let Some(saving) = &self.saving {
                 return Some(saving.dialog.clone().into_any_element());
@@ -592,7 +634,13 @@ impl MediaWindow {
 
     /// Shows a file in this window, instead of the start screen.
     pub fn show(&mut self, file: Opening, window: &mut Window, cx: &mut Context<Self>) {
-        let Opening { path, early, songs } = file;
+        let Opening {
+            path,
+            early,
+            songs,
+            back,
+        } = file;
+        let (place, queue) = back.map(|back| (back.place, back.queue)).unzip();
         self.editing = None;
         self.say(None, cx);
         // The control that had the focus is gone.
@@ -603,12 +651,14 @@ impl MediaWindow {
             view: View::Opening,
             folder: None,
             songs,
+            queue: queue.flatten(),
             reading: None,
             change: None,
             steps: 0,
         });
         self.follow_name(window);
         self.begin_change(window, cx);
+        self.resuming = place;
         self.load(early, window, cx);
         self.read_folder(window, cx);
         cx.notify();
@@ -715,7 +765,7 @@ impl MediaWindow {
         if self
             .file
             .as_ref()
-            .is_some_and(|file| !file.songs.is_empty())
+            .is_some_and(|file| !file.songs.is_empty() || file.queue.is_some())
         {
             let (worker, news, refused) = match source {
                 Ok(Source::Music(worker, news, refused)) => {
@@ -726,7 +776,7 @@ impl MediaWindow {
                     (worker, news, other.err())
                 }
             };
-            return self.play_songs(worker, news, refused, window, cx);
+            return self.play_songs((worker, news), refused, place, window, cx);
         }
         match source {
             Ok(Source::Image(images, opened)) => {
@@ -777,7 +827,7 @@ impl MediaWindow {
                 self.changed(window, cx);
             }
             Ok(Source::Music(worker, news, refused)) => {
-                self.play_songs(worker, news, refused, window, cx);
+                self.play_songs((worker, news), refused, place, window, cx);
             }
             Err(error) => {
                 trace::failure("open_failed", &error);
@@ -788,16 +838,16 @@ impl MediaWindow {
 
     fn play_songs(
         &mut self,
-        worker: Box<dyn Playing>,
-        news: Receiver<News>,
+        (worker, news): (Box<dyn Playing>, Receiver<News>),
         refused: Option<Error>,
+        place: Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.leave(window, cx);
         let sound = self.sound;
         let playback = cx.new(|cx| Playback::new(worker, news, sound, cx));
-        self.show_music(playback, refused, window, cx);
+        self.show_music(playback, refused, place, window, cx);
     }
 
     /// What was taken for a video has only sound, so it is a song. Between the images and videos of a folder it stays
@@ -811,7 +861,7 @@ impl MediaWindow {
         if let Some(player) = self.player().filter(|_| is_only_one) {
             let playback = player.read(cx).playback().clone();
             self.leave(window, cx);
-            self.show_music(playback, None, window, cx);
+            self.show_music(playback, None, Place::default(), window, cx);
         }
     }
 
@@ -820,6 +870,7 @@ impl MediaWindow {
         &mut self,
         playback: Entity<Playback>,
         refused: Option<Error>,
+        place: Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -832,11 +883,12 @@ impl MediaWindow {
         let songs = Songs {
             first: file.path.clone(),
             all: std::mem::take(&mut file.songs),
+            queue: file.queue.take(),
         };
         let late = file.change.as_ref().is_some_and(|change| change.late);
         let notice = self.notice.clone();
         let view = cx.new(|cx| {
-            let mut music = MusicView::new(songs, playback, refused, late, window, cx);
+            let mut music = MusicView::new(songs, playback, refused, (late, place), window, cx);
             music.set_file_notice(notice, cx);
             music
         });
@@ -1031,7 +1083,8 @@ impl MediaWindow {
 
     /// Goes that many files further on in the folder, or back.
     pub fn browse(&mut self, steps: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let is_busy = self.saving.is_some() || self.printing.is_some();
+        let is_asked = self.updating.as_ref().is_some_and(Updating::is_asking);
+        let is_busy = self.saving.is_some() || self.printing.is_some() || is_asked;
         if is_busy || self.deletion.as_ref().is_some_and(Deletion::is_working) {
             return;
         }
@@ -1281,7 +1334,9 @@ impl Render for MediaWindow {
                 Some(files) => drop_screen(files.paths().len(), cx).into_any_element(),
                 None => start_screen(cx).into_any_element(),
             };
-            let bar = TitleBar::new(APP_NAME.into()).actions(settings_button(cx));
+            let bar = TitleBar::new(APP_NAME.into())
+                .notice(notice::of(false, window, cx))
+                .actions(settings_button(cx));
             let body = stage(cx).relative().child(screen).child(self.notices());
             let frame = WindowFrame::new(bar, body);
             return self.whole(frame, window, cx);
@@ -1348,7 +1403,9 @@ impl Render for MediaWindow {
             speed: None,
             unseen: false,
         };
-        let title = TitleBar::new(name).actions(acts.bar(window, cx));
+        let title = TitleBar::new(name)
+            .notice(notice::of(false, window, cx))
+            .actions(acts.bar(window, cx));
         self.whole(WindowFrame::new(title, body), window, cx)
     }
 }
@@ -1479,3 +1536,5 @@ mod print_tests;
 mod save_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod update_tests;

@@ -17,6 +17,7 @@ mod pictures;
 mod release;
 mod songs;
 mod tracks;
+mod trial;
 mod vcpkg;
 mod videos;
 
@@ -40,6 +41,7 @@ Commands:
   cargo xtask icon              Make the .ico of the application from its SVG
   cargo xtask licences          List what others made and check that its licences are allowed
   cargo xtask dist              Build the installer in target/dist. Installs nothing
+  cargo xtask update-trial      Build two versions to test the updates, in target/update-trial. Installs nothing
   cargo xtask release <version> [--dry-run [--no-e2e]]
                                 Check, build, sign and publish a version, after asking. With --dry-run it
                                 does not sign or publish: it says what it would do";
@@ -62,6 +64,7 @@ fn main() -> ExitCode {
         ["icon"] => icon::run(),
         ["licences"] => licences::run(false),
         ["dist"] => dist::run(),
+        ["update-trial"] => trial::run(),
         ["release", version, options @ ..] if !version.starts_with('-') => {
             let options = match options {
                 [] => Options {

@@ -40,6 +40,10 @@ libwebp-sys = "=0.14.5"
 # Without its feature for compressed frames, which can grow without any limit.
 lofty = { version = "=0.26.0", default-features = false }
 memchr = "=2.8.4"
+# Only for the tests, which sign with a key that is made when they run. It is not in what is released.
+minisign = "=0.11.0"
+# Checks that an update is of the maintainer.
+minisign-verify = "=0.3.2"
 raw-window-handle = "=0.6.2"
 resvg = { version = "=0.51.0", default-features = false }
 # The version that GPUI uses.
@@ -51,7 +55,10 @@ sha2 = "=0.11.3"
 toml = "=1.2.3"
 uiautomation = "=0.26.0"
 unicode-segmentation = "=1.14.0"
-ureq = { version = "=3.6.0", default-features = false, features = ["native-tls"] }
+# It trusts the certificates that Windows does, and brings none.
+ureq = { version = "=3.6.0", default-features = false, features = [
+    "native-tls-no-default",
+] }
 windows = "=0.62.2"
 # What `windows::core::implement` writes needs it by its own name.
 windows-core = "=0.62.2"

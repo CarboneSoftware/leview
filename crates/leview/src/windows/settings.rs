@@ -4,13 +4,15 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Global,
     InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString, Size,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px, text,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowOptions, div, px, text,
 };
+use leview_core::queue::Repeat;
+use leview_core::reopen::{Kind, Reopened};
 use leview_core::settings::{AccentChoice, LanguageChoice, Preset, ThemeChoice};
 use leview_core::trace;
 
 use super::licences::LicencesView;
-use super::{APP_NAME, default_app, window_options};
+use super::{APP_NAME, default_app, options_again, place_of, updates, window_options};
 use crate::app::{FocusNext, FocusPrevious};
 use crate::appearance::{self, follow_windows};
 use crate::default_app::DefaultApp;
@@ -39,7 +41,7 @@ const SECTION_PADDING: f32 = 20.0;
 const STATUS_ICON: f32 = 18.0;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = env!("LEVIEW_VERSION");
 
 const THEMES: [(ThemeChoice, &str); 3] = [
     (ThemeChoice::Light, "theme-light"),
@@ -74,6 +76,15 @@ impl Global for Opening {}
 
 /// Opens the settings, or brings their window to the front if there is one.
 pub fn open(cx: &mut App) {
+    open_as(window_options(SIZE, title(cx), cx), cx);
+}
+
+/// Opens them where they were before an update.
+pub fn open_again(was: &Reopened, cx: &mut App) {
+    open_as(options_again(was, SIZE, title(cx), cx), cx);
+}
+
+fn open_as(options: WindowOptions, cx: &mut App) {
     let mut windows = cx.windows().into_iter();
     if let Some(window) = windows.find_map(|window| window.downcast::<SettingsWindow>()) {
         let shown = window.update(cx, |_, window, _| {
@@ -89,7 +100,6 @@ pub fn open(cx: &mut App) {
         return;
     }
     cx.set_global(Opening);
-    let options = window_options(SIZE, title(cx), cx);
     let opening = cx.open_window(options, |window, cx| {
         cx.new(|cx| SettingsWindow::new(window, cx))
     });
@@ -110,7 +120,7 @@ pub struct SettingsWindow {
     focus: FocusHandle,
     scroll: ScrollHandle,
     /// Those of the sections, and the last one where the keyboard was.
-    sections: [FocusHandle; 6],
+    sections: [FocusHandle; 7],
     revealed: Option<usize>,
     /// While a colour of the user is chosen.
     picker: Option<(Entity<ColourPicker>, Subscription)>,
@@ -163,6 +173,21 @@ impl SettingsWindow {
         this.look_at_history(cx);
         this.follow_accent(window, cx);
         this
+    }
+
+    /// How to open it again after an update.
+    pub fn as_it_is(&self, window: &Window) -> Reopened {
+        let (bounds, is_maximised) = place_of(window);
+        Reopened {
+            kind: Kind::Settings,
+            files: Vec::new(),
+            current: 0,
+            position_ms: 0,
+            bounds,
+            is_maximised,
+            order: None,
+            repeat: Repeat::Off,
+        }
     }
 
     /// Shows the picker only while a colour of the user is chosen, and with that colour.
@@ -451,6 +476,7 @@ impl SettingsWindow {
             ("settings-language", self.language(cx)),
             ("settings-default", default_app::section(cx)),
             ("settings-history", self.history(cx)),
+            ("settings-updates", updates::section(cx)),
             ("settings-about", self.about(cx)),
         ];
         // Tab may take the focus to a section that is out of view.

@@ -3,17 +3,30 @@
 ;   Files    The folder with everything that is installed
 ;   Output   The folder for the installer
 ;   Identity The name by which Windows knows Leview, which the program also has
+;   Trial    Only for the tests of the updates (cargo xtask update-trial): another program, in another folder, that
+;            touches nothing of the Leview of the user
 
 #ifndef Version
   #error Build it with cargo xtask dist
 #endif
 
+#ifndef Trial
+  #define Name "Leview"
+  #define Installer "Leview-" + Version + "-setup"
+  ; What tells Windows that another version is the same program. It never changes.
+  #define Id "{{0B6E3B0F-6C0D-4E0C-9A55-6B7E0E7C51D2}"
+#else
+  #define Name "Leview update trial"
+  ; Never that of the ones that are signed.
+  #define Installer "Leview-update-trial-" + Version + "-setup"
+  #define Id "{{5D0C41A7-3A0B-4E57-8F0B-2C1B7C9A9E11}"
+#endif
+
 [Setup]
-; What tells Windows that another version is the same program. It never changes.
-AppId={{0B6E3B0F-6C0D-4E0C-9A55-6B7E0E7C51D2}
-AppName=Leview
+AppId={#Id}
+AppName={#Name}
 AppVersion={#Version}
-AppVerName=Leview {#Version}
+AppVerName={#Name} {#Version}
 AppPublisher=Servaltek
 AppPublisherURL=https://github.com/CarboneSoftware/leview
 AppSupportURL=https://github.com/CarboneSoftware/leview/issues
@@ -21,11 +34,11 @@ AppUpdatesURL=https://github.com/CarboneSoftware/leview/releases
 AppCopyright=© 2026 Servaltek. GPL-3.0-or-later
 VersionInfoVersion={#Version}
 VersionInfoCompany=Servaltek
-VersionInfoDescription=Leview
-VersionInfoProductName=Leview
+VersionInfoDescription={#Name}
+VersionInfoProductName={#Name}
 ; Only for this user, so Windows does not ask for an administrator.
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\Leview
+DefaultDirName={localappdata}\Programs\{#Name}
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64os
@@ -34,14 +47,16 @@ MinVersion=10.0.22000
 ; Leview closes its own windows, so that it can ask about what is not saved: see [Code].
 CloseApplications=no
 RestartApplications=no
+; Once the files begin to change, they all do. If something fails, [Code] puts back those that there were.
+AllowCancelDuringInstall=no
 WizardStyle=modern
 SetupIconFile=..\crates\leview\assets\icon\leview.ico
 UninstallDisplayIcon={app}\leview.exe
-UninstallDisplayName=Leview
+UninstallDisplayName={#Name}
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir={#Output}
-OutputBaseFilename=Leview-{#Version}-setup
+OutputBaseFilename={#Installer}
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
@@ -56,6 +71,8 @@ en.CloseToInstall=Leview is open. To install this version, its windows have to b
 es.CloseToInstall=Leview está abierto. Para instalar esta versión, hay que cerrar sus ventanas.%n%n¿Cerrar Leview ahora?
 en.CloseToUninstall=Leview is open. To uninstall it, its windows have to be closed.%n%nClose Leview now?
 es.CloseToUninstall=Leview está abierto. Para desinstalarlo, hay que cerrar sus ventanas.%n%n¿Cerrar Leview ahora?
+en.NoCopy=The version that is installed could not be kept in case something fails. Look at whether there is room in the disk, and try again.
+es.NoCopy=No se pudo guardar la versión instalada por si algo falla. Mira si queda espacio en el disco e inténtalo de nuevo.
 en.StillOpen=Leview is still open. Close it and try again.
 es.StillOpen=Leview sigue abierto. Ciérralo e inténtalo de nuevo.
 en.NotRegistered=Leview is installed, but Windows could not be told which files it opens. Run this installer again to repair it.
@@ -64,18 +81,26 @@ en.NotUnregistered=Leview is uninstalled, but part of what Windows knew about it
 es.NotUnregistered=Leview está desinstalado, pero no se pudo quitar todo lo que Windows sabía de él. Puede que Leview siga apareciendo entre las aplicaciones que abren algunos archivos.
 
 [Files]
-Source: "{#Files}\*"; DestDir: "{app}"; Flags: ignoreversion
+; The program goes last: until it changes, Leview is of the version of before, although the computer goes off in the middle.
+Source: "{#Files}\*"; Excludes: "leview.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Files}\leview.exe"; DestDir: "{app}"; Flags: ignoreversion
 
+#ifndef Trial
 [Icons]
 ; Windows takes from it the name and the icon of Leview for its media controls.
 Name: "{userprograms}\Leview"; Filename: "{app}\leview.exe"; AppUserModelID: "{#Identity}"
+#endif
 
+#ifndef Trial
 [Run]
 Filename: "{app}\leview.exe"; Description: "{cm:LaunchProgram,Leview}"; Flags: nowait postinstall skipifsilent
+#endif
 
 [UninstallDelete]
-; The settings and everything else that Leview keeps.
-Type: filesandordirs; Name: "{localappdata}\Leview"
+; The settings and everything else that it keeps. A trial has its own.
+Type: filesandordirs; Name: "{localappdata}\{#Name}"
+; What an installation that did not end may have left.
+Type: filesandordirs; Name: "{app}\previous"
 
 [Code]
 const
@@ -89,6 +114,8 @@ var
   Closing: array of DWORD;
   { Whether Windows still knows something of a Leview that is not there any more. }
   IsLeftBehind: Boolean;
+  { There is a copy of the files of the version of before, which are being replaced. }
+  IsReplacing: Boolean;
 
 function EnumWindows(Each: LongWord; Param: LongInt): LongInt;
   external 'EnumWindows@user32.dll stdcall';
@@ -97,20 +124,27 @@ function GetWindowThreadProcessId(Window: HWND; var Process: DWORD): DWORD;
 function IsWindowVisible(Window: HWND): LongInt;
   external 'IsWindowVisible@user32.dll stdcall';
 
-{ Nobody can write in a program that is running. }
-function IsOpen: Boolean;
+{ Nobody can write in a program that is running, nor in a library that one uses. }
+function IsUsed(Name: String): Boolean;
 var
   Stream: TFileStream;
 begin
   Result := False;
-  if not FileExists(ExpandConstant('{app}\leview.exe')) then
+  Name := ExpandConstant('{app}\') + Name;
+  if not FileExists(Name) then
     exit;
   try
-    Stream := TFileStream.Create(ExpandConstant('{app}\leview.exe'), fmOpenReadWrite or fmShareExclusive);
+    Stream := TFileStream.Create(Name, fmOpenReadWrite or fmShareExclusive);
     Stream.Free;
   except
     Result := True;
   end;
+end;
+
+{ Whether something of Leview is running: its windows, the processes that work for them, or FFmpeg. }
+function IsOpen: Boolean;
+begin
+  Result := IsUsed('leview.exe') or IsUsed('ffmpeg.exe') or IsUsed('ffprobe.exe') or IsUsed('libmpv-2.dll');
 end;
 
 { Returns whether it has ended. }
@@ -190,11 +224,75 @@ begin
   end;
 end;
 
+{ Whether both are there with the same content. }
+function AreSame(One, Other: String): Boolean;
+begin
+  try
+    Result := GetSHA256OfFile(One) = GetSHA256OfFile(Other);
+  except
+    Result := False;
+  end;
+end;
+
+{ Copies the files of a folder, but not its folders, to another one. Returns whether all of them are there. }
+function CopyFiles(Source, Target: String): Boolean;
+var
+  Found: TFindRec;
+begin
+  Result := True;
+  if not FindFirst(Source + '\*', Found) then
+    exit;
+  try
+    repeat
+      if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+        if not (FileCopy(Source + '\' + Found.Name, Target + '\' + Found.Name, False)
+          { One that nobody can write in may not have changed. }
+          or AreSame(Source + '\' + Found.Name, Target + '\' + Found.Name)) then
+        begin
+          Log('It could not be copied: ' + Source + '\' + Found.Name);
+          Result := False;
+        end;
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+{ Setup does not put back a file that it has replaced, so a failure half-way would leave a program with the libraries of
+  another version. If there is no Leview yet, there is nothing to keep. }
+function KeepPrevious: Boolean;
+var
+  Previous: String;
+begin
+  Result := True;
+  if not FileExists(ExpandConstant('{app}\leview.exe')) then
+    exit;
+  Previous := ExpandConstant('{app}\previous');
+  DelTree(Previous, True, True, True);
+  Result := ForceDirectories(Previous) and CopyFiles(ExpandConstant('{app}'), Previous);
+  if Result then
+    IsReplacing := True
+  else
+    DelTree(Previous, True, True, True);
+end;
+
+{ The copy stays if something cannot be put back, and whoever installs again has everything right. }
+procedure BringPreviousBack;
+var
+  Previous: String;
+begin
+  Previous := ExpandConstant('{app}\previous');
+  if CopyFiles(Previous, ExpandConstant('{app}')) then
+    DelTree(Previous, True, True, True);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if not MakeRoom(WizardSilent, 'CloseToInstall') then
-    Result := CustomMessage('StillOpen');
+    Result := CustomMessage('StillOpen')
+  else if not KeepPrevious then
+    Result := CustomMessage('NoCopy');
 end;
 
 { Runs Leview with an argument that shows nothing, and returns whether it did what it says. }
@@ -212,9 +310,36 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then
-    if not Tell('--register') then
-      SuppressibleMsgBox(CustomMessage('NotRegistered'), mbError, MB_OK, IDOK);
+  if CurStep <> ssPostInstall then
+    exit;
+  { Every file is in its place. }
+  IsReplacing := False;
+  DelTree(ExpandConstant('{app}\previous'), True, True, True);
+#ifndef Trial
+  if not Tell('--register') then
+    SuppressibleMsgBox(CustomMessage('NotRegistered'), mbError, MB_OK, IDOK);
+#endif
+end;
+
+{ The last thing that happens, whatever came of it. When it is Leview who has started this to update itself, the windows that
+  there were come back. If it was cancelled or it failed, they do in the version that was there. }
+procedure DeinitializeSetup;
+var
+  Leview: String;
+  Code: Integer;
+begin
+  if IsReplacing then
+    BringPreviousBack;
+  if ExpandConstant('{param:AFTERUPDATE|0}') <> '1' then
+    exit;
+  try
+    Leview := ExpandConstant('{app}\leview.exe');
+  except
+    { It has ended before it knew where Leview is. }
+    Leview := ExpandConstant('{localappdata}\Programs\{#Name}\leview.exe');
+  end;
+  if not Exec(Leview, '--after-update', '', SW_SHOWNORMAL, ewNoWait, Code) then
+    Log(Leview + ' could not start: ' + SysErrorMessage(Code));
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -224,9 +349,11 @@ begin
     usAppMutexCheck:
       if not MakeRoom(UninstallSilent, 'CloseToUninstall') then
         Abort;
+#ifndef Trial
     { The last moment with a program that can do it. }
     usUninstall:
       IsLeftBehind := not Tell('--unregister');
+#endif
     usPostUninstall:
       if IsLeftBehind then
         SuppressibleMsgBox(CustomMessage('NotUnregistered'), mbError, MB_OK, IDOK);

@@ -37,6 +37,7 @@ use crate::ui::icon::{Icon, icon};
 use crate::ui::menu::MenuButton;
 use crate::ui::notice::{Notice, notices};
 use crate::ui::tokens::{BODY, DISPLAY, SUBTITLE, StyledText, Theme, radius, space};
+use crate::update::notice;
 use crate::viewer::file_error::file_name;
 use crate::viewer::image::{LOADING_DELAY, real_pixels, to_image};
 
@@ -49,11 +50,18 @@ const TITLE_LINES: usize = 3;
 /// A song that stops before this point has not really played.
 const TOO_SOON_MS: u64 = 1_000;
 
+/// Where the order of the shuffled songs comes from.
+pub fn random() -> u64 {
+    RandomState::new().build_hasher().finish()
+}
+
 /// What a music window plays.
 pub struct Songs {
     pub first: PathBuf,
     /// Those that were opened together, the first one too. If there are none, they are those of its folder.
     pub all: Vec<PathBuf>,
+    /// The queue that they had, when they come back after an update.
+    pub queue: Option<Queue>,
 }
 
 pub enum MusicEvent {
@@ -148,12 +156,12 @@ pub struct MusicView {
 
 impl MusicView {
     /// `playback` is what plays the first song, or `refused` says why it cannot. `late` if the user already sees that
-    /// it is opening.
+    /// it is opening. It starts in `place`.
     pub fn new(
         songs: Songs,
         playback: Entity<Playback>,
         refused: Option<Error>,
-        late: bool,
+        (late, place): (bool, Place),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -169,8 +177,8 @@ impl MusicView {
             this.show(None, window, cx);
         })
         .detach();
-        let Songs { first, all } = songs;
-        let has_others = !all.is_empty();
+        let Songs { first, all, queue } = songs;
+        let has_others = !all.is_empty() || queue.as_ref().is_some_and(|queue| queue.len() > 1);
         let others = all.into_iter().skip(1);
         let tags = (cx.global::<MusicTools>().tags.clone())();
         let mut this = Self {
@@ -180,11 +188,7 @@ impl MusicView {
             _events: cx.subscribe_in(&playback, window, |this, _, event, window, cx| {
                 this.hear(event, window, cx);
             }),
-            queue: Queue::new(
-                first.clone(),
-                others,
-                RandomState::new().build_hasher().finish(),
-            ),
+            queue: queue.unwrap_or_else(|| Queue::new(first.clone(), others, random())),
             reading: None,
             deleted: None,
             waiting: None,
@@ -218,7 +222,7 @@ impl MusicView {
             cx.defer_in(window, move |this, window, cx| this.fail(kind, window, cx));
         } else if !this.playback.read(cx).is_open() {
             this.playback.update(cx, |playback, _| {
-                playback.load_song(&first, Place::default())
+                playback.load_song(&first, place);
             });
         }
         this
@@ -992,7 +996,9 @@ impl Render for MusicView {
             speed: Some(speed_text(self.playback.read(cx).speed(), cx)),
             unseen: false,
         };
-        let title = TitleBar::new(file_name(self.queue.current())).actions(acts.bar(window, cx));
+        let title = TitleBar::new(file_name(self.queue.current()))
+            .notice(notice::of(false, window, cx))
+            .actions(acts.bar(window, cx));
         div()
             .track_focus(&self.focus)
             .map(|view| with_keys(view, &self.playback))

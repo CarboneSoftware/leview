@@ -42,6 +42,7 @@ use crate::ui::icon::Icon;
 use crate::ui::menu::MenuButton;
 use crate::ui::notice::{Notice, notices};
 use crate::ui::tokens::{BODY, StyledText, Theme, size as sizes, space};
+use crate::update::notice;
 use crate::viewer::file_error::file_name;
 use crate::viewer::image::LOADING_DELAY;
 use crate::windows::file_notice::FileNotice;
@@ -537,7 +538,9 @@ impl PlayerView {
                 speed: Some(tracks::speed_text(self.playback.read(cx).speed(), cx)),
                 unseen: self.controls_hidden,
             };
-            TitleBar::new(self.name.clone()).actions(acts.bar(window, cx))
+            TitleBar::new(self.name.clone())
+                .notice(notice::of(self.controls_hidden, window, cx))
+                .actions(acts.bar(window, cx))
         });
         // They stay where they are for the keyboard and for screen readers.
         let hides = |part: Div| {

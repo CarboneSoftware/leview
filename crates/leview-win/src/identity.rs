@@ -12,10 +12,12 @@ use crate::wide;
 /// The AppUserModelID. The shortcut that the installer makes and the types of file have it too. It never changes: what
 /// the user has pinned is known by it.
 pub const ID: &str = "Servaltek.Leview";
+/// The one of the Leview that the updates are tested with, which is another program for Windows.
+pub const TRIAL_ID: &str = "Servaltek.LeviewUpdateTrial";
 
 /// Gives it to this process and all its windows. Before the first one, and before anything that Windows shows.
-pub fn assume() -> io::Result<()> {
-    let id = wide(ID);
+pub fn assume(id: &str) -> io::Result<()> {
+    let id = wide(id);
     // SAFETY: the text ends with a zero, and Windows copies it.
     unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(id.as_ptr()))? };
     Ok(())
@@ -30,7 +32,7 @@ mod tests {
 
     #[test]
     fn the_process_has_the_name_that_windows_accepts() {
-        assume().unwrap();
+        assume(ID).unwrap();
         // SAFETY: Windows gives a text of ours, which is released once.
         let now = unsafe {
             let text = GetCurrentProcessExplicitAppUserModelID().unwrap();
@@ -40,7 +42,10 @@ mod tests {
         };
         assert_eq!(now, ID);
         // What Microsoft asks of it. A version in it would lose what is pinned with each update.
-        assert!(ID.len() <= 128 && !ID.contains(' '));
-        assert_eq!(ID.split('.').count(), 2);
+        for id in [ID, TRIAL_ID] {
+            assert!(id.len() <= 128 && !id.contains(' '));
+            assert_eq!(id.split('.').count(), 2);
+        }
+        assert_ne!(ID, TRIAL_ID);
     }
 }

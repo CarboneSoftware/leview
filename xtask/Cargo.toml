@@ -26,7 +26,10 @@ image = { workspace = true, features = [
     "tiff",
     "webp",
 ] }
+leview-core.workspace = true
 leview-win.workspace = true
+memchr.workspace = true
+minisign-verify.workspace = true
 moxcms.workspace = true
 resvg.workspace = true
 serde.workspace = true
@@ -44,6 +47,9 @@ windows = { workspace = true, features = [
 ] }
 zune-core.workspace = true
 zune-jpegxl.workspace = true
+
+[dev-dependencies]
+minisign.workspace = true
 
 [lints]
 workspace = true

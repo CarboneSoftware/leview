@@ -11,6 +11,7 @@ pub mod folder;
 pub mod fonts;
 pub mod graphics;
 pub mod identity;
+pub mod installer;
 pub mod instance;
 mod job;
 pub mod letters;

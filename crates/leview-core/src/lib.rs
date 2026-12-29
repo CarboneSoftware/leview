@@ -14,12 +14,14 @@ pub mod open_plan;
 pub mod picture;
 pub mod print;
 pub mod queue;
+pub mod reopen;
 pub mod save;
 pub mod sequence;
 pub mod settings;
 pub mod text;
 pub mod text_edit;
 pub mod trace;
+pub mod update;
 pub mod viewport;
 
 pub use error::{Error, ErrorKind};

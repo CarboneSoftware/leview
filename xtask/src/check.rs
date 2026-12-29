@@ -10,7 +10,7 @@ struct Step {
     args: &'static [&'static str],
 }
 
-const STEPS: [Step; 3] = [
+const STEPS: [Step; 4] = [
     Step {
         name: "Format",
         args: &["fmt", "--all", "--check"],
@@ -21,6 +21,21 @@ const STEPS: [Step; 3] = [
             "clippy",
             "--workspace",
             "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    },
+    Step {
+        // The Leview of the tests of the updates.
+        name: "Lint with the feature e2e",
+        args: &[
+            "clippy",
+            "--package",
+            "leview",
+            "--all-targets",
+            "--features",
+            "e2e",
             "--",
             "-D",
             "warnings",

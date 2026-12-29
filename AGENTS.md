@@ -27,6 +27,9 @@ Run them from the repository root. Phase 01 creates them unless another phase is
 | Make the icon after changing `leview.svg` | `cargo xtask icon` |
 | List the licences after changing a dependency | `cargo xtask licences` |
 | Build the installer in `target/dist` | `cargo xtask dist` (needs Inno Setup 6; installs nothing) |
+| Build two versions to test the updates, in `target/update-trial` | `cargo xtask update-trial` (needs Inno Setup 6; installs nothing) |
+| Test the updates with them: installs, updates and uninstalls the trial | `cargo test -p leview-e2e --test updates -- --ignored --test-threads=1` |
+| Offer the second one from this computer | `cargo run --release -p leview-e2e --bin update-server -- <case>` (see `docs/releasing.md`) |
 | Rehearse a release | `cargo xtask release <version> --dry-run` (`--no-e2e` skips the end-to-end tests) |
 
 ### Conventions

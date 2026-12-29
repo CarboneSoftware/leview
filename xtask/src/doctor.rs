@@ -9,7 +9,7 @@ use anyhow::bail;
 const WINDOWS_11: u32 = 22000;
 
 pub const INNO_SETUP_INSTALL: &str = "winget install JRSoftware.InnoSetup";
-pub const RSIGN_INSTALL: &str = "cargo install rsign2";
+pub const RSIGN_INSTALL: &str = "cargo install rsign2 --version 0.7.0 --locked";
 pub const GITHUB_INSTALL: &str = "winget install GitHub.cli";
 
 struct Tool {

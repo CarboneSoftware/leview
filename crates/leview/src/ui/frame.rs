@@ -74,6 +74,7 @@ pub struct TitleBar {
     title: SharedString,
     note: Option<SharedString>,
     back: Option<IconButton>,
+    notice: Option<AnyElement>,
     actions: Option<AnyElement>,
 }
 
@@ -83,6 +84,7 @@ impl TitleBar {
             title,
             note: None,
             back: None,
+            notice: None,
             actions: None,
         }
     }
@@ -99,6 +101,12 @@ impl TitleBar {
         self
     }
 
+    /// Something with controls just after the name, if there is anything to say.
+    pub fn notice(mut self, notice: Option<impl IntoElement>) -> Self {
+        self.notice = notice.map(IntoElement::into_any_element);
+        self
+    }
+
     /// What goes before the buttons of the window.
     pub fn actions(mut self, actions: impl IntoElement) -> Self {
         self.actions = Some(actions.into_any_element());
@@ -109,6 +117,7 @@ impl TitleBar {
 impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let has_back = self.back.is_some();
+        let has_notice = self.notice.is_some();
         div()
             .flex()
             .flex_none()
@@ -122,7 +131,7 @@ impl RenderOnce for TitleBar {
                 // around the buttons would hide theirs.
                 div()
                     .flex()
-                    .flex_1()
+                    .when(!has_notice, |name| name.flex_1())
                     .min_w_0()
                     .h_full()
                     .items_center()
@@ -131,7 +140,7 @@ impl RenderOnce for TitleBar {
                     .gap(px(space::S12))
                     .child(
                         div()
-                            .when(self.note.is_none(), |name| name.flex_1())
+                            .when(self.note.is_none() && !has_notice, |name| name.flex_1())
                             .min_w_0()
                             .truncate()
                             .text(STRONG)
@@ -145,6 +154,15 @@ impl RenderOnce for TitleBar {
                             .child(text!(note))
                     })),
             )
+            .children(self.notice.map(|notice| {
+                // It is the name what gives its room.
+                let place = div().flex_none().ml(px(space::S8));
+                place.child(notice)
+            }))
+            .when(has_notice, |bar| {
+                let rest = div().flex_1().h_full();
+                bar.child(rest.window_control_area(WindowControlArea::Drag))
+            })
             .children(self.actions)
             .child(div().flex().flex_none().ml(px(space::S4)).children(
                 WindowControl::ALL.map(|control| control.render(window, cx).into_any_element()),

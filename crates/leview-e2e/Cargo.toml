@@ -14,7 +14,10 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+leview-core.workspace = true
 leview-win.workspace = true
+# To sign the updates of the tests.
+minisign.workspace = true
 serde_json.workspace = true
 uiautomation = { workspace = true, features = ["screenshot"] }
 

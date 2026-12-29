@@ -2,16 +2,16 @@
 //! the computer until the maintainer types the version.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{fs, io};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, anyhow, bail, ensure};
+use leview_core::update::{PUBLIC_KEY, REPOSITORY, Version};
+use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
 
 use crate::{check, dist, doctor};
-
-const REPOSITORY: &str = "CarboneSoftware/leview";
 
 pub struct Options {
     /// Does everything except to sign and to publish.
@@ -20,6 +20,9 @@ pub struct Options {
 }
 
 pub fn run(version: &str, options: &Options) -> anyhow::Result<()> {
+    let version: Version = version
+        .parse()
+        .map_err(|_| anyhow!("{version} is not a version such as 1.2.3"))?;
     let is_rehearsal = options.is_rehearsal;
     let problems = problems(version, is_rehearsal)?;
     if !problems.is_empty() {
@@ -30,25 +33,31 @@ pub fn run(version: &str, options: &Options) -> anyhow::Result<()> {
         println!("A real release would stop here:\n  - {list}\nThe rehearsal goes on.");
     }
 
+    // What is checked and built has to be what is published, although it takes long.
+    let commit = git(&["rev-parse", "HEAD"])?;
     check::run(options.end_to_end)?;
-    let installer = dist::make()?;
-    let signature = signature(&installer);
+    let installer = dist::Build::released().make()?;
+    let signature = installer.with_file_name(version.signature());
     let _ = fs::remove_file(&signature);
     let notes = installer.with_file_name("notes.md");
     let sources = fs::read_to_string(crate::root().join("native/SOURCES.md"))?;
     fs::write(&notes, notes_text(version, &sha256(&installer)?, &sources))?;
-    let commit = git(&["rev-parse", "HEAD"])?;
+    ensure!(
+        git(&["rev-parse", "HEAD"])? == commit,
+        "there is another commit since the checks began"
+    );
 
     if !is_rehearsal {
-        // The checks and the build must have been of what is published.
         ensure!(
             git(&["status", "--porcelain"])?.is_empty(),
             "the files changed during the checks"
         );
         sign(&installer, &signature, version)?;
+        check_signature(PUBLIC_KEY, &installer, &signature, version)?;
+        println!("The signature is of the key that is in this version.");
     }
 
-    println!("\nRelease {} of {REPOSITORY}", tag(version));
+    println!("\nRelease {} of {REPOSITORY}", version.tag());
     println!("  Commit: {commit}");
     describe(&installer)?;
     if is_rehearsal {
@@ -63,37 +72,22 @@ pub fn run(version: &str, options: &Options) -> anyhow::Result<()> {
     }
 
     println!(
-        "\nThis publishes it for everybody. The first public version must have the update key inside: without it, \
-         those who install it never get another one.\nType {version} to publish it, or anything else to stop."
+        "\nThis publishes it for everybody, and those who have Leview are told of it.\nType {version} to publish it, \
+         or anything else to stop."
     );
     let mut answer = String::new();
     io::stdin().read_line(&mut answer)?;
-    if answer.trim() != version {
+    if answer.trim() != version.to_string() {
         println!("Nothing was published.");
         return Ok(());
     }
     publish(version, &commit, &[&installer, &signature], &notes)
 }
 
-fn tag(version: &str) -> String {
-    format!("v{version}")
-}
-
-fn signature(installer: &Path) -> PathBuf {
-    let mut name = installer.as_os_str().to_owned();
-    name.push(".minisig");
-    PathBuf::from(name)
-}
-
-/// What the updates look for in the signature (architecture, section 5.9).
-fn trusted_comment(version: &str) -> String {
-    format!("leview {version} x64")
-}
-
 /// Everything that prevents the release, to say it at once. A rehearsal does not ask GitHub.
-fn problems(version: &str, is_rehearsal: bool) -> anyhow::Result<Vec<String>> {
+fn problems(version: Version, is_rehearsal: bool) -> anyhow::Result<Vec<String>> {
     let mut problems = Vec::new();
-    if version != dist::VERSION {
+    if version.to_string() != dist::VERSION {
         problems.push(format!(
             "the version in Cargo.toml is {}, not {version}",
             dist::VERSION
@@ -102,7 +96,10 @@ fn problems(version: &str, is_rehearsal: bool) -> anyhow::Result<Vec<String>> {
     if !git(&["status", "--porcelain"])?.is_empty() {
         problems.push("there are changes that are not in a commit".to_owned());
     }
-    let tag = tag(version);
+    if let Some(problem) = key_problem(PUBLIC_KEY) {
+        problems.push(problem);
+    }
+    let tag = version.tag();
     if !git(&["tag", "--list", &tag])?.is_empty() {
         problems.push(format!("the tag {tag} already exists"));
     } else if !is_rehearsal && !git(&["ls-remote", "--tags", "origin", &tag])?.is_empty() {
@@ -122,6 +119,38 @@ fn problems(version: &str, is_rehearsal: bool) -> anyhow::Result<Vec<String>> {
     Ok(problems)
 }
 
+/// Those who install a version without the key never get another one.
+fn key_problem(key: Option<&str>) -> Option<String> {
+    const PLACE: &str = "PUBLIC_KEY in crates/leview-core/src/update.rs, as docs/releasing.md says";
+    match key {
+        None => Some(format!("the public key of the updates is missing: {PLACE}")),
+        Some(key) if PublicKey::from_base64(key).is_err() => {
+            Some(format!("the public key of the updates is not one: {PLACE}"))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Does what Leview does with it before it runs it.
+fn check_signature(
+    key: Option<&str>,
+    installer: &Path,
+    signature: &Path,
+    version: Version,
+) -> anyhow::Result<()> {
+    let key = key.context("there is no public key")?;
+    let key = PublicKey::from_base64(key).map_err(|error| anyhow!("the public key: {error}"))?;
+    let signature = Signature::decode(&fs::read_to_string(signature)?)
+        .map_err(|error| anyhow!("the signature: {error}"))?;
+    ensure!(
+        signature.trusted_comment() == version.trusted_comment(),
+        "the signature is of {:?}",
+        signature.trusted_comment()
+    );
+    key.verify(&fs::read(installer)?, &signature, false)
+        .map_err(|error| anyhow!("the signature is not of the key in Leview: {error}"))
+}
+
 fn git(args: &[&str]) -> anyhow::Result<String> {
     let output = Command::new("git")
         .args(args)
@@ -135,12 +164,12 @@ fn git(args: &[&str]) -> anyhow::Result<String> {
 }
 
 /// The maintainer types the password in `rsign`, which reads the key. Neither passes through here.
-fn sign(installer: &Path, signature: &Path, version: &str) -> anyhow::Result<()> {
+fn sign(installer: &Path, signature: &Path, version: Version) -> anyhow::Result<()> {
     println!("\nrsign asks for the password of the update key.");
     let status = Command::new("rsign")
         .arg("sign")
         .arg("-t")
-        .arg(trusted_comment(version))
+        .arg(version.trusted_comment())
         .arg("-x")
         .arg(signature)
         .arg(installer)
@@ -153,8 +182,8 @@ fn sign(installer: &Path, signature: &Path, version: &str) -> anyhow::Result<()>
     Ok(())
 }
 
-fn publish(version: &str, commit: &str, files: &[&Path], notes: &Path) -> anyhow::Result<()> {
-    let tag = tag(version);
+fn publish(version: Version, commit: &str, files: &[&Path], notes: &Path) -> anyhow::Result<()> {
+    let tag = version.tag();
     let title = format!("Leview {version}");
     let args = [
         "release",
@@ -192,8 +221,8 @@ fn sha256(file: impl AsRef<OsStr>) -> anyhow::Result<String> {
 }
 
 /// The text of the release. The sources go in it because of the licence of mpv and FFmpeg.
-fn notes_text(version: &str, sha256: &str, sources: &str) -> String {
-    let installer = dist::installer_name(version);
+fn notes_text(version: Version, sha256: &str, sources: &str) -> String {
+    let installer = version.installer();
     // Below the title of this text.
     let sources: Vec<_> = sources
         .lines()
@@ -214,21 +243,53 @@ fn notes_text(version: &str, sha256: &str, sources: &str) -> String {
 mod tests {
     use super::*;
 
+    fn version(text: &str) -> Version {
+        text.parse().unwrap()
+    }
+
     #[test]
-    fn the_names_are_those_that_the_updates_look_for() {
-        assert_eq!(tag("1.2.3"), "v1.2.3");
-        assert_eq!(trusted_comment("1.2.3"), "leview 1.2.3 x64");
-        let installer = Path::new(r"C:\dist").join(dist::installer_name("1.2.3"));
-        assert_eq!(
-            signature(&installer),
-            Path::new(r"C:\dist\Leview-1.2.3-setup.exe.minisig")
-        );
+    fn the_version_of_the_project_is_one_that_the_updates_can_compare() {
+        assert!(Version::parse(dist::VERSION).is_some());
+    }
+
+    #[test]
+    fn nothing_is_published_without_the_key_of_the_updates() {
+        assert!(key_problem(None).unwrap().contains("is missing"));
+        assert!(key_problem(Some("RWQ")).unwrap().contains("is not one"));
+        // One that is made here and signs nothing real.
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519);
+        let pair = pair.unwrap();
+        let key = pair.pk.to_base64();
+        assert_eq!(key_problem(Some(&key)), None);
+        let has = problems(version("99.0.0"), true).unwrap();
+        let is_missing = has.iter().any(|it| it.contains("public key"));
+        assert_eq!(is_missing, PUBLIC_KEY.is_none());
+
+        let folder = std::env::temp_dir().join(format!("leview-release-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (installer, signature) = (folder.join("setup.exe"), folder.join("setup.exe.minisig"));
+        fs::write(&installer, "an installer").unwrap();
+        let comment = Some("leview 1.2.3 x64");
+        let signed = minisign::sign(None, &pair.sk, &b"an installer"[..], comment, None).unwrap();
+        fs::write(&signature, signed.into_string()).unwrap();
+        let check = |key: Option<&str>, text: &str| {
+            check_signature(key, &installer, &signature, version(text)).is_ok()
+        };
+        assert!(check(Some(&key), "1.2.3"));
+        assert!(!check(Some(&key), "1.2.4"));
+        assert!(!check(None, "1.2.3"));
+        let other =
+            minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519);
+        assert!(!check(Some(&other.unwrap().pk.to_base64()), "1.2.3"));
+        fs::write(&installer, "another installer").unwrap();
+        assert!(!check(Some(&key), "1.2.3"));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
     fn the_text_has_the_maker_the_sum_and_the_sources() {
         let sources = fs::read_to_string(crate::root().join("native/SOURCES.md")).unwrap();
-        let text = notes_text("1.2.3", "abc", &sources);
+        let text = notes_text(version("1.2.3"), "abc", &sources);
         for part in [
             "Made by Servaltek",
             "`Leview-1.2.3-setup.exe`",
@@ -244,8 +305,8 @@ mod tests {
 
     #[test]
     fn another_version_is_a_problem() {
-        let has = |version: &str| {
-            let problems = problems(version, true).unwrap();
+        let has = |text: &str| {
+            let problems = problems(version(text), true).unwrap();
             problems.iter().any(|it| it.contains("in Cargo.toml"))
         };
         assert!(has("99.0.0"));

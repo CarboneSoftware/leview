@@ -8,6 +8,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::update::Version;
+
 /// The name of the file in the data folder of Leview.
 pub const FILE: &str = "settings.json";
 /// More than any file of Leview, so that another thing with its name is not read whole.
@@ -146,6 +148,14 @@ pub struct Settings {
     pub time_display: TimeDisplay,
     /// Whether Leview remembers where the user leaves the long videos.
     pub video_history: bool,
+    /// Whether Leview asks once a day for a new version.
+    pub update_check: bool,
+    /// The last time that it asked, in milliseconds since 1970 in universal time.
+    pub last_update_check: Option<u64>,
+    /// The newest version, if it is not this one.
+    pub available_update: Option<Version>,
+    /// The version that the user does not want to be told about any more.
+    pub dismissed_update: Option<Version>,
     /// Whether Leview has already offered to be the default application. It does it only once.
     pub default_app_offer_done: bool,
 }
@@ -160,6 +170,10 @@ impl Default for Settings {
             volume: 100,
             time_display: TimeDisplay::default(),
             video_history: true,
+            update_check: true,
+            last_update_check: None,
+            available_update: None,
+            dismissed_update: None,
             default_app_offer_done: false,
         }
     }
@@ -207,6 +221,10 @@ impl Settings {
                 .unwrap_or(default.volume),
             time_display: field(&fields, "time_display").unwrap_or(default.time_display),
             video_history: field(&fields, "video_history").unwrap_or(default.video_history),
+            update_check: field(&fields, "update_check").unwrap_or(default.update_check),
+            last_update_check: field(&fields, "last_update_check"),
+            available_update: field(&fields, "available_update"),
+            dismissed_update: field(&fields, "dismissed_update"),
             default_app_offer_done: field(&fields, "default_app_offer_done")
                 .unwrap_or(default.default_app_offer_done),
         })
@@ -228,6 +246,10 @@ impl Settings {
             volume,
             time_display,
             video_history,
+            update_check,
+            last_update_check,
+            available_update,
+            dismissed_update,
             default_app_offer_done
         );
     }
@@ -252,7 +274,7 @@ pub(crate) fn write_whole(path: &Path, content: &impl Serialize) -> io::Result<(
     fs::rename(new, path)
 }
 
-fn field<T: DeserializeOwned>(fields: &Map<String, Value>, name: &str) -> Option<T> {
+pub(crate) fn field<T: DeserializeOwned>(fields: &Map<String, Value>, name: &str) -> Option<T> {
     serde_json::from_value(fields.get(name)?.clone()).ok()
 }
 
@@ -323,6 +345,31 @@ mod tests {
         assert_eq!(first, Settings::default());
         assert_eq!(first.theme, ThemeChoice::System);
         assert_eq!(first.language, LanguageChoice::System);
+    }
+
+    #[test]
+    fn the_updates_are_written_as_the_architecture_says() {
+        let default = Settings::default();
+        assert!(default.update_check);
+        let settings = Settings {
+            update_check: false,
+            last_update_check: Some(1_798_000_000_000),
+            available_update: Version::parse("1.1.0"),
+            dismissed_update: Version::parse("1.0.9"),
+            ..default
+        };
+        let text = serde_json::to_string(&settings).unwrap();
+        for part in [
+            r#""update_check":false"#,
+            r#""last_update_check":1798000000000"#,
+            r#""available_update":"1.1.0""#,
+            r#""dismissed_update":"1.0.9""#,
+        ] {
+            assert!(text.contains(part), "{part}");
+        }
+        assert_eq!(Settings::parse(text.as_bytes()), Some(settings));
+        let wrong = r#"{"last_update_check":-1,"available_update":"new","dismissed_update":7}"#;
+        assert_eq!(Settings::parse(wrong.as_bytes()), Some(default));
     }
 
     #[test]

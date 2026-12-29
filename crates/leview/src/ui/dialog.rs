@@ -138,6 +138,12 @@ impl Dialog {
         self
     }
 
+    /// No buttons at all, when nobody can stop what comes. The keyboard does nothing either.
+    pub fn no_buttons(mut self) -> Self {
+        (self.has_accept, self.other) = (false, None);
+        self
+    }
+
     /// The main button takes something away from the user.
     pub fn danger(mut self) -> Self {
         self.accept_kind = ButtonKind::Danger;

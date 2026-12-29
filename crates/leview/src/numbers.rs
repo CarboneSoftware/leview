@@ -1,5 +1,7 @@
 //! How the numbers of the interface are written, as the user has told Windows.
 
+use std::time::SystemTime;
+
 use gpui::{App, AppContext, Global};
 use leview_win::locale::Regional;
 
@@ -41,6 +43,11 @@ pub fn decimal(number: f64, decimals: usize, cx: &App) -> String {
             }
         }
     }
+}
+
+/// The day of a time, as Windows writes it. Nothing until Windows says how.
+pub fn day(time: SystemTime, cx: &App) -> Option<String> {
+    cx.global::<Numbers>().0.as_ref()?.day(time)
 }
 
 /// What goes between the units and the decimals.

@@ -242,6 +242,15 @@ impl Regional {
 
     /// When a file was created or changed.
     pub fn file_time(&self, time: SystemTime) -> Option<String> {
+        self.moment(Self::here(time)?)
+    }
+
+    /// Only the day, in the time of this computer: `7/11/2026`.
+    pub fn day(&self, time: SystemTime) -> Option<String> {
+        self.date(&Self::here(time)?)
+    }
+
+    fn here(time: SystemTime) -> Option<SYSTEMTIME> {
         /// From 1601, from which Windows counts, to 1970, in steps of 100 nanoseconds.
         const TO_1970: u64 = 116_444_736_000_000_000;
         let ticks = match time.duration_since(UNIX_EPOCH) {
@@ -258,30 +267,32 @@ impl Regional {
         let mut universal = SYSTEMTIME::default();
         // SAFETY: both structures are ours.
         unsafe { FileTimeToSystemTime(&time, &mut universal).ok()? };
-        self.moment(local(universal)?)
+        local(universal)
     }
 
     fn moment(&self, at: SYSTEMTIME) -> Option<String> {
         let place = pointer(&self.name);
-        // SAFETY: the name ends with zero, the structure is ours and Windows writes only in the buffers.
-        let (date, time) = unsafe {
-            (
-                written(|buffer| {
-                    GetDateFormatEx(
-                        place,
-                        DATE_SHORTDATE,
-                        Some(&at),
-                        PCWSTR::null(),
-                        buffer,
-                        PCWSTR::null(),
-                    )
-                })?,
-                written(|buffer| {
-                    GetTimeFormatEx(place, TIME_NOSECONDS, Some(&at), PCWSTR::null(), buffer)
-                })?,
-            )
-        };
+        let date = self.date(&at)?;
+        // SAFETY: the name ends with zero, the structure is ours and Windows writes only in the buffer.
+        let time = written(|buffer| unsafe {
+            GetTimeFormatEx(place, TIME_NOSECONDS, Some(&at), PCWSTR::null(), buffer)
+        })?;
         Some(format!("{date} {time}"))
+    }
+
+    fn date(&self, at: &SYSTEMTIME) -> Option<String> {
+        let place = pointer(&self.name);
+        // SAFETY: the name ends with zero, the structure is ours and Windows writes only in the buffer.
+        written(|buffer| unsafe {
+            GetDateFormatEx(
+                place,
+                DATE_SHORTDATE,
+                Some(at),
+                PCWSTR::null(),
+                buffer,
+                PCWSTR::null(),
+            )
+        })
     }
 }
 

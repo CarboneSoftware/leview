@@ -233,6 +233,9 @@ impl MediaWindow {
 
     /// Whether the window can close now. If it is saving, or has edits that are not saved, the user is asked first (BR-08).
     pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(may_close) = self.closes_during_update(cx) {
+            return may_close;
+        }
         if let Some(saving) = &self.saving {
             let dialog = saving.dialog.clone();
             if !dialog.update(cx, |dialog, cx| dialog.may_close(window, cx)) {

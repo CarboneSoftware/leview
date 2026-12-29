@@ -2,11 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 /// Before this point of a song, Previous goes to the song before it. After it, the song starts again.
 pub const RESTART_MS: u64 = 3_000;
 
 /// What happens when a song ends.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Repeat {
     /// The next one plays, and after the last one there is silence.
     #[default]
@@ -79,6 +82,54 @@ impl Queue {
             heard: false,
             random: Random(seed),
         }
+    }
+
+    /// The one that [`Queue::songs`], [`Queue::current_song`] and [`Queue::order`] say, as it was. Nothing if they do not
+    /// go together.
+    pub fn restore(
+        songs: Vec<PathBuf>,
+        current: usize,
+        order: Option<Vec<usize>>,
+        repeat: Repeat,
+        seed: u64,
+    ) -> Option<Self> {
+        let shuffled = order.is_some();
+        let order = order.unwrap_or_else(|| (0..songs.len()).collect());
+        if order.len() != songs.len() {
+            return None;
+        }
+        let mut is_there = vec![false; songs.len()];
+        for song in &order {
+            // Each one, and only once.
+            if std::mem::replace(is_there.get_mut(*song)?, true) {
+                return None;
+            }
+        }
+        Some(Self {
+            place: order.iter().position(|song| *song == current)?,
+            songs: songs.into_iter().map(song).collect(),
+            order,
+            shuffled,
+            repeat,
+            backwards: false,
+            heard: false,
+            random: Random(seed),
+        })
+    }
+
+    /// The songs in the order in which they were given.
+    pub fn songs(&self) -> impl Iterator<Item = &Path> {
+        self.songs.iter().map(|song| song.path.as_path())
+    }
+
+    /// The number of the current one in [`Queue::songs`].
+    pub fn current_song(&self) -> usize {
+        self.order[self.place]
+    }
+
+    /// The numbers in [`Queue::songs`] of what plays in each place, if it is not in their order.
+    pub fn order(&self) -> Option<&[usize]> {
+        self.shuffled.then_some(&self.order)
     }
 
     /// Puts other songs around the current one, which goes on: `songs` in their order, where it is in the place
@@ -737,5 +788,39 @@ mod tests {
             queue.play_after("copy".into());
             assert_eq!((name(&queue).as_str(), queue.len()), ("copy", 6));
         }
+    }
+
+    #[test]
+    fn it_comes_back_as_it_was() {
+        let again = |queue: &Queue| {
+            let songs = queue.songs().map(Path::to_owned).collect();
+            let order = queue.order().map(<[usize]>::to_vec);
+            Queue::restore(songs, queue.current_song(), order, queue.repeat(), 1).unwrap()
+        };
+        let mut before = queue(5);
+        before.pick(2);
+        before.set_repeat(Repeat::All);
+        let after = again(&before);
+        assert_eq!((name(&after), after.place()), ("3".to_owned(), 2));
+        assert_eq!(after.repeat(), Repeat::All);
+        assert!(!after.is_shuffled());
+
+        before.set_shuffled(true);
+        assert!(before.forward());
+        let mut after = again(&before);
+        assert_eq!(names(&after), names(&before));
+        assert_eq!(after.place(), before.place());
+        after.set_shuffled(false);
+        assert_eq!(names(&after), ["1", "2", "3", "4", "5"]);
+
+        for (current, order) in [
+            (5, None),
+            (0, Some(vec![0, 1, 2])),
+            (0, Some(vec![0, 1, 2, 3, 3])),
+            (0, Some(vec![0, 1, 2, 3, 5])),
+        ] {
+            assert!(Queue::restore(paths(5), current, order, Repeat::Off, 1).is_none());
+        }
+        assert!(Queue::restore(Vec::new(), 0, None, Repeat::Off, 1).is_none());
     }
 }

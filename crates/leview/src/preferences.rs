@@ -1,6 +1,7 @@
 //! The settings while Leview runs. They are read once, and written shortly after each change by a thread of
 //! its own.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -76,7 +77,7 @@ impl Reading {
                 .detach();
             }
             // They cannot be read. The thread has ended, so they are not written either.
-            Err(oneshot::Canceled) => {}
+            Err(oneshot::Canceled) => preferences.are_unread = true,
         }
         cx.set_global(preferences);
     }
@@ -85,17 +86,43 @@ impl Reading {
 /// The variable with another data folder, which also makes another instance of the program.
 pub const DATA_FOLDER: &str = "LEVIEW_DATA_DIR";
 
+/// Whether it is the one of `cargo xtask update-trial`, which touches nothing of the Leview of the user.
+pub const IS_TRIAL: bool = cfg!(feature = "e2e");
+/// Its data folder, if nobody gives it another one. Its uninstaller deletes it.
+const TRIAL_FOLDER: &str = "Leview update trial";
+
 /// Where the image workers run. One with a data folder of its own, such as those of the tests, has another one.
 pub fn sandbox() -> Sandbox {
-    Sandbox::new(env::var_os(DATA_FOLDER).is_none())
+    Sandbox::new(own_folder().is_none())
+}
+
+/// The data folder, if it is not that of the user. Everything that there is only one of for each user, such as the
+/// instance and what serves File Explorer, asks this.
+pub fn own_folder() -> Option<PathBuf> {
+    own_folder_of(IS_TRIAL, env::var_os(DATA_FOLDER), local_folder())
+}
+
+fn own_folder_of(
+    is_trial: bool,
+    given: Option<OsString>,
+    local: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if !is_trial {
+        return given.map(PathBuf::from);
+    }
+    let given = given.filter(|folder| !folder.is_empty()).map(PathBuf::from);
+    // Never nothing, which would be that of the user.
+    let usual = || local.unwrap_or_else(env::temp_dir).join(TRIAL_FOLDER);
+    Some(given.unwrap_or_else(usual))
+}
+
+fn local_folder() -> Option<PathBuf> {
+    env::var_os("LOCALAPPDATA").map(PathBuf::from)
 }
 
 /// Where Leview keeps its files.
 pub fn data_folder() -> Option<PathBuf> {
-    match env::var_os(DATA_FOLDER) {
-        Some(folder) => Some(PathBuf::from(folder)),
-        None => Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Leview")),
-    }
+    own_folder().or_else(|| Some(local_folder()?.join("Leview")))
 }
 
 fn serve(path: &std::path::Path, sender: oneshot::Sender<Settings>, tasks: &Receiver<Task>) {
@@ -140,6 +167,8 @@ pub struct Preferences {
     settings: Settings,
     /// Until the settings arrive, what the user has changed meanwhile.
     early: Option<Vec<Change>>,
+    /// The file could not be read, so nobody knows what the user had chosen.
+    are_unread: bool,
     /// Nothing if they are not written.
     tasks: Option<Sender<Task>>,
 }
@@ -156,9 +185,16 @@ impl Preferences {
         cx.global::<Self>().early.is_some()
     }
 
+    /// Whether what the user had chosen is known, or that nothing was. Not if their file could not be read.
+    pub fn are_known(cx: &App) -> bool {
+        let this = cx.global::<Self>();
+        this.early.is_none() && !this.are_unread
+    }
+
     /// Takes those of the file, if it could be read, with what the user has changed.
     fn arrive(&mut self, settings: Option<Settings>) {
         let early = self.early.take().unwrap_or_default();
+        self.are_unread = settings.is_none();
         if let Some(settings) = settings {
             self.settings = settings;
             for Change { before, after } in early {
@@ -207,6 +243,13 @@ pub mod testing {
         Reading { settings, tasks }.apply(cx);
         sender
     }
+
+    /// Those of a file that cannot be read.
+    pub fn unread(cx: &mut App) {
+        let (_, settings) = oneshot::channel();
+        let (tasks, _) = mpsc::channel();
+        Reading { settings, tasks }.apply(cx);
+    }
 }
 
 #[cfg(test)]
@@ -217,6 +260,38 @@ mod tests {
     use super::*;
     use crate::app;
     use crate::i18n::Language;
+
+    /// The one that the updates are tested with never has the data of the user, whoever starts it and however.
+    #[test]
+    fn a_trial_is_always_apart_from_the_leview_of_the_user() {
+        let local = || Some(PathBuf::from(r"C:\Local"));
+        let given = || Some(OsString::from(r"D:\Trial"));
+        for is_trial in [false, true] {
+            let folder = own_folder_of(is_trial, given(), local());
+            assert_eq!(folder, Some(PathBuf::from(r"D:\Trial")));
+        }
+        assert_eq!(own_folder_of(false, None, local()), None);
+        let usual = Some(PathBuf::from(r"C:\Local\Leview update trial"));
+        assert_eq!(own_folder_of(true, None, local()), usual);
+        assert_eq!(own_folder_of(true, Some(OsString::new()), local()), usual);
+        assert!(own_folder_of(true, None, None).is_some());
+    }
+
+    /// The same in the build where it matters.
+    #[cfg(feature = "e2e")]
+    #[test]
+    fn this_trial_has_nothing_of_the_user() {
+        let of_user = local_folder().unwrap().join("Leview");
+        let own = own_folder().unwrap();
+        assert_ne!(own, of_user);
+        assert_eq!(data_folder(), Some(own.clone()));
+        let name = |folder| leview_win::instance::name(folder).unwrap();
+        assert_ne!(name(Some(own.as_path())), name(None));
+        assert_eq!(
+            format!("{:?}", sandbox()),
+            format!("{:?}", Sandbox::new(false))
+        );
+    }
 
     #[gpui::test]
     fn the_last_of_many_changes_is_written(cx: &mut TestAppContext) {

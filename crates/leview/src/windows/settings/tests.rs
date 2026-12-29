@@ -117,7 +117,7 @@ fn the_keyboard_reaches_everything_and_brings_it_into_view(cx: &mut TestAppConte
     cx.simulate_resize(size(px(420.0), px(480.0)));
     cx.run_until_parked();
     let mut reached = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..10 {
         press(cx, "tab");
         reached.push(focused(cx));
     }
@@ -130,6 +130,8 @@ fn the_keyboard_reaches_everything_and_brings_it_into_view(cx: &mut TestAppConte
             "System",
             "Open Windows Settings",
             "Remember where I left long videos",
+            "Check for updates once a day",
+            "Check now",
             "github.com/CarboneSoftware/leview",
             "Third-party licences",
         ]

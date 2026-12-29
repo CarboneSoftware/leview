@@ -24,7 +24,7 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 | 16 Timeline preview, resume and frames | done | pass | pass | review: general, performance; 2 general reviews and 1 of performance, none with blocking findings; 2 test rounds (1 fix: menus and the offer went out of a narrow window in Spanish). In the second round only the known intermittent pointer test of phase 04 failed, 1 of 5; see the notes. `bench preview` on the final code: 39 ms, no frames dropped. Only the relevant end-to-end tests ran: video_moments 12 of 12 and 9 chosen ones of other files |
 | 17 Trim, rotate and mute a video | done | pass | pass | review: general, security; 2 review rounds (1 fix: the original could be replaced after a late cancel or by a shortened result, and a false closing question), then small fixes without a new review; 2 test rounds (1 fix: the close button was cut off in the narrowest window). Quick cut of 2.6 GB in 15.4 s; slowest answer of the window during an exact cut 1.2 ms. Only the relevant end-to-end tests ran: edit_video 15 of 15, and 20 and 11 chosen ones of other files |
 | 18 Trim audio | done | pass | pass | review: general only; 1 review round without blocking findings, then three small fixes of notices without a new review; 1 test round, no criterion failed. Only the relevant end-to-end tests ran: edit_song 16 of 16, edit_video 15 of 15 and 12 chosen ones of other files |
-| 19 Updates | pending | — | — | |
+| 19 Updates | done | pass | pass | review: general, security; 2 review rounds (1 fix: isolation of the trial edition, windows opened while installing, failures hidden by the restart); 1 test round, no criterion failed. Really installed, updated, made to fail and uninstalled, always the separate edition "Leview update trial", because the user has a Leview of their own installed. updates 10 of 10; only the relevant tests of other files. Pending: the real public key, which only the user creates |
 | 20 Release 1.0 readiness | pending | — | — | |
 
 ## Deviations
@@ -217,6 +217,18 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 18: while a song is edited the queue does not advance. The copy goes after the original in the queue and plays, unless the user saved because of going to another song. Previous after 3 s only goes back to the start; otherwise Next and Previous ask about the edits.
 - 18: under 900 px the audio editor has a cover of 96 px, which the design does not show.
 - 18: the cover of Ogg and Opus reaches ffmpeg by its standard input as a metadata text, at most 64 MB.
+- 19: `PUBLIC_KEY` in `crates/leview-core/src/update.rs` is empty: only the user can create the key (`docs/releasing.md`). Without it no build accepts an update and `cargo xtask release` refuses to publish.
+- 19: new dependencies: `minisign-verify` (MIT) in the product; `ureq` now also in leview, with `native-tls-no-default`, which trusts the certificates of Windows and brings none; `minisign` only in tests.
+- 19: before replacing files, the installer copies the installed version to `previous`, puts it back if it fails, replaces `leview.exe` last and deletes the copy. It needs about 400 MB more for a moment, also when installing by hand over an older version. The installation cannot be cancelled once it copies. The plan has none of this; it serves P19/AC-5.
+- 19: the installer starts `leview.exe --after-update` also if the installation fails, so that the windows come back in the version of before.
+- 19: `reopen.json` has three optional fields more: maximised, order and repeat. The zoom of an image is not restored. Queues of more than 20,000 songs come back as their folder.
+- 19: if another process opens a file just as Leview ends, the update can fail and the windows come back without positions, order nor notice. No file or edit is lost.
+- 19: at most one automatic check a day, also when it fails; none if the settings could not be read, nor in normal builds started with `LEVIEW_DATA_DIR`.
+- 19: a failure or warning of the work that the user waited for puts the update off, with the notice in sight.
+- 19: `--register` gives the workers of the AppContainer their permission on `leview.exe` again, which an update removes (note 09). Not checked with the normal installer.
+- 19: the notes of 07 are settled: `doctor` suggests rsign2 with its version and `--locked`, and `release` reads the commit before the checks.
+- 19: new `cargo xtask update-trial`, the program `update-server` and the ignored tests of `updates.rs`. The trial edition has its own name, folder, data, identity and uninstaller, and never uses the data of an installed Leview. `cargo xtask check` also lints with the feature `e2e`.
+- 19: texts and states that the design does not have were written in both languages. Under 900 px the notice is reduced to its buttons or progress. There is no notice in the title bar while an image, video or song is edited.
 
 ## Non-blocking review notes
 
@@ -314,4 +326,9 @@ Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 - 18: tags without a name in the information panel, such as Composer or Lyrics, are in English in the Spanish dialog, as in that panel.
 - 18 (test): "Try again" after a failed save goes back to the name and folder instead of saving at once, also in videos.
 - 18 (test): not checked: listening by ear, a global media key while editing, AIFF and ALAC and lost tags or covers on screen, a real APE file, the folder picker after a failure, a full disk, scales other than 175 %, a real screen reader, and the result in another player.
+- 19 (test): if the installer is killed by force, two `is-*.tmp` files (50 MB) stay in the program folder, and neither the next update nor the uninstaller removes them.
+- 19 (test): with the Updates section, "About" is out of view at the default height of Settings. Focus given by UI Automation does not scroll to it, and its press there does nothing; Tab does scroll.
+- 19 (test): in Spanish, the question about unsaved edits puts "Guardar…" on a second line.
+- 19 (test): programs started from the packaged Claude app see a private copy of the registry and of new folders in AppData: the ignored tests of `updates.rs` were started from outside it.
+- 19 (test): not checked: the real key and a real download from GitHub, the normal installer over an installed Leview, the questions about a save or print in progress on screen, SmartScreen with a downloaded file, a full disk, a power cut half-way, scales other than 175 %, and a real screen reader.
 - After 05 (test): on a second computer (3840 x 2160 at 175 %, NVIDIA) 14 of 64 end-to-end tests failed. One failure was the pointer above; the others were a sample song that only `bench audio` made, and tests that read a name too early, assumed 100 % scale or took an ended process for a live one. The whole suite then passed once, 64 of 64, in 1102 s; the three whole runs before it had 2 failures each, not always the same ones.

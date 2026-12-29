@@ -12,11 +12,13 @@ use gpui::Global;
 use leview_core::formats::{Family, family_of_name};
 use leview_core::ipc::MediaCommand;
 use leview_core::picture::Size;
+use leview_core::queue::Queue;
 use leview_core::sequence::FolderSequence;
 use leview_core::{Error, ErrorKind};
 use leview_win::folder;
 
 use crate::media_worker::{MediaWorker, News, Plays};
+use crate::player::playback::Place;
 use crate::preferences::sandbox;
 use crate::viewer::image::ImageSource;
 use crate::workers::{ImageWorker, Opened, Pending, Song, recognise};
@@ -154,6 +156,15 @@ pub struct Opening {
     /// The songs that were opened together with it, which is the first one of them. If there are none, a song plays
     /// those of its folder.
     pub songs: Vec<PathBuf>,
+    /// How it was, if it comes back after an update.
+    pub back: Option<Back>,
+}
+
+/// How something that played was when Leview closed it.
+pub struct Back {
+    pub place: Place,
+    /// The one of the songs, where the first one is the current one.
+    pub queue: Option<Queue>,
 }
 
 impl Opening {
@@ -164,6 +175,7 @@ impl Opening {
             path,
             early,
             songs: Vec::new(),
+            back: None,
         }
     }
 
@@ -179,6 +191,7 @@ impl From<PathBuf> for Opening {
             path,
             early: None,
             songs: Vec::new(),
+            back: None,
         }
     }
 }

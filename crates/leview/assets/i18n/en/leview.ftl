@@ -626,3 +626,35 @@ film-aside-text = Windows moved { $name } aside and couldn’t put it back. The 
 film-unsure-text = Windows failed while it was replacing { $name }, and Leview couldn’t check how the files were left. If the file that was there isn’t in its place, it is in the same folder as { $old }. The new video is there as { $new }.
 film-song-aside-text = Windows moved { $name } aside and couldn’t put it back. The file that was there is now called { $old }, and the new song { $new }. Both are in the same folder: rename the one you want to { $name }.
 film-song-unsure-text = Windows failed while it was replacing { $name }, and Leview couldn’t check how the files were left. If the file that was there isn’t in its place, it is in the same folder as { $old }. The new song is there as { $new }.
+
+# New versions. The name of the version is such as 1.1
+settings-updates = Updates
+update-daily = Check for updates once a day
+update-check = Check now
+update-checking = Checking…
+update-check-failed = Couldn’t check. Look at your connection and try again.
+update-none = Leview is up to date
+update-off = Leview won’t connect to the internet by itself
+update-last-today = Last checked today
+update-last = Last checked: { $date }
+update-available = Leview { $version } is available
+update-accept = Update
+update-to = Update to Leview { $version }
+update-downloading = Downloading Leview { $version }
+update-again = Try again
+update-failed = The update couldn’t be downloaded. Leview keeps working as before.
+update-discarded = The update was discarded because it couldn’t be verified. Leview keeps working as before.
+# It is not in the design.
+update-not-installed = The update couldn’t be installed. Leview keeps working as before.
+update-unsaved-title = Save your changes before updating?
+update-unsaved-text = Leview has to restart to install version { $version }. { $name } has edits you haven’t saved.
+update-later = Update later
+update-discard = Discard and update
+# Neither are these.
+update-working-title = Wait for this before updating?
+update-working-text = Leview has to restart to install version { $version }, and it is still working on { $name }.
+update-working-wait = Update when it ends
+update-agreed-title = Ready to update
+update-agreed-text = The edits of { $name } will be discarded when Leview restarts. Another window still has something to ask you.
+update-ending-title = Updating Leview
+update-ending-text = Leview is about to restart. Your windows will come back.

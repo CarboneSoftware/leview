@@ -486,6 +486,11 @@ impl PrintDialog {
         cx.emit(PrintEvent::Closed);
     }
 
+    /// Whether the printer is still taking the image.
+    pub fn is_working(&self) -> bool {
+        self.sending.is_some()
+    }
+
     /// Whether the window can close. The first time, it waits until the printer has everything. The second one, nothing is
     /// printed.
     pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
