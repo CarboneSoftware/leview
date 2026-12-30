@@ -12,7 +12,7 @@ use crate::{doctor, fetch_native, licences};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// NFR-05.
-const LIMIT: u64 = 150_000_000;
+pub const LIMIT: u64 = 150_000_000;
 const PROGRAM: &str = "leview.exe";
 const SOURCES: &str = "SOURCES.md";
 /// What only the Leview of the tests knows (P19/AC-4).
@@ -284,6 +284,39 @@ mod tests {
         assert_eq!(of_users.installer_name(), version.installer());
         assert_ne!(trial.installer_name(), version.installer());
         assert_ne!(trial.identity(), of_users.identity());
+    }
+
+    /// P20/AC-6. Nothing else that is installed is of others: see `stage`.
+    #[test]
+    fn everything_of_others_that_is_installed_has_its_licence() {
+        let root = crate::root();
+        let list = fs::read_to_string(root.join(licences::LIST)).unwrap();
+        let list: licences::List = serde_json::from_str(&list).unwrap();
+        let sources = fs::read_to_string(root.join("native/SOURCES.md")).unwrap();
+        let mut origins = fetch_native::origins().unwrap();
+        assert_eq!(origins.len(), fetch_native::installed().unwrap().len());
+        for library in fetch_native::libraries().unwrap() {
+            let name = format!("{} {}", library.name, library.version);
+            origins.push((name.clone(), name));
+        }
+        for (file, origin) in origins {
+            let (name, version) = origin.rsplit_once(' ').unwrap();
+            let component = list
+                .components
+                .iter()
+                .find(|component| component.name == name && component.version == version);
+            let component = component.unwrap_or_else(|| panic!("{file} has no licence"));
+            assert!(!component.texts.is_empty(), "{file}");
+            assert!(
+                sources.contains(&file) && sources.contains(version),
+                "{file}"
+            );
+        }
+        for component in &list.components {
+            // More than the note of who changed it.
+            let mut texts = component.texts.iter().map(|place| &list.texts[*place]);
+            assert!(texts.any(|text| text.len() > 400), "{}", component.name);
+        }
     }
 
     /// A failure half-way cannot leave a new program with the libraries of before.

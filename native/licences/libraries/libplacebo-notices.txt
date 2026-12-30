@@ -1,0 +1,27 @@
+Copyright notices in the source code of libplacebo:
+
+Copyright (c) 2007-2016 Alexis Naveros.
+Copyright (c) 2009-2016 Nicolas P. Rougier. All rights reserved.
+Copyright (c) 2012-2014 Daniel J. Bernstein <djb@cr.yp.to>
+Copyright (c) 2012-2016 Jean-Philippe Aumasson
+Copyright (C) 2018 Philip Langdale <philipl@overt.org>
+Copyright (c) 2018-2019 Niklas Haas
+Copyright © 2013 Wessel Dankers <wsl@fruit.je>
+
+What those files say of the licence, first what most of them say:
+
+libplacebo is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+This file is part of libplacebo, which is normally licensed under the terms of the LGPL v2.1+.
+However, this file (film_grain.h) is also available under the terms of the more permissive MIT
+license:
+
+---
+
+This file is part of libplacebo, which is normally licensed under the terms of the LGPL v2.1+.
+However, this file (film_grain_av1.c) is also available under the terms of the more permissive MIT
+license:

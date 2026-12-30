@@ -50,6 +50,26 @@ rsign verify -p rsign2.pub -x test.minisig test.txt
 | The key and its copies, or the password | Nobody can be updated any more. Create another key, release a version with it, and ask everybody to install it by hand once |
 | The secret: somebody else has both | The same, at once. Say on the page of the project which versions not to trust |
 
+## Before the first version: two licences that are not resolved
+
+mpv comes already built, as `libmpv-2.dll`, with these two libraries inside. Leview and that build of mpv are under
+version 3 of the GPL, and it is not resolved whether they can be given with it:
+
+| Library | What it is for | What its text says |
+| --- | --- | --- |
+| zvbi | Teletext subtitles | `src/pdc.c` and `src/packet-830.c` name version 2 of the GPL, without a later one |
+| LCEVCdec | A video format, LCEVC | Its `COPYING` says that it must not adopt the license of the project that incorporates it, and that the exclusion of patent licenses remains |
+
+`native/libraries.toml` marks them with `unresolved`. While there is one, `cargo xtask release` refuses to publish and
+names it, and a rehearsal says so and goes on. One of these lifts it, for each library:
+
+- A `libmpv-2.dll` that is built without it. Change `native/manifest.toml`, and take the library out of
+  `native/libraries.toml` and `native/SOURCES.md`.
+- A written decision of the maintainer, in `docs/decisions/`. In `native/libraries.toml`, change `unresolved = "…"` to
+  `decision = "docs/decisions/….md"`. Only taking the mark out is not enough: the check of the licences then fails.
+
+Then run `cargo xtask licences` and commit the change.
+
 ## Each version
 
 1. Change `version` in `Cargo.toml`, in `[workspace.package]`. It has to be higher than the last one: Leview never
@@ -62,8 +82,8 @@ rsign verify -p rsign2.pub -x test.minisig test.txt
    - It checks the signature with the public key that is inside this version.
    - It shows what it is about to publish. Type the version to publish it, or anything else to stop.
 
-It refuses to start if the public key is missing, if there are changes without a commit, if the commit is not on GitHub,
-if the tag already exists, or if the version is not the one in `Cargo.toml`.
+It refuses to start if the public key is missing, if a licence is not resolved, if there are changes without a commit, if
+the commit is not on GitHub, if the tag already exists, or if the version is not the one in `Cargo.toml`.
 
 Those who have Leview are told of it the next time that it checks, once a day at most.
 
@@ -91,7 +111,7 @@ have the feature `e2e`: only these can be told where the updates are and which k
 Leview: they have their own folder, data and name in Windows, and they do not register anything.
 
 Never sign one of them: the Leview of a user would accept it. That is why their installers have another name, such as
-`Leview-update-trial-0.1.1-setup.exe`, and `cargo xtask release` signs only the installer that it has just built.
+`Leview-update-trial-1.0.1-setup.exe`, and `cargo xtask release` signs only the installer that it has just built.
 
 ### With nobody at the computer
 
@@ -104,11 +124,11 @@ minutes, so leave the computer alone meanwhile. If a trial is already installed,
 
 ### By hand
 
-1. `cargo run --release -p leview-e2e --bin update-server` offers 0.1.1 from this computer, with a key that it makes when
+1. `cargo run --release -p leview-e2e --bin update-server` offers 1.0.1 from this computer, with a key that it makes when
    it starts and never writes. It prints three lines to copy.
 2. In another PowerShell, paste those lines. The first one gives the trial a data folder that you can delete afterwards.
    Without it, the trial uses `%LOCALAPPDATA%\Leview update trial`.
-3. From there, install `target\update-trial\Leview-update-trial-0.1.0-setup.exe` and start
+3. From there, install `target\update-trial\Leview-update-trial-1.0.0-setup.exe` and start
    `& "$env:LOCALAPPDATA\Programs\Leview update trial\leview.exe"`.
 4. It finds the update after some seconds. Press *Update* in the title bar.
 

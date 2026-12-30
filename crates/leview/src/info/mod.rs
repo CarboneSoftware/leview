@@ -31,6 +31,7 @@ use crate::ui::focus::{CONTROL, TEXT, focus_ring};
 use crate::ui::icon::{Icon, icon};
 use crate::ui::link::Link;
 use crate::ui::menu::{self, Close};
+use crate::ui::reach::reachable;
 use crate::ui::tokens::{BODY, STRONG, StyledText, Theme, radius, size as sizes, space};
 use crate::viewer::image::LOADING_DELAY;
 
@@ -472,7 +473,11 @@ impl InfoPanel {
         }
     }
 
-    fn menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn menu(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let Menu { at, focus, .. } = self.menu.as_ref()?;
         let this = cx.weak_entity();
         let close = move |window: &mut Window, cx: &mut App| {
@@ -547,7 +552,7 @@ impl InfoPanel {
     fn all_button(
         &self,
         id: SharedString,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colours = Theme::of(cx).colours;
@@ -559,8 +564,7 @@ impl InfoPanel {
         } else {
             Icon::Down
         };
-        div()
-            .id(id)
+        reachable(div().id(id), ALL, &focus, window, cx)
             .debug_selector(|| ALL.to_owned())
             .role(Role::Button)
             .accessibility_id(ALL)

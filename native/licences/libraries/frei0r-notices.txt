@@ -1,0 +1,120 @@
+Copyright notices in the source code of frei0r:
+
+(C) 2009 Denis Roio - jaromil@dyne.org
+(c) Copyright 2000-2025 Denis Roio <jaromil@dyne.org>
+(c) Copyright 2004-2007 Denis Roio aka jaromil <jaromil@dyne.org>
+(c) Copyright 2025 Cynthia <cynthia2048@proton.me>
+blossom original algo is (c) 2003 by ragnar (waves 1.2)
+Copyright (C) 1995 Spencer Kimball and Peter Mattis
+Copyright (C) 1999/2000 A. Schiffler <aschiffler@home.com>
+Copyright (C) 2001 FUKUCHI Kentarou
+Copyright (C) 2001/2002 Denis Roio <jaromil@dyne.org>
+Copyright (C) 2002 TANNENBAUM Edo
+Copyright (C) 2002 W.P. van Paassen - peter@paassen.tmfweb.nl
+Copyright (C) 2004 Georg Seidel <georg@gephex.org>
+Copyright (C) 2004 Jean-Sebastien Senecal
+Copyright (C) 2004 Jean-Sebastien Senecal (js@drone.ws)
+Copyright (C) 2004 Mathieu Guindon, Julien Keable, Jean-Sebastien Senecal
+Copyright (C) 2004, 2005 Martin Bayer <martin@gephex.org>
+Copyright (C) 2004--2005 Mathieu Guindon
+copyright (C) 2004-2005 by Pawel T. Jochym <Jochym jochym at ifj edu pl>.
+Copyright (C) 2005 Georg Seidel <georg@gephex.org>
+Copyright (C) 2005 Jean-Sebastien Senecal (Drone)
+Copyright (C) 2005 Jean-Sebastien Senecal (js@drone.ws)
+copyright (C) 2005-2006 Gilles Caulier <caulier dot gilles at kdemail dot net>.
+Copyright (C) 2006 BEK - Bergen Senter for Elektronisk Kunst <bek@bek.no>
+Copyright (C) 2006 Jean-Sebastien Senecal (js@drone.ws)
+Copyright (C) 2006 Simon Perreault
+Copyright (C) 2007 binarymillenium
+Copyright (C) 2007 Julien Pommier
+Copyright (C) 2007 Michael Natterer
+Copyright (C) 2007 Richard Spindler
+Copyright (C) 2007 Richard Spindler (richard.spindler@gmail.com)
+
+Copyright (C) 2008 Albert Frisch (albert.frisch AT gmail.com)
+Copyright (C) 2008 Albert Frisch (albert.frisch@gmail.com)
+Copyright (C) 2008 binarymillenium
+Copyright (C) 2008 Richard Spindler (richard.spindler AT gmail.com)
+Copyright (C) 2008 Richard Spindler (richard.spindler@gmail.com)
+Copyright (C) 2008 Salsaman (salsaman@gmail.com)
+Copyright (C) 2009 Dan Dennedy <dan@dennedy.org>
+Copyright (C) 2009 Maksim Golovkin (m4ks1k@gmail.com)
+Copyright (C) 2009 Maksim Golovkin (m4ks1k@gmail.com), 2025 Cynthia (cynthia2048@proton.me)
+Copyright (C) 2010 Marko Cebokli http://lea.hamradio.si/~s57uuu
+Copyright (C) 2010 Simon Andreas Eugster (simon.eu@gmail.com)
+Copyright (C) 2010 Till Theato (root@ttill.de)
+Copyright (C) 2010-2011 Simon Andreas Eugster (simon.eu@gmail.com)
+Copyright (C) 2011 Dan Dennedy <dan@dennedy.org>
+Copyright (C) 2011 Marko Cebokli http://lea.hamradio.si/~s57uuu
+Copyright (C) 2011 Simon Andreas Eugster (simon.eu@gmail.com)
+Copyright (C) 2012 Marko Cebokli http://lea.hamradio.si/~s57uuu
+Copyright (C) 2012 Steinar H. Gunderson <sgunderson@bigfoot.com>
+Copyright (C) 2013 Marko Cebokli http://lea.hamradio.si/~s57uuu
+Copyright (C) 2013 Samuel Mimram
+Copyright (C) 2013 Vadim Druzhin <cdslow@mail.ru>
+Copyright (C) 2014 Brian Matherly (pez4brian@yahoo.com)
+Copyright (C) 2016 IDENT Software ~ http://identsoft.org
+Copyright (C) 2016 Tolga Mizrak
+Copyright (C) 2017 Chungzuwalla
+Copyright (C) 2018 Dan Dennedy <dan@dennedy.org>
+Copyright (C) 2018 Matthias Schnöll (matthias.schnoell AT gmail.com)
+Copyright (C) 2018-2020 d-j-a-y & vloop
+Copyright (C) 2020-2023 Brendan Hack (github@bendys.com)
+Copyright (C) 2024 Erik H. Beck, bacon@tahomasoft.com
+
+Copyright (C) 2024 Johann JEG (johannjeg1057@gmail.com)
+Copyright (C) 2025 Cynthia (cynthia2048@proton.me)
+Copyright (C) 2026 Asterleen ~ https://asterleen.com
+Copyright (C) 2026 Cynthia (cynthia2048@proton.me)
+Copyright (C) 2026 Gabriel Lobo (https://olobo.xyz)
+Copyright (C) 2026 Harveyes
+Copyright (C) 2026 PakeMPC
+Copyright 2006 Jerry Huxtable
+Copyright 2012 Janne Liljeblad
+Copyright 2012 Janne Liljeblad, 2025 Cynthia
+main algorithm: (c) Copyright 2003 Dries Pruimboom <dries@irssystems.nl>
+
+What those files say of the licence, first what most of them say:
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+---
+
+This source code is free software; you can redistribute it and/or modify it under the terms of the
+GNU Public License as published by the Free Software Foundation; either version 3 of the License, or
+(at your option) any later version.
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 3 of the
+License, or (at your option) any later version.
+
+---
+
+This library is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+This source code is free software; you can redistribute it and/or modify it under the terms of the
+GNU Public License as published by the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+---
+
+SPDX-License-Identifier: GPL-2.0-or-later Copyright (C) 2024 Erik H. Beck, bacon@tahomasoft.com
+https://www.gnu.org/licenses/old-licenses/gpl-2.0-standalone.html
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.

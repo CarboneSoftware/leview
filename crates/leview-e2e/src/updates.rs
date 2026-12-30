@@ -360,11 +360,11 @@ mod tests {
     fn it_offers_what_each_case_says() {
         let folder = std::env::temp_dir().join(format!("leview-server-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
-        let installer = folder.join("Leview-update-trial-0.1.1-setup.exe");
+        let installer = folder.join("Leview-update-trial-1.0.1-setup.exe");
         let bytes: Vec<u8> = (0..1000_u32).map(|place| place as u8).collect();
         fs::write(&installer, &bytes).unwrap();
         let latest = "/repos/CarboneSoftware/leview/releases/latest";
-        let file = "/CarboneSoftware/leview/releases/download/v0.1.1/Leview-0.1.1-setup.exe";
+        let file = "/CarboneSoftware/leview/releases/download/v1.0.1/Leview-1.0.1-setup.exe";
         for (name, case) in Case::ALL {
             assert_eq!(Case::named(name), Some(case));
             let server = UpdateServer::start(&installer, case).unwrap();
@@ -372,7 +372,7 @@ mod tests {
             let expected: &[u8] = match case {
                 Case::Limit => b"",
                 Case::NothingNew => br#"{"tag_name":"v0.0.1"}"#,
-                _ => br#"{"tag_name":"v0.1.1"}"#,
+                _ => br#"{"tag_name":"v1.0.1"}"#,
             };
             assert_eq!(body(&release), expected, "{name}");
             let signature = ask(&server, &format!("{file}.minisig"));
@@ -401,7 +401,7 @@ mod tests {
             assert_eq!(server.asked().len(), 3);
         }
         // Nor does it offer one of the users.
-        for name in ["other.exe", "Leview-0.1.1-setup.exe"] {
+        for name in ["other.exe", "Leview-1.0.1-setup.exe"] {
             fs::write(folder.join(name), &bytes).unwrap();
             assert!(UpdateServer::start(&folder.join(name), Case::Good).is_err());
         }

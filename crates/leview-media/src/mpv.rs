@@ -197,6 +197,8 @@ pub enum Event {
     Ended(Option<Error>),
     /// The file is a list of other files, which mpv would open now.
     Redirected,
+    /// It begins to move to another point.
+    Seeking,
     /// The first picture after opening or moving is on screen.
     Restarted,
     /// The answer to a command, by the number it was sent with, with its error if it failed.
@@ -414,6 +416,7 @@ impl Mpv {
                     }
                 }
                 8 => Event::Loaded,
+                20 => Event::Seeking,
                 21 => Event::Restarted,
                 22 => Event::Changed(
                     event.reply_userdata,

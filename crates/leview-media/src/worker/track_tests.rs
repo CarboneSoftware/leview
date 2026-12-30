@@ -133,6 +133,34 @@ fn add(path: &Path) -> MediaCommand {
     }
 }
 
+/// mpv says what became of a jump after another file has taken its place, which had already ended the jump.
+#[test]
+fn a_jump_that_another_file_ends_is_answered_once() {
+    let mpv = mpv(&[("ao", "null")]);
+    let path = sample("tracks/two-audio.mkv");
+    let mut film = Trial::new(&mpv);
+    // The first time there is no file to jump in, and mpv says that it cannot.
+    for _ in 0..3 {
+        film.obey(MediaCommand::Seek {
+            ms: 8_000,
+            exact: true,
+        })
+        .unwrap();
+        film.obey(load(&path)).unwrap();
+        film.until("it does not start", |_, file| file.started);
+        // What was asked for later has its answer later.
+        film.obey(MediaCommand::Pause).unwrap();
+        film.until_said(&format!("{{\"id\":{},\"ok\"", film.last_id), 1);
+    }
+    let said = film.said();
+    for id in 1..=film.last_id {
+        let answer = format!("{{\"id\":{id},");
+        let answers = said.lines().filter(|line| line.starts_with(&answer));
+        assert_eq!(answers.count(), 1, "{id} in {said}");
+    }
+    assert!(film.player.answered.is_empty());
+}
+
 /// FR-25/AC-1.
 #[test]
 fn another_sound_is_chosen_without_starting_again() {

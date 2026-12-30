@@ -160,6 +160,8 @@ impl Bar {
             },
         )
         .over(over)
+        .shortcut(t(cx, "shortcut-position"))
+        .unseen(self.hidden)
         .on_hover(move |seconds, window, cx| {
             let _ = looked.update(cx, |playback, cx| match seconds {
                 Some(seconds) => {
@@ -309,10 +311,8 @@ impl Bar {
             )
             .when(!is_narrow(window), |group| {
                 group.child(
-                    div()
-                        .w(px(VOLUME_WIDTH))
-                        .mr(px(space::S8))
-                        .child(Slider::new(
+                    div().w(px(VOLUME_WIDTH)).mr(px(space::S8)).child(
+                        Slider::new(
                             "volume",
                             t(cx, "player-volume"),
                             [f64::from(volume), 100.0, f64::from(VOLUME_STEP)],
@@ -322,7 +322,10 @@ impl Bar {
                                     playback.set_volume(value.round() as u8, cx);
                                 });
                             },
-                        )),
+                        )
+                        .shortcut(t(cx, "shortcut-volume"))
+                        .unseen(self.hidden),
+                    ),
                 )
             })
     }

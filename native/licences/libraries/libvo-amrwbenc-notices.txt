@@ -1,0 +1,6 @@
+Copyright notices in the source code of libvo-amrwbenc:
+
+Copyright (C) 2009 Martin Storsjo
+Copyright (C) 2010 Martin Storsjo
+Copyright (C) 2012 The Android Open Source Project
+Copyright 2003-2010, VisualOn, Inc.

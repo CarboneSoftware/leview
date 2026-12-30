@@ -1,0 +1,493 @@
+Copyright notices in the source code of GnuTLS:
+
+Copyright (C) 1984, 1989-1990, 2000-2015, 2018-2021 Free Software Foundation, Inc.
+Copyright (C) 1990, 1998, 2000-2001, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990, 1998-2001, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990, 2001, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990-2000, 2002-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1990-2000, 2003-2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1990-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 1993, 1996-1997, 1999-2000, 2003-2004, 2006, 2008-2026
+Copyright (C) 1991, 1996-1998, 2002-2004, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 1996-1999, 2001, 2004, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 2004-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991-1994, 1996-1998, 2000, 2004, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 1992, 1995, 1997-1998, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992, 1995-2002, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 1992, 1995-2003, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 1992, 1999, 2001, 2003, 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992-2001, 2003-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992-2026 Free Software Foundation, Inc.
+Copyright (C) 1993-2026 Free Software Foundation, Inc.
+Copyright (C) 1994, 1996-1998, 2001, 2003, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 1994-2025 Free Software Foundation, Inc.
+Copyright (C) 1994-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 1997-1998, 2003-2004, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 1998, 2001, 2003, 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 1999, 2001-2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 2001-2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1996, 2001, 2003, 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1996, 2001-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1997, 2003, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-2017 Free Software Foundation, Inc.
+
+Copyright (C) 1995-2022 Jean-loup Gailly and Mark Adler
+Copyright (C) 1995-2026 Free Software Foundation, Inc.
+Copyright (c) 1996,1999 by Internet Software Consortium.
+Copyright (C) 1996-1998, 2001-2003, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (c) 1996-1999 by Internet Software Consortium.
+Copyright (C) 1996-2026 Free Software Foundation, Inc.
+Copyright (C) 1997, 2001-2002, 2004-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1997, 2001-2002, 2004-2026 Free Software Foundation, Inc.
+Copyright (C) 1997, 2003-2004, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-1998, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-1999, 2002-2004, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-2000, 2002-2004, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-2026 Free Software Foundation, Inc.
+Copyright (C) 1998, 2001, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-2002, 2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002-2003, 2005, 2007, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002-2003, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002-2003, 2006-2007, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2003-2004, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2004-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2000, 2002-2003, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2000, 2002-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2002, 2005-2026 Free Software Foundation, Inc.
+
+Copyright (C) 1999-2002, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (c) 2000, 2001 Markus Friedl. All rights reserved.
+Copyright (C) 2000, 2001, 2002, 2003, 2004, 2005, 2007, 2008, 2010
+Copyright (C) 2000, 2001, 2002, 2003, 2004, 2005, 2007, 2009, 2010
+Copyright (C) 2000, 2001, 2008 Niels Möller
+Copyright (C) 2000, 2002, 2004-2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000, 2003, 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000, 2004, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2002, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2003, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2012 Free Software Foundation, Inc.
+Copyright (C) 2000-2013 Free Software Foundation, Inc.
+Copyright (C) 2000-2016 Free Software Foundation, Inc.
+Copyright (C) 2000-2018 Free Software Foundation, Inc.
+Copyright (C) 2000-2025 Free Software Foundation, Inc.
+Copyright (C) 2001 Niels Möller
+Copyright (C) 2001, 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2011 Niels Möller
+Copyright (C) 2001,2002 Paul Sheer
+Copyright (C) 2001-2002, 2004-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2007, 2009-2026 Free Software Foundation, Inc.
+
+Copyright (C) 2001-2002, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2004, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2012 Free Software Foundation, Inc.
+Copyright (C) 2001-2014 Free Software Foundation, Inc.
+Copyright (C) 2001-2015 Free Software Foundation, Inc.
+Copyright (C) 2001-2016 Free Software Foundation, Inc.
+Copyright (C) 2001-2018 Free Software Foundation, Inc.
+Copyright (C) 2001-2026 Free Software Foundation, Inc.
+Copyright (C) 2002 Andrew McDonald
+Copyright (c) 2002 Andrew McDonald <andrew@mcdonald.org.uk>
+Copyright (C) 2002 Niels Möller
+Copyright (C) 2002, 2004-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006, 2009, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006-2007, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2003, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2004, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2010, 2012 Free Software Foundation, Inc.
+Copyright (C) 2002-2012 Free Software Foundation, Inc.
+Copyright (C) 2002-2015 Free Software Foundation, Inc.
+Copyright (C) 2002-2016 Free Software Foundation, Inc.
+Copyright (C) 2002-2025 Free Software Foundation, Inc.
+Copyright (C) 2002-2026 Free Software Foundation, Inc.
+
+Copyright (C) 2003, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2006-2007, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2003-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003-2012 Free Software Foundation, Inc.
+Copyright (C) 2003-2014 Free Software Foundation, Inc.
+Copyright (C) 2003-2015 Free Software Foundation, Inc.
+Copyright (C) 2003-2016 Free Software Foundation, Inc.
+Copyright (C) 2003-2018 Free Software Foundation, Inc.
+Copyright (C) 2003-2026 Free Software Foundation, Inc.
+Copyright (C) 2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 2004, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 2004, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2004-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2004-2012 Free Software Foundation, Inc.
+Copyright (C) 2004-2014 Free Software Foundation, Inc.
+Copyright (C) 2004-2015 Free Software Foundation, Inc.
+Copyright (C) 2004-2026 Free Software Foundation, Inc.
+Copyright (C) 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2005, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 2005-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2005-2012 Free Software Foundation, Inc.
+Copyright (C) 2005-2015 Free Software Foundation, Inc.
+Copyright (C) 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2006, 2009-2026 Free Software Foundation, Inc.
+
+Copyright (C) 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2006-2007, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2006-2012 Free Software Foundation, Inc.
+Copyright (C) 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2007-2008, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2007-2012 Free Software Foundation, Inc.
+Copyright (C) 2007-2016 Free Software Foundation, Inc.
+Copyright (C) 2007-2026 Free Software Foundation, Inc.
+Copyright (c) 2008 Alexander von Gernler. All rights reserved.
+Copyright (C) 2008 Free Software Foundation, Inc.
+Copyright (C) 2008 Joe Orton <joe@manyfish.co.uk>
+Copyright (C) 2008, 2010-2012 Free Software Foundation, Inc.
+Copyright (C) 2008, Joe Orton <joe@manyfish.co.uk>
+Copyright (C) 2008-2012 Free Software Foundation, Inc.
+Copyright (C) 2008-2016 Free Software Foundation, Inc.
+Copyright (C) 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2009-2010, 2012 Free Software Foundation, Inc.
+Copyright (C) 2009-2012 Free Software Foundation, Inc.
+Copyright (C) 2009-2013 Free Software Foundation, Inc.
+Copyright (C) 2009-2018 Free Software Foundation, Inc.
+Copyright (C) 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2010 Niels Möller
+Copyright (C) 2010-2012 Free Software Foundation, Inc.
+Copyright (C) 2010-2014 Free Software Foundation, Inc.
+Copyright (C) 2010-2016 Free Software Foundation, Inc.
+Copyright (C) 2010-2022 Free Software Foundation, Inc.
+Copyright (C) 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2011
+
+Copyright (C) 2011-2012 Free Software Foundation, Inc.
+Copyright (C) 2011-2014 Free Software Foundation, Inc.
+Copyright (C) 2011-2016 Free Software Foundation, Inc.
+Copyright (C) 2011-2018 Free Software Foundation, Inc.
+Copyright (C) 2011-2019 Free Software Foundation, Inc.
+Copyright (C) 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 2012 Free Software Foundation
+Copyright (C) 2012 Free Software Foundation, Inc.
+Copyright (C) 2012 INRIA Paris-Rocquencourt
+Copyright (C) 2012 KU Leuven
+Copyright (C) 2012 Lucas Fisher *lucas.fisher [at] gmail.com
+Copyright (C) 2012 Nikos Mavrogiannopoulos
+Copyright (C) 2012 Nikos Mavrogiannopoulos, Niels Möller
+Copyright (C) 2012,2013 Free Software Foundation, Inc.
+Copyright (C) 2012-2014 Free Software Foundation, Inc.
+Copyright (C) 2012-2015 Nikos Mavrogiannopoulos
+Copyright (C) 2012-2016 Nikos Mavrogiannopoulos
+Copyright (C) 2012-2017 Free Software Foundation, Inc.
+Copyright (C) 2012-2018 Nikos Mavrogiannopoulos
+Copyright (C) 2012-2026 Free Software Foundation, Inc.
+Copyright (C) 2013
+Copyright (C) 2013 Christian Grothoff
+Copyright (C) 2013 Frank Morgner
+Copyright (C) 2013 Niels Möller
+Copyright (C) 2013 Nikos Mavrogiannopoulos
+Copyright (C) 2013 Red Hat
+Copyright (C) 2013, 2014 Red Hat
+Copyright (C) 2013,2014 Nikos Mavrogiannopoulos
+Copyright (C) 2013-2014 Nikos Mavrogiannopoulos
+Copyright (C) 2013-2016 Nikos Mavrogiannopoulos
+
+Copyright (C) 2013-2017 Nikos Mavrogiannopoulos
+Copyright (C) 2013-2017 Red Hat
+Copyright (C) 2013-2018 Nikos Mavrogiannopoulos
+Copyright (C) 2013-2018 Red Hat
+Copyright (C) 2014 Free Software Foundation, Inc.
+Copyright (C) 2014 Nikos Mavrogiannopoulos
+Copyright (C) 2014 Red Hat
+Copyright (C) 2014 Red Hat, Inc.
+Copyright (C) 2014-2015 Nikos Mavrogiannopoulos
+Copyright (C) 2014-2015 Red Hat, Inc.
+Copyright (C) 2014-2016 Free Software Foundation
+Copyright (C) 2014-2016 Free Software Foundation, Inc.
+Copyright (C) 2014-2016 Nikos Mavrogiannopoulos
+Copyright (C) 2014-2016 Red Hat
+Copyright (C) 2014-2016 Red Hat, Inc.
+Copyright (C) 2014-2017 Red Hat
+Copyright (C) 2014-2017 Red Hat, Inc.
+Copyright (C) 2015 Dmitry Eremin-Solenikov
+Copyright (C) 2015 Dmity Eremin-Solenikov
+Copyright (C) 2015 Nikos Mavrogiannopoulos
+Copyright (C) 2015 Nikos Mavrogiannopoulos, Inc.
+Copyright (C) 2015 Red Hat, Inc.
+Copyright (C) 2015-2016 Nikos Mavrogiannopoulos
+Copyright (C) 2015-2016 Red Hat, Inc.
+Copyright (C) 2015-2017 Red Hat, Inc.
+Copyright (C) 2015-2018 Red Hat, Inc.
+Copyright (C) 2015-2019 Red Hat, Inc.
+Copyright (C) 2015-2026 Free Software Foundation, Inc.
+Copyright (C) 2016 - 2018 ARPA2 project
+Copyright (C) 2016 Dmitry Eremin-Solenikov
+
+Copyright (C) 2016 Free Software Foundation, Inc.
+Copyright (C) 2016 Red Hat
+Copyright (C) 2016 Red Hat, Inc.
+Copyright (C) 2016, 2017 Red Hat, Inc.
+Copyright (C) 2016-2017 Red Hat, Inc.
+Copyright (C) 2016-2018 Red Hat, Inc.
+Copyright (C) 2016-2019 Red Hat, Inc.
+Copyright (C) 2016-2026 Free Software Foundation, Inc.
+Copyright (C) 2017 - 2018 ARPA2 project
+Copyright (C) 2017 Dmitry Eremin-Solenikov
+Copyright (C) 2017 Free Software Foundation, Inc.
+Copyright (C) 2017 Nikos Mavrogiannopoulos
+Copyright (C) 2017 Red Hat
+Copyright (C) 2017 Red Hat, Inc.
+Copyright (C) 2017 Stephan Mueller <smueller@chronox.de>
+Copyright (C) 2017 Tim Rühsen
+Copyright (C) 2017-2018 Free Software Foundation, Inc.
+Copyright (C) 2017-2018 Red Hat, Inc.
+Copyright (C) 2017-2019 Red Hat, Inc.
+Copyright (C) 2017-2022 Red Hat, Inc.
+Copyright (C) 2017-2026 Free Software Foundation, Inc.
+Copyright (C) 2018 ARPA2 project
+Copyright (C) 2018 Dmitry Eremin-Solenikov
+Copyright (C) 2018 Free Software Foundation, Inc.
+Copyright (C) 2018 Red Hat, Inc.
+Copyright (C) 2018-2026 Free Software Foundation, Inc.
+Copyright (C) 2019 Red Hat, Inc.
+Copyright (C) 2019-2026 Free Software Foundation, Inc.
+Copyright (C) 2020 Red Hat, Inc.
+Copyright (C) 2020-2022 Red Hat, Inc.
+
+Copyright (C) 2020-2026 Free Software Foundation, Inc.
+Copyright (C) 2021 Daiki Ueno
+Copyright (C) 2021 Free Software Foundation, Inc.
+Copyright (C) 2021 Red Hat, Inc.
+Copyright (C) 2021-2022 Daiki Ueno
+Copyright (C) 2022 Red Hat, Inc.
+Copyright (C) 2022 Tobias Heider <tobias.heider@canonical.com>
+Copyright (C) 2022-2025 The crypto-auditing developers.
+Copyright (C) 2023-2026 Free Software Foundation, Inc.
+Copyright (C) 2024-2026 Free Software Foundation, Inc.
+Copyright (C) 2025 Free Software Foundation, Inc.
+Copyright (C) 2025 Red Hat
+Copyright (C) 2025 Red Hat, Inc.
+Copyright (C) 2025-2026 Free Software Foundation, Inc.
+Copyright 2008-2026 Free Software Foundation, Inc.
+Copyright 2013 Google Inc. All Rights Reserved.
+Copyright 2013-2026 Free Software Foundation, Inc.
+Copyright 2015-2026 Free Software Foundation, Inc.
+Copyright 2016-2026 Free Software Foundation, Inc.
+Copyright 2017-2018, Fraunhofer SIT sponsored by Infineon Technologies AG
+Copyright 2017-2026 Free Software Foundation, Inc.
+Copyright 2020-2026 Free Software Foundation, Inc.
+Copyright 2021-2026 Free Software Foundation, Inc.
+Copyright 2022-2026 Free Software Foundation, Inc.
+Copyright 2024-2026 Free Software Foundation, Inc.
+Copyright © 2008-2012 Intel Corporation.
+Copyright © 2012 Free Software Foundation.
+Copyright © 2014 Nikos Mavrogiannopoulos
+Copyright © 2014 Red Hat, Inc.
+Copyright © 2014-2016 Red Hat, Inc.
+
+Copyright © 2015-2016 Dyalog Ltd.
+Copyright © 2015-2016 Red Hat, Inc.
+Copyright © 2018-2021 David Woodhouse.
+Copyright © 2019,2021 Red Hat, Inc.
+Copyright © 2025 David Dudas
+Copyright © 2026 David Dudas
+Copyright: 2009-2012 Aleksey Kravchenko <rhash.admin@gmail.com>
+Copyright: 2015, 2016 Dmitry Eremin-Solenikov <dbaryshkov@gmail.com>
+Copyright: 2015-2015 Dmitry Eremin-Solenikov <dbaryshkov@gmail.com>
+Copyright: 2017 Dmitry Eremin-Solenikov <dbaryshkov@gmail.com>
+Portions Copyright (C) 2001 Niels Moeller
+Portions Copyright (C) 2002,2003 Nikos Mavrogiannopoulos
+
+What those files say of the licence, first what most of them say:
+
+The GnuTLS is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+This file is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+This file is free software. It is dual-licensed under "the GNU LGPLv3+ or the GNU GPLv2+". You can
+redistribute it and/or modify it under either - the terms of the GNU Lesser General Public License
+as published by the Free Software Foundation, either version 3, or (at your option) any later
+version, or - the terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2, or (at your option) any later version, or - the same dual license "the
+GNU LGPLv3+ or the GNU GPLv2+".
+
+---
+
+GnuTLS is free software: you can redistribute it and/or modify it under the terms of the GNU General
+Public License as published by the Free Software Foundation, either version 3 of the License, or (at
+your option) any later version.
+
+---
+
+ALTERNATIVELY, provided that this notice is retained in full, this product may be distributed under
+the terms of the GNU General Public License (GPL), in which case the provisions of the GPL apply
+INSTEAD OF those given above.
+
+---
+
+The GNUTLS library is free software; you can redistribute it and/or modify it under the terms of the
+GNU Lesser General Public License as published by the Free Software Foundation; either version 2.1
+of the License, or (at your option) any later version.
+
+---
+
+GNU Nettle is free software: you can redistribute it and/or modify it under the terms of either:
+
+the GNU Lesser General Public License as published by the Free Software Foundation; either version 3
+of the License, or (at your option) any later version.
+
+or
+
+the GNU General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+or both in parallel, as here.
+
+---
+
+The LIBTASN1 library is free software; you can redistribute it and/or modify it under the terms of
+the GNU Lesser General Public License as published by the Free Software Foundation; either version
+2.1 of the License, or (at your option) any later version.
+
+---
+
+The GNU C Library is free software; you can redistribute it and/or modify it under the terms of the
+GNU Lesser General Public License as published by the Free Software Foundation; either version 2.1
+of the License, or (at your option) any later version.
+
+---
+
+GnuTLS is free software; you can redistribute it and/or modify it under the terms of the GNU Lesser
+General Public License as published by the Free Software Foundation; either version 2.1 of the
+License, or (at your option) any later version.
+
+---
+
+The nettle library is free software; you can redistribute it and/or modify it under the terms of the
+GNU Lesser General Public License as published by the Free Software Foundation; either version 2.1
+of the License, or (at your option) any later version.
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+GnuTLS-extra is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+---
+
+SPDX-License-Identifier: MIT OR Unlicense Copyright (C) 2022-2025 The crypto-auditing developers.
+
+---
+
+Libgcrypt is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+The libdane library is free software; you can redistribute it and/or modify it under the terms of
+the GNU Lesser General Public License as published by the Free Software Foundation; either version
+2.1 of the License, or (at your option) any later version.
+
+---
+
+libdane is free software; you can redistribute it and/or modify it under the terms of the GNU Lesser
+General Public License as published by the Free Software Foundation; either version 2.1 of the
+License, or (at your option) any later version.
+
+---
+
+This file is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+#if @HAVE_STRUCT_SOCKADDR_STORAGE@ Make the 'struct sockaddr_storage' field 'ss_family' visible on
+AIX 7.1. if !@HAVE_STRUCT_SOCKADDR_STORAGE_SS_FAMILY@ ifndef ss_family define ss_family __ss_family
+endif endif #else Code taken from glibc sysdeps/unix/sysv/linux/bits/socket.h on 2009-05-08,
+licensed under LGPLv2.1+, plus portability fixes. define __ss_aligntype unsigned long int define
+_SS_SIZE 256 define _SS_PADSIZE \ (_SS_SIZE - ((sizeof (sa_family_t) >= alignof (__ss_aligntype) \ ?
+sizeof (sa_family_t) \: alignof (__ss_aligntype)) \ + sizeof (__ss_aligntype)))
+
+---
+
+This library is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+This code is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+This file was automatically generated from tss2_esys.h, which is covered by the following license:
+SPDX-License-Identifier: BSD-2-Clause
+
+---
+
+This file was automatically generated from tss2_mu.h, which is covered by the following license:
+SPDX-License-Identifier: BSD-2-Clause
+
+---
+
+This file was automatically generated from tss2_tctildr.h, which is covered by the following
+license: SPDX-License-Identifier: BSD-2-Clause
+
+---
+
+This source code is licensed under both the BSD-style license (found in the LICENSE file in the root
+directory of this source tree) and the GPLv2 (found in the COPYING file in the root directory of
+this source tree). You may select, at your option, one of the above-listed licenses.
+
+---
+
+LIBTASN1 is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.

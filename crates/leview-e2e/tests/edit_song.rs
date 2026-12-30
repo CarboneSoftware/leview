@@ -18,6 +18,7 @@ use std::time::Duration;
 use common::expected;
 use leview_e2e::Leview;
 use leview_win::identity::ID;
+use leview_win::window::ask_to_end_session;
 use serde_json::Value;
 use trim::{
     Media, choose_part, end_ffmpeg, ffmpeg_of, has, name, probe, said_in_dialog, seconds_at, set,
@@ -383,6 +384,34 @@ fn closing_during_a_save_asks_whether_to_wait_or_to_cancel() {
     assert!((0..4).any(|_| leview.titled(&title).is_ok()));
     assert!(song.is_intact());
     assert_eq!(song.names(), [copy.as_str(), "Bay.mp3"]);
+}
+
+/// BR-08: a window that nobody sees is not drawn, and it has to notice the end of its save all the same.
+#[test]
+fn a_minimised_window_lets_the_session_end_once_it_has_saved() {
+    const LIMIT: Duration = Duration::from_secs(5);
+    let song = heavy();
+    for is_asked_before in [false, true] {
+        let mut leview = song.about_to_save_for_long();
+        song.begin_long_save(&leview);
+        leview.minimise(true).unwrap();
+        if is_asked_before {
+            assert!(!ask_to_end_session(leview.process(), false, LIMIT));
+        }
+        let copy = format!("{}.mp3", trimmed("Bay"));
+        let is_saved = || (song.names() == [copy.as_str(), "Bay.mp3"]).then_some(());
+        // It takes longer than what is waited for once.
+        assert!((0..4).any(|_| leview.wait_for("the copy", is_saved).is_ok()));
+        // Leview may need a moment after the file is there.
+        sleep(Duration::from_secs(2));
+        assert!(
+            ask_to_end_session(leview.process(), true, LIMIT),
+            "asked before: {is_asked_before}"
+        );
+        assert!(leview.wait_for_exit().unwrap().success());
+        fs::remove_file(song.path.with_file_name(&copy)).unwrap();
+        song.is_alone();
+    }
 }
 
 /// As FR-29/AC-8. Only the `ffmpeg.exe` of this Leview is ended.

@@ -11,6 +11,7 @@ use gpui::{
 use super::button::IconButton;
 use super::focus::{CONTROL, focus_ring};
 use super::icon::{Icon, icon};
+use super::reach::reachable;
 use super::scroll::scrolled;
 use super::tokens::{BODY, CAPTION, StyledText, Theme, radius, size, space};
 use crate::app::{FocusNext, FocusPrevious};
@@ -347,12 +348,11 @@ pub fn line_of(
     label: SharedString,
     shortcut: Option<SharedString>,
     focus: &FocusHandle,
-    window: &Window,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Stateful<Div> {
     let colours = Theme::of(cx).colours;
-    div()
-        .id(id)
+    reachable(div().id(id), id, focus, window, cx)
         .debug_selector(|| id.to_owned())
         .role(Role::MenuItem)
         .accessibility_id(id)

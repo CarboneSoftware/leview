@@ -5,10 +5,13 @@ use std::path::Path;
 
 use gpui::{App, AppContext, Context, Entity, FocusHandle, SharedString, Subscription, Window};
 use leview_core::ipc::ImageInfo;
+use leview_core::trace;
+use leview_win::messages::hold_session;
 
 use super::edit::{Editor, Intent};
 use super::{MediaWindow, SaveAs};
 use crate::editor::save_dialog::{SaveDialog, SaveEvent, Subject};
+use crate::i18n::t_with;
 use crate::opening::Opening;
 use crate::print::PrintDialog;
 use crate::viewer::file_error::file_name;
@@ -151,12 +154,13 @@ impl MediaWindow {
                 }
             },
         );
+        let guarded = Self::guarded(&dialog, events, cx);
         self.saving = Some(Saving {
             focus: dialog.read(cx).focus().clone(),
             dialog,
             was_playing,
             after,
-            _events: events,
+            _events: guarded,
         });
         cx.notify();
     }
@@ -256,6 +260,41 @@ impl MediaWindow {
         self.play_trimmed_again(window, cx);
         self.finish_editing(Intent::Close, window, cx);
         false
+    }
+
+    /// While something here would be lost, Windows does not end the session without the user knowing why. After that, the
+    /// window asks as if it were being closed. It does not wait to be drawn, because a window that is minimised may not be.
+    pub(super) fn guard_session(&mut self, cx: &App) {
+        let name = self.file.as_ref().map(|file| file_name(&file.path));
+        let reason = name.and_then(|name| {
+            let reason = if self.is_working(cx) {
+                "session-working"
+            } else if self.has_edits(cx) {
+                "edit-leave-text"
+            } else {
+                return None;
+            };
+            Some(t_with(cx, reason, "name", name.to_string()))
+        });
+        if reason == self.session_reason {
+            return;
+        }
+        if let Some(handle) = self.native
+            && let Err(error) = hold_session(handle, reason.as_deref())
+        {
+            trace::failure("session_not_held", &error);
+        }
+        self.session_reason = reason;
+    }
+
+    /// The session also follows what happens in an editor or a dialog, whose `events` these are.
+    pub(super) fn guarded<T: 'static>(
+        entity: &Entity<T>,
+        events: Subscription,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let changes = cx.observe(entity, |this, _, cx| this.guard_session(cx));
+        Subscription::join(events, changes)
     }
 
     /// Asks before the window closes, however the user closes it.

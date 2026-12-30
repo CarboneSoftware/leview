@@ -1,23 +1,28 @@
 //! The components by others that Leview includes. Choosing one shows its licence. Design: `settings-licences`.
 
+use std::mem;
 use std::ops::Range;
 
 use gpui::{
     AccessibleAction, AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, list, px, text,
+    InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    list, px, relative, text,
 };
 
 use crate::i18n::t;
 use crate::licences::Licences;
 use crate::ui::focus::{CONTROL, focus_ring};
 use crate::ui::icon::{Icon, icon};
+use crate::ui::reach::reachable;
 use crate::ui::tokens::{BODY, STRONG, StyledText, Theme, radius, space};
 
 const ICON: f32 = 18.0;
 const ROW: f32 = 36.0;
 /// What is prepared out of view.
 const OVERDRAW: f32 = 400.0;
+/// How much of a row the short name of a licence takes at most.
+const LICENCE: f32 = 0.45;
 /// How much of the view the page keys move.
 const PAGE: f32 = 0.8;
 
@@ -40,6 +45,10 @@ pub struct LicencesView {
     cursor: usize,
     /// One for each component: the list keeps the one with the keyboard even while it is out of view.
     focus: Vec<FocusHandle>,
+    /// The one that has the keyboard, as it was last drawn.
+    focused: Option<usize>,
+    /// The pointer has just pressed one, which does not move from under it.
+    is_pressed: bool,
 }
 
 impl LicencesView {
@@ -60,13 +69,37 @@ impl LicencesView {
                 expanded: Vec::new(),
                 cursor: 0,
                 focus,
+                focused: None,
+                is_pressed: false,
             }
         })
+    }
+
+    /// As a screen reader does it.
+    #[cfg(test)]
+    pub fn give_focus(&self, component: usize, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus[component], cx);
     }
 
     fn place(&self, component: usize) -> usize {
         let is_it = |row: &Row| matches!(row, Row::Component(this) if *this == component);
         self.rows.iter().position(is_it).unwrap_or(0)
+    }
+
+    /// A screen reader can give the keyboard to any of them, also to one that is not in view.
+    fn follow_focus(&mut self, window: &Window) {
+        let focused = self.focus.iter().position(|it| it.is_focused(window));
+        let is_pressed = mem::take(&mut self.is_pressed);
+        if focused == self.focused {
+            return;
+        }
+        self.focused = focused;
+        if let Some(component) = focused {
+            self.cursor = component;
+            if !is_pressed {
+                self.list.scroll_to_reveal_item(self.place(component));
+            }
+        }
     }
 
     /// Where the licence of a component is, if it is shown.
@@ -169,14 +202,14 @@ impl LicencesView {
         let focus = self.focus[place].clone().tab_stop(place == self.cursor);
         let this = cx.weak_entity();
         let id = SharedString::from(format!("licence-{}-{}", component.name, component.version));
+        let name_id = format!("{id} name");
         let (image, action) = if is_expanded {
             (Icon::Up, AccessibleAction::Collapse)
         } else {
             (Icon::Down, AccessibleAction::Expand)
         };
         div().border_t_1().border_color(colours.line).child(
-            div()
-                .id(id.clone())
+            reachable(div().id(id.clone()), id.clone(), &focus, window, cx)
                 .debug_selector({
                     let id = id.to_string();
                     || id
@@ -202,11 +235,16 @@ impl LicencesView {
                 .min_h(px(ROW))
                 .rounded(px(radius::CONTROL))
                 .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| this.is_pressed = true),
+                )
                 .hover(|style| style.bg(colours.hover))
                 .active(|style| style.bg(colours.pressed))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.turn(place, cx)))
                 .child(
                     div()
+                        .debug_selector(|| name_id)
                         .flex_1()
                         .min_w_0()
                         .truncate()
@@ -214,7 +252,14 @@ impl LicencesView {
                         .text_color(colours.text)
                         .child(name),
                 )
-                .child(div().min_w_0().truncate().child(licence))
+                // Some have many, and the name is what is looked for.
+                .child(
+                    div()
+                        .max_w(relative(LICENCE))
+                        .min_w_0()
+                        .truncate()
+                        .child(licence),
+                )
                 .child(icon(image, ICON, colours.text))
                 .children(focus_ring(&focus, 0.0, radius::CONTROL, window, cx)),
         )
@@ -222,7 +267,8 @@ impl LicencesView {
 }
 
 impl Render for LicencesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_focus(window);
         let this = cx.entity();
         div()
             .id("licences")

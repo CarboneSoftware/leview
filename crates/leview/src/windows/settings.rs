@@ -26,6 +26,7 @@ use crate::ui::colour_picker::{ColourPicker, Picked};
 use crate::ui::frame::{TitleBar, WindowFrame, bring_to_front};
 use crate::ui::icon::{Icon, icon};
 use crate::ui::link::Link;
+use crate::ui::scroll::scrolled_by;
 use crate::ui::switch::Switch;
 use crate::ui::tokens::{CAPTION, STRONG, StyledText, Theme, colour, preset, space};
 
@@ -119,9 +120,6 @@ fn title(cx: &App) -> SharedString {
 pub struct SettingsWindow {
     focus: FocusHandle,
     scroll: ScrollHandle,
-    /// Those of the sections, and the last one where the keyboard was.
-    sections: [FocusHandle; 7],
-    revealed: Option<usize>,
     /// While a colour of the user is chosen.
     picker: Option<(Entity<ColourPicker>, Subscription)>,
     /// The accent to go back to when that of Windows is not used any more.
@@ -162,8 +160,6 @@ impl SettingsWindow {
         let mut this = Self {
             focus,
             scroll: ScrollHandle::new(),
-            sections: std::array::from_fn(|_| cx.focus_handle()),
-            revealed: None,
             picker: None,
             before_windows: AccentChoice::default(),
             licences: None,
@@ -479,23 +475,11 @@ impl SettingsWindow {
             ("settings-updates", updates::section(cx)),
             ("settings-about", self.about(cx)),
         ];
-        // Tab may take the focus to a section that is out of view.
-        let focused = self
-            .sections
-            .iter()
-            .position(|section| section.contains_focused(window, cx));
-        if focused != self.revealed {
-            self.revealed = focused;
-            if let Some(place) = focused.filter(|_| window.last_input_was_keyboard()) {
-                self.scroll.scroll_to_item(place);
-            }
-        }
         let last = contents.len() - 1;
         let sections = contents
             .into_iter()
-            .zip(&self.sections)
             .enumerate()
-            .map(|(place, ((name, content), focus))| {
+            .map(|(place, (name, content))| {
                 let heading = div()
                     .id(name)
                     .role(Role::Heading)
@@ -506,7 +490,6 @@ impl SettingsWindow {
                     .when(!is_narrow, |heading| heading.w(px(NAME_WIDTH)))
                     .child(t(cx, name));
                 div()
-                    .track_focus(focus)
                     .flex()
                     .flex_none()
                     .when(is_narrow, |section| section.flex_col())
@@ -525,18 +508,18 @@ impl SettingsWindow {
                     }))
             })
             .collect::<Vec<_>>();
-        div()
-            .id("settings")
-            .debug_selector(|| "settings".to_owned())
-            .track_scroll(&self.scroll)
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .size_full()
-            .px(px(space::S24))
-            .pb(px(space::S8))
-            .children(sections)
-            .into_any_element()
+        // The focus may go to a control that is out of view.
+        let scroll = self.scroll.clone();
+        scrolled_by(scroll, "settings", None, false, window, cx, |area| {
+            area.debug_selector(|| "settings".to_owned())
+                .flex()
+                .flex_col()
+                .size_full()
+                .px(px(space::S24))
+                .pb(px(space::S8))
+                .children(sections)
+        })
+        .into_any_element()
     }
 }
 

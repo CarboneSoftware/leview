@@ -132,7 +132,7 @@ fn operate(path: PathBuf, expected: Option<FileId>) -> io::Result<Ran> {
     let text = wide(&path);
     let sink: IFileOperationProgressSink = Sink {
         seen: seen.clone(),
-        path,
+        path: path.clone(),
         expected,
     }
     .into();
@@ -150,8 +150,24 @@ fn operate(path: PathBuf, expected: Option<FileId>) -> io::Result<Ran> {
         let operation: IFileOperation =
             CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
         operation.SetOperationFlags(flags)?;
-        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(text.as_ptr()), None)
-            .map_err(|error| reason(error.code()))?;
+        let item: IShellItem = match SHCreateItemFromParsingName(PCWSTR(text.as_ptr()), None) {
+            Ok(item) => item,
+            // The shell does not find the paths of a network with 260 characters or more, although the file is there. What it
+            // cannot name cannot go to the Recycle Bin.
+            Err(error) => {
+                let missing = reason(error.code());
+                return match judge(&path, false) {
+                    Ok(judged) if missing.kind() == io::ErrorKind::NotFound => Ok(Ran {
+                        judged: Ok(judged),
+                        is_allowed: false,
+                        is_in_bin: false,
+                        item: None,
+                        failure: None,
+                    }),
+                    _ => Err(missing),
+                };
+            }
+        };
         operation.DeleteItem(&item, &sink)?;
         operation.PerformOperations()
     };
@@ -592,6 +608,21 @@ mod tests {
         fs::write(&file, "text").unwrap();
         assert!(file.as_os_str().len() > 260);
         send_and_take_out(&folder, &file);
+
+        // The shell of Windows does not find this one, and it has no Recycle Bin.
+        fs::write(&file, "text").unwrap();
+        match through_network(&file) {
+            Some(far) => {
+                let judged = fate(&far).unwrap();
+                assert_eq!(judged.fate, Fate::Nowhere);
+                assert_eq!(recycle(&far, judged.file).unwrap(), Outcome::AskAgain);
+                assert!(file.exists());
+                let gone = destroy(&far, judged.file).unwrap();
+                assert_eq!(gone, Outcome::Gone(Fate::Nowhere));
+                assert!(!file.exists());
+            }
+            None => println!("this user cannot reach the files through the network"),
+        }
     }
 
     #[test]

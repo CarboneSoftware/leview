@@ -11,7 +11,7 @@ use leview_core::update::{PUBLIC_KEY, REPOSITORY, Version};
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
 
-use crate::{check, dist, doctor};
+use crate::{check, dist, doctor, licences};
 
 pub struct Options {
     /// Does everything except to sign and to publish.
@@ -99,6 +99,7 @@ fn problems(version: Version, is_rehearsal: bool) -> anyhow::Result<Vec<String>>
     if let Some(problem) = key_problem(PUBLIC_KEY) {
         problems.push(problem);
     }
+    problems.extend(licences::unresolved()?.iter().map(licence_problem));
     let tag = version.tag();
     if !git(&["tag", "--list", &tag])?.is_empty() {
         problems.push(format!("the tag {tag} already exists"));
@@ -129,6 +130,13 @@ fn key_problem(key: Option<&str>) -> Option<String> {
         }
         Some(_) => None,
     }
+}
+
+fn licence_problem(library: &String) -> String {
+    format!(
+        "the licence of a library is NOT RESOLVED: {library}. It needs a build without the library, or a written \
+         decision of the maintainer, as docs/releasing.md says"
+    )
 }
 
 /// Does what Leview does with it before it runs it.
@@ -284,6 +292,22 @@ mod tests {
         fs::write(&installer, "another installer").unwrap();
         assert!(!check(Some(&key), "1.2.3"));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_published_with_a_licence_that_is_not_resolved() {
+        let problem = licence_problem(&"thing (one.dll): it says so".to_owned());
+        for part in ["NOT RESOLVED: thing (one.dll): it says so", "decision"] {
+            assert!(problem.contains(part), "{problem}");
+        }
+        // Those that native/libraries.toml marks today, if there are any.
+        let has = problems(version("99.0.0"), true).unwrap();
+        let told = has.iter().filter(|it| it.contains("NOT RESOLVED")).count();
+        let unresolved = licences::unresolved().unwrap();
+        assert_eq!(told, unresolved.len());
+        for library in &unresolved {
+            assert!(has.contains(&licence_problem(library)), "{library}");
+        }
     }
 
     #[test]

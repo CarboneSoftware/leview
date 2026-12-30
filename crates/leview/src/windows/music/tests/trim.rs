@@ -192,6 +192,17 @@ fn a_song_is_cut_as_a_video_is(cx: &mut TestAppContext) {
     assert_eq!(range, (12_000_000, 13_000_000));
 }
 
+/// FR-45/AC-3.
+#[gpui::test]
+fn the_tooltips_of_the_song_editor_say_its_keys(cx: &mut TestAppContext) {
+    let mut song = editing(cx);
+    song.trim();
+    song.press("ctrl-z");
+    assert_tooltip(song.cx, "undo", "Undo", "Ctrl+Z");
+    assert_tooltip(song.cx, "redo", "Redo", "Ctrl+Y");
+    assert_tooltip(song.cx, "edit-save", "Save", "Ctrl+S");
+}
+
 /// The queue, its order and what repeats go on being the same, and the copy plays.
 #[gpui::test]
 fn the_copy_plays_after_the_original_in_the_queue(cx: &mut TestAppContext) {

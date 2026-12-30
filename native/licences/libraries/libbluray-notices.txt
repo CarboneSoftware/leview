@@ -1,0 +1,82 @@
+Copyright notices in the source code of libbluray:
+
+Copyright (c) 2000 The NetBSD Foundation, Inc.
+Copyright (c) 2002 Todd C. Miller <Todd.Miller@courtesan.com>
+Copyright (C) 2009-2010 John Stebbins
+Copyright (C) 2009-2010 Obliter0n
+Copyright (C) 2009-2017 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2010 fraxinas
+Copyright (C) 2010 hpi1
+Copyright (C) 2010 Joakim
+Copyright (C) 2010 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2010 William Hahne
+Copyright (C) 2010-2012 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2010-2013 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2010-2015 Petri Hintukainen
+Copyright (C) 2010-2015 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2010-2017 Petri Hintukainen
+Copyright (C) 2010-2017 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2010-2019 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2010-2022 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2010-2026 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2011 hpi1
+Copyright (C) 2011 VideoLAN
+Copyright (C) 2011-2013 VideoLAN
+Copyright (C) 2011-2017 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2012 Konstantin Pavlov
+Copyright (C) 2012 libbluray
+Copyright (C) 2012 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2012-2013 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2012-2014 libbluray
+Copyright (C) 2012-2014 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2012-2016 Petri Hintukainen <phintuka@users.sourceforge.net>
+
+Copyright (C) 2012-2017 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2012-2019 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2013 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2013-2026 VideoLAN
+Copyright (C) 2014 Petri Hintukainen
+Copyright (C) 2014 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2014 VideoLAN
+Copyright (C) 2014-2017 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2014-2017 VideoLAN
+Copyright (C) 2014-2026 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2014-2026 VideoLAN
+Copyright (C) 2015-2026 Petri Hintukainen
+Copyright (C) 2017 Petri Hintukainen <phintuka@users.sourceforge.net>
+Copyright (C) 2017-2026 Petri Hintukainen <phintuka@users.sourceforge.net>
+Portions created by the Initial Developer are Copyright (C) 1993-1996
+
+What those files say of the licence, first what most of them say:
+
+This library is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+Version: MPL 1.1/GPL 2.0/LGPL 2.1
+
+Alternatively, the contents of this file may be used under the terms of either the GNU General
+Public License Version 2 or later (the "GPL"), or the GNU Lesser General Public License Version 2.1
+or later (the "LGPL"), in which case the provisions of the GPL or the LGPL are applicable instead of
+those above. If you wish to allow use of your version of this file only under the terms of either
+the GPL or the LGPL, and not to allow others to use your version of this file under the terms of the
+MPL, indicate your decision by deleting the provisions above and replace them with the notice and
+other provisions required by the GPL or the LGPL. If you do not delete the provisions above, a
+recipient may use your version of this file under the terms of any one of the MPL, the GPL or the
+LGPL.
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+In addition, as a special exception, the copyright holders of libbluray gives permission to link the
+code of its release of libbluray with the OpenSSL project's "OpenSSL" library (or with modified
+versions of it that use the same license as the "OpenSSL" library), and distribute the linked
+executables. You must obey the GNU General Public License in all respects for all of the code used
+other than "OpenSSL". If you modify this file, you may extend this exception to your version of the
+file, but you are not obligated to do so. If you do not wish to do so, delete this exception
+statement from your version.

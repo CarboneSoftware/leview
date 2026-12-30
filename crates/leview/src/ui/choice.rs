@@ -13,6 +13,7 @@ use gpui::{
 use super::announced::disabled;
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
 use super::icon::{Icon, icon};
+use super::reach::reachable;
 use super::tokens::{BODY, STRONG, StyledText, Theme, radius, size, space};
 use super::tooltip::Tooltip;
 
@@ -64,7 +65,13 @@ impl Group {
     }
 
     /// What every option has, whatever it looks like.
-    fn option(&self, place: usize, focus: &FocusHandle) -> Stateful<Div> {
+    fn option(
+        &self,
+        place: usize,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
         let (id, label) = self.options[place].clone();
         let choose = self.on_choose.clone();
         let moves: Vec<_> = ["left", "right", "up", "down", "home", "end"]
@@ -72,8 +79,13 @@ impl Group {
             .filter_map(|key| Some((key, self.after(key)?)))
             .collect();
         let by_key = self.on_choose.clone();
-        div()
-            .id(id)
+        let option = div().id(id);
+        let option = if self.disabled {
+            option
+        } else {
+            reachable(option, id, focus, window, cx)
+        };
+        option
             .debug_selector(|| id.to_owned())
             .role(Role::RadioButton)
             .accessibility_id(id)
@@ -172,7 +184,7 @@ impl RenderOnce for Segments {
             let text = options.options[place].1.clone();
             let is_chosen = options.chosen == Some(place);
             let option = options
-                .option(place, &focus)
+                .option(place, &focus, window, cx)
                 .flex_1()
                 .min_w_0()
                 .min_h(px(OPTION_HEIGHT))
@@ -305,7 +317,7 @@ impl RenderOnce for Tiles {
                 .border_color(text)
                 .when(is_dashed, |shape| shape.border_dashed());
             options
-                .option(place, &focus)
+                .option(place, &focus, window, cx)
                 .flex_col()
                 .gap(px(space::S4))
                 .min_w_0()
@@ -463,7 +475,7 @@ impl RenderOnce for Swatches {
                 .children(image.map(|image| icon(image, image_side, over)));
             let ring = if is_chosen { mark + 3.0 } else { mark };
             options
-                .option(place, &focus)
+                .option(place, &focus, window, cx)
                 .flex_none()
                 .size(px(side))
                 .tooltip(Tooltip::builder(options.options[place].1.clone(), None))

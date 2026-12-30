@@ -1058,6 +1058,9 @@ fn knob(side: f32, is_round: bool) -> Div {
 /// The ring of the keyboard over a picture, which has to be seen over any colour.
 pub(super) fn ring(focus: &FocusHandle, outset: f32, window: &Window, cx: &App) -> Option<Div> {
     focus_ring(focus, outset, 0.0, window, cx).map(|ring| {
+        if !window.last_input_was_keyboard() {
+            return ring;
+        }
         let edge = div().absolute().inset(px(-1.0 - space::S2)).border_1();
         ring.border_color(colour(WHITE))
             .child(edge.border_color(colour(DARK)))

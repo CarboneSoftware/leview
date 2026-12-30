@@ -1031,6 +1031,36 @@ mod tests {
         identify(head, extension).map(|format| format.id)
     }
 
+    /// The README says what opens and what is saved, for whoever has not installed it.
+    #[test]
+    fn the_readme_has_every_format() {
+        let readme = include_str!("../../../README.md");
+        for (family, label) in [
+            (Family::Image, "Images"),
+            (Family::Video, "Videos"),
+            (Family::Audio, "Music"),
+        ] {
+            let of = |level| {
+                let of_family = FORMATS.iter().filter(move |format| format.family == family);
+                of_family.filter(move |format| format.level == level)
+            };
+            let names: Vec<_> = of(Level::Required).map(|format| format.name).collect();
+            let saved: Vec<_> = of(Level::Required)
+                .filter(|format| format.writable)
+                .map(|format| format.name)
+                .collect();
+            let row = format!("| {label} | {} | {} |", names.join(", "), saved.join(", "));
+            assert!(readme.contains(&row), "{row}");
+            let row = readme
+                .lines()
+                .rfind(|line| line.starts_with(&format!("| {label} | ")));
+            for format in of(Level::BestEffort) {
+                assert!(row.unwrap().contains(format.name), "{}", format.name);
+                assert!(!format.writable, "{}", format.name);
+            }
+        }
+    }
+
     #[test]
     fn files_are_recognised_by_their_content() {
         let mut bmp = b"BM\0\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0".to_vec();

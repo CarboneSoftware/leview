@@ -15,15 +15,17 @@ use super::*;
 use crate::editor::ImageEditor;
 use crate::editor::save_dialog::testing::{FakeSaver, use_fake_saver};
 use crate::i18n::Language;
-use crate::opening::testing::{Fakes, use_fake_files};
+use crate::opening::testing::{FakeFolder, Fakes, use_fake_files};
+use crate::saving::Saved;
 use crate::ui::testing::{
-    accessibility_tree, announced, assert_announced, can_press, focused, press,
+    accessibility_tree, announced, assert_announced, assert_tooltip, can_press, focused, press,
 };
 use crate::viewer::image::testing::{Shared, give_pictures};
 use crate::windows::MIN_SIZE;
 
 pub(super) struct Editor<'a> {
     images: Shared,
+    folder: Arc<Mutex<FakeFolder>>,
     pub(super) saver: Arc<Mutex<FakeSaver>>,
     media: Entity<MediaWindow>,
     pub(super) cx: &'a mut VisualTestContext,
@@ -64,6 +66,7 @@ fn open_in<'a>(
     cx.simulate_accessibility_activation();
     let mut editor = Editor {
         images,
+        folder,
         saver,
         media,
         cx,
@@ -98,6 +101,7 @@ impl Editor<'_> {
         cx.simulate_accessibility_activation();
         let mut editor = Editor {
             images: self.images.clone(),
+            folder: self.folder.clone(),
             saver: self.saver.clone(),
             media,
             cx,
@@ -805,6 +809,76 @@ fn leaving_with_edits_asks_first(cx: &mut TestAppContext) {
             _ => assert!(has_closed(&mut editor)),
         }
     }
+}
+
+/// BR-08: Windows is told why the session cannot end, for as long as there is a reason.
+#[gpui::test]
+fn the_session_waits_for_the_edits(cx: &mut TestAppContext) {
+    fn reason(editor: &mut Editor) -> Option<String> {
+        editor.cx.run_until_parked();
+        let media = editor.media.clone();
+        let reason = editor
+            .cx
+            .update(|_, cx| media.read(cx).session_reason.clone());
+        reason.map(String::from)
+    }
+    let mut editor = edit(cx);
+    assert_eq!(reason(&mut editor), None);
+    editor.click("tool-rotate");
+    editor.click("turn-right");
+    let unsaved = Some("400x300.png has edits you haven’t saved.".to_owned());
+    assert_eq!(reason(&mut editor), unsaved);
+    editor.saver.lock().unwrap().hold = true;
+    editor.press("ctrl-s enter");
+    let working = Some("400x300.png is still being saved or printed.".to_owned());
+    assert_eq!(reason(&mut editor), working);
+    editor.saver.lock().unwrap().end(Saved::Cancelled);
+    assert_eq!(reason(&mut editor), unsaved);
+    editor.press("escape");
+    editor.press("ctrl-z");
+    assert_eq!(reason(&mut editor), None);
+}
+
+/// FR-45/AC-3.
+#[gpui::test]
+fn the_tooltips_of_the_editor_say_its_keys(cx: &mut TestAppContext) {
+    let editor = open(PHOTOS, [400, 300], cx);
+    assert_tooltip(editor.cx, "edit", "Edit", "E");
+    let mut editor = edit(cx);
+    editor.click("tool-rotate");
+    editor.click("turn-right");
+    editor.click("turn-right");
+    editor.press("ctrl-z");
+    assert_tooltip(editor.cx, "undo", "Undo", "Ctrl+Z");
+    assert_tooltip(editor.cx, "redo", "Redo", "Ctrl+Y");
+    assert_tooltip(editor.cx, "edit-save", "Save", "Ctrl+S");
+}
+
+/// The button says that it can be done, so the key is not lost.
+#[gpui::test]
+fn an_image_that_is_about_to_come_is_edited_when_it_does(cx: &mut TestAppContext) {
+    let mut editor = open(PHOTOS, [400, 300], cx);
+    editor.cx.run_until_parked();
+    editor.folder.lock().unwrap().hold = true;
+    editor.images.lock().unwrap().picture_size = Some([400, 301]);
+    let release = |editor: &mut Editor| {
+        editor.folder.lock().unwrap().let_go();
+        editor.cx.run_until_parked();
+    };
+    editor.press("right e");
+    assert!(!editor.is_editing(), "the image of before is not the one");
+    release(&mut editor);
+    assert!(editor.is_editing());
+    assert_eq!(editor.title(), "400x301.png - Leview");
+    editor.click("edit-leave");
+    assert!(!editor.is_editing());
+
+    // Whoever goes on to another one has changed their mind.
+    editor.press("left e left");
+    release(&mut editor);
+    release(&mut editor);
+    assert_eq!(editor.title(), "400x299.png - Leview");
+    assert!(!editor.is_editing());
 }
 
 #[gpui::test]

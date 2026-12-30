@@ -1,0 +1,7 @@
+Copyright notices in the source code of opencore-amr:
+
+(C) 2004, 3GPP Organizational Partners (ARIB, ATIS, CCSA, ETSI, TTA, TTC)
+(C) 2007, 3GPP Organizational Partners (ARIB, ATIS, CCSA, ETSI, TTA, TTC)
+Copyright (C) 1998-2009 PacketVideo
+Copyright (C) 1998-2010 PacketVideo
+Copyright (C) 2009 Martin Storsjo

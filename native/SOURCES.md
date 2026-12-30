@@ -3,13 +3,15 @@
 Leview is free software under GPL-3.0-or-later. Its source code is at
 https://github.com/CarboneSoftware/leview, under the tag of each version (`v<version>`).
 
-It comes with these programs of others, exactly as they are published. Their licences are in the list of
-third-party licences that Leview shows in Settings and that is installed beside it.
+It comes with these programs of others, exactly as they are published. Their licences, and those of the libraries
+inside them, are in the list of third-party licences that Leview shows in Settings and that is installed beside it.
 
 | Program | Source code | Published as |
 | --- | --- | --- |
 | mpv 0.42.0 (`libmpv-2.dll`) | https://github.com/mpv-player/mpv, tag `v0.42.0`, commit `b0841e8c4d156b8403dc1876c4cbd9011eb583f3` | https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-gpl.zip |
 | FFmpeg 9.1 (`ffmpeg.exe`, `ffprobe.exe`) | https://github.com/FFmpeg/FFmpeg, commit `74e4393595cf2b5857f0da925c4e0dd74ea306e5` | https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z |
+
+FFmpeg has files of libjpeg: this software is based in part on the work of the Independent JPEG Group.
 
 These libraries are inside `leview.exe`. They are built from their source code without changes other than those of
 the recipes of vcpkg in `native/vcpkg/ports` and in https://github.com/microsoft/vcpkg, tag `2026.10.16`. To use
@@ -27,6 +29,10 @@ https://github.com/webmproject/libwebp, tag `v1.6.0`.
 
 The libraries written in Rust, with the address of each one, are in the list of third-party licences.
 
+Some addresses below are for Git or Subversion and not for a browser: those of `git.code.sf.net`,
+`git.savannah.gnu.org`, `svn.code.sf.net` and `svn.xvid.org`. The last one asks for a user, which is `anonymous`,
+without a password.
+
 If an address stops working, or you need the source code of something that is not here, ask for it at
 https://github.com/CarboneSoftware/leview/issues.
 
@@ -35,7 +41,8 @@ https://github.com/CarboneSoftware/leview/issues.
 mpv builds it with its script `ci/build-mingw64-full.sh`, in the image `win64-gpl` of
 https://github.com/BtbN/FFmpeg-Builds. mpv does not record which image it used. The table has the
 revisions in the last commit of that project before mpv 0.42.0 was published,
-`c63bb308a1de656b425c132a8102f8fd5389afc5`, of 4 November 2026.
+`c63bb308a1de656b425c132a8102f8fd5389afc5`, of 4 November 2026. The libraries that say their version inside
+`libmpv-2.dll`, which are FFmpeg, SVT-AV1 and OpenSSL, say the one of the table.
 
 FFmpeg inside it: https://github.com/FFmpeg/FFmpeg, commit
 `baa68e68b34e2de912eb7e94342cebd2545f05ed`.
@@ -148,17 +155,27 @@ FFmpeg inside it: https://github.com/FFmpeg/FFmpeg, commit
 
 The image has them all. mpv may leave some of them out of the library.
 
-mpv adds these when it builds:
+mpv adds these when it builds. It takes the newest revision of some of them, without saying which one. For those, the
+table has the last one before the build, of 4 November 2026. That of LuaJIT is in the library, whose version is the time of
+the commit:
 
-| Library | Repository | Revision |
+| Library | Source code | Revision |
 | --- | --- | --- |
 | C++/WinRT | https://github.com/microsoft/cppwinrt | `2.0.250303.1` |
-| libarchive | https://github.com/libarchive/libarchive | Newest on that day, 3.9.0dev |
-| libsixel | https://github.com/saitoha/libsixel | Newest on that day |
-| LuaJIT | https://github.com/LuaJIT/LuaJIT | Branch `v2.1` on that day, 2.1.1793383622 |
-| MuJS | https://github.com/ccxvii/mujs | `1.3.8` |
-| subrandr | https://github.com/afishhh/subrandr | Newest on that day |
+| libarchive | https://github.com/libarchive/libarchive | `4dde0f509c25dacb8e3edcac84d80eedb3013ca9`, 3.9.0dev |
+| libsixel | https://github.com/saitoha/libsixel | `3c9fd6a294b2d0338482f9a5d5772827d82cfa9d` |
+| LuaJIT | https://github.com/LuaJIT/LuaJIT | `ea9eb7edb5eac4a9d175d74523db34fac0fa5180`, 2.1.1793383622 |
+| MuJS | https://mujs.com/downloads/mujs-1.3.8.tar.gz | `1.3.8` |
+| subrandr | https://github.com/afishhh/subrandr | `a41311bb5e382abcc47ef141e2ea1098d22a8d58` |
 | uchardet | https://gitlab.freedesktop.org/uchardet/uchardet | `v0.0.8` |
+
+The compilers add their own libraries. The version of GCC is that of the image, and that of Rust is in the library.
+subrandr also brings the libraries written in Rust of its `Cargo.lock`, which are at https://crates.io:
+
+| Library | Source code | Version |
+| --- | --- | --- |
+| GCC runtime | https://gcc.gnu.org/git/gcc.git | `16.2.0` |
+| Rust standard library | https://github.com/rust-lang/rust | `1.99.1` |
 
 ## Libraries inside `ffmpeg.exe` and `ffprobe.exe`
 
@@ -209,5 +226,60 @@ https://repo.msys2.org/mingw/sources.
 | zeromq | https://github.com/zeromq/libzmq | `4.3.5-5` |
 | zimg | https://github.com/sekrit-twc/zimg | `release-3.0.6-253-g67e0603` |
 
-The build also has these, without saying their versions. They are packages of MSYS2 of the days before it was
-published: bzip2, fontconfig, GMP, GnuTLS, libiconv, libxml2, xz and zlib.
+The list has eight more without their versions. They are packages of MSYS2 too. Five say their version inside
+`ffmpeg.exe`. zlib 1.3.2 was replaced on 7 November 2026, so the other three are the last ones before that day:
+
+| Library | Package | How it is known |
+| --- | --- | --- |
+| bzip2 | `mingw-w64-bzip2-1.0.8-4` | 1.0.8, in the program |
+| fontconfig | `mingw-w64-fontconfig-2.18.3-1` | By its date |
+| GMP | `mingw-w64-gmp-6.3.0-2` | 6.3.0, in the program |
+| GnuTLS | `mingw-w64-gnutls-3.8.13-3` | 3.8.13, in the program |
+| libiconv | `mingw-w64-libiconv-1.19-1` or `1.19.1-1`, of 5 November | By its date |
+| libxml2 | `mingw-w64-libxml2-2.15.4-3` | By its date |
+| xz | `mingw-w64-xz-5.8.4-1` | 5.8.4, in the program |
+| zlib | `mingw-w64-zlib-1.3.2-3` | 1.3.2, in the program |
+
+These are inside too, although the list does not name them. They were found by the texts in `ffmpeg.exe`, and the others
+need them. They are taken to be packages of MSYS2. Those whose version is not in the program are the last ones before
+7 November 2026:
+
+| Library | Source code | Version | How it is known |
+| --- | --- | --- | --- |
+| brotli | https://github.com/google/brotli | `1.2.1` | By its date |
+| expat | https://github.com/libexpat/libexpat | `2.10.0` | In the program |
+| GCC runtime | https://gcc.gnu.org/git/gcc.git | `16.2.0` | In the program, with others before it for some of the libraries |
+| libidn2 | https://gitlab.com/libidn/libidn2 | `2.3.8` | In the program |
+| libpng | https://github.com/pnggroup/libpng | `1.6.59` | By its date |
+| libpsl | https://github.com/rockdaboot/libpsl | `0.21.5` | In the program |
+| libsodium | https://github.com/jedisct1/libsodium | `1.0.22` | In the program |
+| libtasn1 | https://gitlab.com/gnutls/libtasn1 | `4.21.0` | In the program |
+| libunibreak | https://github.com/adah1972/libunibreak | `5.1` | In the program |
+| mingw-w64 | https://github.com/mingw-w64/mingw-w64 | `14.0.0.r98.g19f5121a2` | By its date |
+| mpg123 | https://www.mpg123.de/download.shtml | `1.33.7` | In the program |
+| nettle | https://git.lysator.liu.se/nettle/nettle | `4.0` | By its date |
+| nghttp2 | https://github.com/nghttp2/nghttp2 | `1.71.0` | In the program |
+| OpenSSL | https://github.com/openssl/openssl | `3.6.5` | In the program. One of the libraries also names 3.6.3 |
+| pixman | https://gitlab.freedesktop.org/pixman/pixman | `0.44.2` | In the program |
+| zlib-ng | https://github.com/zlib-ng/zlib-ng | `2.3.90 devel` | In the program |
+| zstd | https://github.com/facebook/zstd | `1.5.7` | In the program |
+
+## Known security notices of FFmpeg
+
+Looked up on 29 December 2026 in https://cveawg.mitre.org and https://nvd.nist.gov. FFmpeg 9.1 was its newest version, so no
+version fixes these yet. The FFmpeg inside `libmpv-2.dll` is not a published version, and is taken to have them too.
+
+| Notice | Where | In Leview |
+| --- | --- | --- |
+| CVE-2026-151018 to 151045, except 151033 | Filters: tremolo, drawgraph, v360, ladspa, flanger, vibrato, stereo3d, mcompand, drawvg, vaguedenoiser, showfreqs, headphone, drawtext, qrencode, aecho, showvolume, removelogo, waveform, smartblur, removegrain, swapuv, dctdnoiz, histogram, movie | Not reached |
+| CVE-2026-151033 | The hflip filter, with a Bayer picture 1 pixel wide | Not reached: FFmpeg adds it to turn a video, but Leview also crops those of an odd width, and FFmpeg refused one of 1 pixel before turning it. It was tried with other colours than those of Bayer |
+| CVE-2026-150003 | libswscale, when it changes the primary colours of a video | Not reached: Leview does not ask for it. Files with such colours were saved, drawn and copied without a failure, in both |
+| CVE-2026-150646 | libswscale, with parameters for its scaler | Not reached: Leview gives none |
+| CVE-2026-155675 | The setts bitstream filter | Not reached: Leview does not name it |
+| CVE-2026-137076 | Decoders keep pictures of before after a jump | Reached, without the harm that it describes, which needs a decoder that is shared between users. A damaged video could show parts of its own pictures |
+| CVE-2026-135733, 156392 to 156418, 161862 to 161866 | Other filters | Not reached |
+
+Not reached means that Leview does not name the filter, and that FFmpeg and mpv do not add it by themselves. Leview only names
+crop, atrim and asetpts. FFmpeg adds crop, transpose, hflip, vflip, rotate, scale and those of formats. With the options that
+Leview gives it, mpv only adds rotate, for a video that is turned by an angle that is not a multiple of 90. This was read in
+their source code. It says nothing of faults that nobody has published.

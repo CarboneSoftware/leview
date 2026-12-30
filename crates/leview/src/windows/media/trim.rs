@@ -77,6 +77,7 @@ impl MediaWindow {
                 this.say_not_edited(error.clone(), cx);
             }
         });
+        let events = Self::guarded(&editor, events, cx);
         let editing = Editing::new(Editor::Trim(editor), events);
         window.focus(&editing.focus(cx), cx);
         self.editing = Some(editing);

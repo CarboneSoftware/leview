@@ -1,0 +1,12 @@
+Copyright notices in the source code of srt:
+
+Copyright (C) 1999, 2000, 2002 Aladdin Enterprises. All rights reserved.
+Copyright (C) 1999, 2002 Aladdin Enterprises. All rights reserved.
+Copyright (c) 2001 - 2009, The Board of Trustees of the University of Illinois.
+Copyright (c) 2001 - 2010, The Board of Trustees of the University of Illinois.
+Copyright (c) 2001 - 2011, The Board of Trustees of the University of Illinois.
+Copyright (c) 2001 - 2016, The Board of Trustees of the University of Illinois.
+Copyright (c) 2018 Haivision Systems Inc.
+Copyright (c) 2019 Haivision Systems Inc.
+Copyright (c) 2020 Haivision Systems Inc.
+Copyright (c) 2021 Haivision Systems Inc.

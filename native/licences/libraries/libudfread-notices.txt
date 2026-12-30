@@ -1,0 +1,13 @@
+Copyright notices in the source code of libudfread:
+
+Copyright (C) 2010 hpi1
+Copyright (C) 2014 VLC authors and VideoLAN
+Copyright (C) 2014-2017 VLC authors and VideoLAN
+Copyright (C) 2014-2026 VLC authors and VideoLAN
+Copyright (C) 2026 VLC authors and VideoLAN
+
+What those files say of the licence, first what most of them say:
+
+This library is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.

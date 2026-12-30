@@ -12,6 +12,7 @@ use gpui::{
 use super::announced::disabled;
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
 use super::icon::{Icon, icon};
+use super::reach::reachable;
 use super::tokens::{BODY, STRONG, StyledText, Theme, radius, size, space};
 use super::tooltip::Tooltip;
 
@@ -215,7 +216,7 @@ impl RenderOnce for Button {
         }
 
         let focus = focus_handle(self.id, TabOrder::Content, window, cx);
-        button
+        reachable(button, self.id, &focus, window, cx)
             .track_focus(&focus)
             .key_context(CONTROL)
             .cursor_pointer()
@@ -482,7 +483,7 @@ impl RenderOnce for IconButton {
         }
 
         let focus = focus_handle(self.id, TabOrder::Content, window, cx);
-        button
+        reachable(button, self.id, &focus, window, cx)
             .track_focus(&focus)
             .key_context(CONTROL)
             .cursor_pointer()
@@ -523,7 +524,7 @@ mod tests {
     use super::*;
     use crate::app;
     use crate::i18n::Language;
-    use crate::ui::testing::press;
+    use crate::ui::testing::{assert_tooltip, press};
 
     /// Two buttons of each kind: one works and the other is disabled.
     #[derive(Default)]
@@ -620,6 +621,7 @@ mod tests {
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         assert!(cx.debug_bounds("tooltip").is_some());
+        assert_tooltip(cx, "info", "Information", "I");
     }
 
     #[gpui::test]

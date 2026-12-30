@@ -53,7 +53,7 @@ impl Updating {
 
 impl MediaWindow {
     /// Whether something is on its way to a file or to a printer.
-    fn is_working(&self, cx: &App) -> bool {
+    pub(super) fn is_working(&self, cx: &App) -> bool {
         let is_saving = |saving: &super::Saving| saving.dialog.read(cx).is_working();
         let is_printing = |printing: &super::Printing| printing.dialog.read(cx).is_working();
         self.saving.as_ref().is_some_and(is_saving)

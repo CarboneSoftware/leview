@@ -14,7 +14,9 @@ use crate::i18n::Language;
 use crate::media_worker::News;
 use crate::opening::Opening;
 use crate::opening::testing::{FakeFolder, FakeTags, FakeWorker, Fakes, use_fake_files};
-use crate::ui::testing::{accessibility_tree, assert_announced, can_press, focused, press};
+use crate::ui::testing::{
+    accessibility_tree, assert_announced, assert_tooltip, can_press, focused, press,
+};
 use crate::windows::media::MediaWindow;
 
 mod trim;
@@ -24,6 +26,33 @@ const TWELVE: [&str; 12] = [
     "11.mp3", "12.mp3",
 ];
 const SONG_MS: u64 = 200_000;
+
+/// FR-45/AC-3.
+#[gpui::test]
+fn the_tooltips_of_a_song_say_its_keys(cx: &mut TestAppContext) {
+    let mut music = open("2.mp3", &["1.mp3", "2.mp3", "3.mp3"], cx);
+    music.sounds();
+    for (id, name, keys) in [
+        ("previous", "Previous", "Page Up"),
+        ("next", "Next", "Page Down"),
+        ("play", "Pause", "Space"),
+        ("mute", "Mute", "M"),
+        ("volume", "Volume", "Up / Down"),
+        ("info", "Information", "I"),
+        ("edit", "Edit", "E"),
+        ("copy", "Copy", "Ctrl+C"),
+        ("delete", "Delete", "Delete"),
+    ] {
+        assert_tooltip(music.cx, id, name, keys);
+    }
+    let rail = music.cx.debug_bounds("timeline").unwrap().center();
+    music
+        .cx
+        .simulate_mouse_move(rail, None, Modifiers::default());
+    music.cx.run_until_parked();
+    let keys = "slider keys: Left / Right";
+    assert!(music.cx.debug_bounds(keys).is_some());
+}
 
 struct Music<'a> {
     tags: Arc<Mutex<FakeTags>>,

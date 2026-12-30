@@ -1,0 +1,73 @@
+Copyright notices in the source code of vapoursynth:
+
+Avisynth v2.5. Copyright 2002 Ben Rudiak-Gould et al.
+Avisynth v2.5. Copyright 2002, 2005 Ben Rudiak-Gould et al.
+Avisynth v2.6. Copyright 2006 Klaus Post.
+Avisynth v2.6. Copyright 2009 Ian Brabham.
+Copyright (c) 2009-2011, Hikaru Inoue, Akihiro Yamasaki,
+Copyright (c) 2012-2015 Fredrik Mellbin
+Copyright (c) 2012-2017 Fredrik Mellbin
+Copyright (c) 2012-2019 Fredrik Mellbin
+Copyright (c) 2012-2020 Fredrik Mellbin
+Copyright (c) 2012-2021 Fredrik Mellbin
+Copyright (c) 2012-2025 Fredrik Mellbin
+Copyright (c) 2012-2026 Fredrik Mellbin
+Copyright (c) 2013-2014 John Smith
+Copyright (c) 2013-2020 Fredrik Mellbin
+Copyright (c) 2013-2025 Fredrik Mellbin
+Copyright (c) 2013-2026 Fredrik Mellbin
+Copyright (c) 2015-2020 Hoppsan G. Pig
+Copyright (c) 2015-2020 John Smith & Fredrik Mellbin
+Copyright (c) 2016 Fredrik Mellbin & other contributors
+Copyright (c) 2016-2021 Fredrik Mellbin
+Copyright (c) 2017-2020 Fredrik Mellbin
+Copyright (c) 2020 Fredrik Mellbin
+Copyright (c) 2020-2025 Fredrik Mellbin
+Copyright (c) 2021 Fredrik Mellbin
+Copyright (c) 2023 Fredrik Mellbin
+Copyright (c) 2026 Fredrik Mellbin
+Copyright 2003 Kevin Atkinson
+
+What those files say of the licence, first what most of them say:
+
+VapourSynth is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+As a special exception, the copyright holders of Avisynth give you permission to link Avisynth with
+independent modules that communicate with Avisynth solely through the interfaces defined in
+avisynth.h, regardless of the license terms of these independent modules, and to copy and distribute
+the resulting combined work under terms of your choice, provided that every copy of the combined
+work is accompanied by a complete copy of the source code of Avisynth (the version of Avisynth used
+to produce the combined work), being distributed under the terms of the GNU General Public License
+plus this exception. An independent module is a module which is not derived from or based on
+Avisynth, such as 3rd-party filters, import and export plugins, or graphical user interfaces.
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+As a special exception, I give you permission to link to the Avisynth C interface with independent
+modules that communicate with the Avisynth C interface solely through the interfaces defined in
+avisynth_c.h, regardless of the license terms of these independent modules, and to copy and
+distribute the resulting combined work under terms of your choice, provided that every copy of the
+combined work is accompanied by a complete copy of the source code of the Avisynth C interface and
+Avisynth itself (with the version used to produce the combined work), being distributed under the
+terms of the GNU General Public License plus this exception. An independent module is a module which
+is not derived from or based on Avisynth C Interface, such as 3rd-party filters, import and export
+plugins, or graphical user interfaces.
+
+---
+
+Copyright (c) 2012-2020 Fredrik Mellbin --- Legal stuff --- This program is free software. It comes
+without any warranty, to the extent permitted by applicable law. You can redistribute it and/or
+modify it under the terms of the Do What The Fuck You Want To Public License, Version 2, as
+published by Sam Hocevar. See http://sam.zoy.org/wtfpl/COPYING for more details.

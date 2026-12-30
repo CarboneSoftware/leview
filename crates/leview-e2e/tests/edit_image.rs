@@ -20,6 +20,7 @@ use std::time::Duration;
 use common::expected;
 use editing::{Folder, edited, maximise, name, set, wait_for_title};
 use leview_e2e::{Leview, Picture};
+use leview_win::window::ask_to_end_session;
 use uiautomation::UIElement;
 use uiautomation::patterns::{
     UIRangeValuePattern, UISelectionItemPattern, UITogglePattern, UIValuePattern,
@@ -230,6 +231,35 @@ fn nobody_leaves_edits_behind_without_being_asked() {
             assert_eq!(folder.names(), names);
         }
     }
+}
+
+/// BR-08: Windows shuts down or signs out.
+#[test]
+fn the_session_does_not_end_with_edits_that_nobody_has_answered_for() {
+    const LIMIT: Duration = Duration::from_secs(5);
+    let folder = Folder::chart();
+    let mut leview = folder.edit();
+    let ask = |leview: &Leview, ends| ask_to_end_session(leview.process(), ends, LIMIT);
+    assert!(ask(&leview, false), "there is nothing to lose");
+    leview.click("tool-rotate").unwrap();
+    leview.click("turn-right").unwrap();
+    wait_until_enabled(&leview, "edit-save", true);
+    assert!(!ask(&leview, false));
+    // The window that has the reason asks, as if it were being closed.
+    wait_for_name(&leview, "dialog", question());
+    leview.click("edit-stay").unwrap();
+    assert!(!ask(&leview, false));
+    wait_for_name(&leview, "dialog", question());
+    leview.click("edit-stay").unwrap();
+    leview.click("undo").unwrap();
+    leview
+        .wait_for("an image without edits", || {
+            ask(&leview, false).then_some(())
+        })
+        .unwrap();
+    ask(&leview, true);
+    assert!(leview.wait_for_exit().unwrap().success());
+    assert!(folder.is_intact());
 }
 
 /// FR-09/AC-3.

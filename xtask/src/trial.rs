@@ -7,7 +7,7 @@ use std::fs;
 use crate::dist::Build;
 
 /// The one that is installed first, and the one that it finds.
-const VERSIONS: [&str; 2] = ["0.1.0", "0.1.1"];
+const VERSIONS: [&str; 2] = ["1.0.0", "1.0.1"];
 
 pub fn run() -> anyhow::Result<()> {
     let folder = crate::root().join("target").join("update-trial");

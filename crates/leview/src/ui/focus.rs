@@ -47,18 +47,27 @@ pub fn focus_handle(
         .tab_index(order as isize)
 }
 
-/// Where the last ring was drawn, and around what. What scrolls uses it to keep the ring in sight.
+/// Where the control with the focus is.
+#[derive(Clone)]
+pub struct Ring {
+    pub focus: WeakFocusHandle,
+    pub bounds: Bounds<Pixels>,
+    /// The keyboard brought the focus, so the ring is seen. A screen reader can bring it too, and the pointer.
+    pub is_seen: bool,
+}
+
+/// The control with the focus that was drawn last. What scrolls uses it to keep it in sight.
 #[derive(Default)]
-pub struct RingPlace(RefCell<Option<(WeakFocusHandle, Bounds<Pixels>)>>);
+pub struct RingPlace(RefCell<Option<Ring>>);
 
 impl Global for RingPlace {}
 
-/// The ring that was drawn since the last time.
-pub fn take_ring(cx: &App) -> Option<(WeakFocusHandle, Bounds<Pixels>)> {
+/// The one that was drawn since the last time.
+pub fn take_ring(cx: &App) -> Option<Ring> {
     cx.global::<RingPlace>().0.take()
 }
 
-/// The ring around a control, or nothing if the keyboard did not focus it.
+/// The ring around a control that has the focus, which is only seen if the keyboard brought it.
 ///
 /// It is a child of the control, which must be positioned `relative`. `outset` is the distance from the
 /// inner edge of the control's border to the outer edge of the ring, and `radius` is the radius of the
@@ -70,21 +79,32 @@ pub fn focus_ring(
     window: &Window,
     cx: &App,
 ) -> Option<Div> {
-    (focus.is_focused(window) && window.last_input_was_keyboard()).then(|| {
-        let focus = focus.downgrade();
-        let place = canvas(
-            move |bounds, _, cx| {
-                cx.global::<RingPlace>().0.replace(Some((focus, bounds)));
-            },
-            |_, (), _, _| {},
-        );
-        div()
+    if !focus.is_focused(window) {
+        return None;
+    }
+    let is_seen = window.last_input_was_keyboard();
+    let focus = focus.downgrade();
+    let place = canvas(
+        move |bounds, _, cx| {
+            let ring = Ring {
+                focus,
+                bounds,
+                is_seen,
+            };
+            cx.global::<RingPlace>().0.replace(Some(ring));
+        },
+        |_, (), _, _| {},
+    );
+    let around = div().absolute().inset(px(-outset));
+    if !is_seen {
+        return Some(around.child(place.absolute().size_full()));
+    }
+    Some(
+        around
             .debug_selector(|| "focus-ring".to_owned())
-            .absolute()
-            .inset(px(-outset))
             .rounded(px(radius))
             .border(px(WIDTH))
             .border_color(Theme::of(cx).colours.text)
-            .child(place.absolute().inset(px(-WIDTH)))
-    })
+            .child(place.absolute().inset(px(-WIDTH))),
+    )
 }

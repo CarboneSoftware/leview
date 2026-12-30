@@ -1,0 +1,20 @@
+Copyright notices in the source code of libdvdnav:
+
+Copyright (C) 2000 Rich Wareham <richwareham@users.sourceforge.net>
+Copyright (C) 2000, 2001 Björn Englund, Håkan Hjort
+Copyright (C) 2000, 2001 Håkan Hjort
+Copyright (C) 2000, 2001 Martin Norbäck, Håkan Hjort
+Copyright (C) 2001 Rich Wareham <richwareham@users.sourceforge.net>
+Copyright (C) 2001-2004 Rich Wareham <richwareham@users.sourceforge.net>
+
+What those files say of the licence, first what most of them say:
+
+libdvdnav is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.

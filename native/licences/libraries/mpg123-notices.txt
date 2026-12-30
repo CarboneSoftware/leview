@@ -1,0 +1,93 @@
+Copyright notices in the source code of mpg123:
+
+(c) 1998 Fabrice Bellard
+(c) 1998 Fabrice Bellard.
+(c) 2000-2002, David Olofson - free software under the terms of the LGPL 2.1
+(c)2016-2018 Thomas Orgis <thomas@orgis.org>, licensed MIT-style.
+Copyright (C) 1994-2021 Free Software Foundation, Inc.
+Copyright (c) 2008
+Copyright (c) 2008 Christian Weisgerber <naddy@openbsd.org>, Alexandre Ratchov <alex@caoua.org>
+copyright 1994-2021 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1995-2008 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1995-2009 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1995-2010 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1995-2013 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1995-2014 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1995-2016 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1995-2016 by the mpg123 project, free software under the terms of the LGPL 2.1
+copyright 1995-2019 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1995-2020 by the mpg123 project
+copyright 1995-2020 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1995-2021 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1995-2023 by the mpg123 project
+copyright 1995-2023 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1995-2024 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1995-2025 by the mpg123 project, free software under the terms of the LGPL 2.1
+copyright 1995-2026 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1997-2023 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1997-99,2004-26 by the mpg123 project
+copyright 1998-2006 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1998-2020 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 1999-2015 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2006-20 by the mpg123 project
+
+copyright 2006-2007 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2006-2007 by Zuxy Meng/the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2006-2016 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2006-2020 by the mpg123 project
+copyright 2006-2020 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2006-2023 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2006-21 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2006-8 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2007 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2007-2013 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2007-2019 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2007-2020 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2007-2023 by the mpg123 project
+copyright 2007-2023 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2007-23 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2007-9 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2008 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2008-2020 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2008-2021 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2008-2022 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2008-2023 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2008-23 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2009 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2009-2023 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2010-2022 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2010-2023 by the mpg123 project
+copyright 2010-2023 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2011-2023 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2013 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2015 by the mpg123 project
+
+copyright 2015-2021 by the mpg123 project
+copyright 2017 by the mpg123 project
+copyright 2017-2023 by the mpg123 project
+copyright 2017-2023 by the mpg123 project, free software under the terms of the LGPL 2.1
+copyright 2018 by the mpg123 project
+copyright 2018-2023 by the mpg123 project
+copyright 2018-2023 by the mpg123 project,
+copyright 2019 by the mpg123 project
+copyright 2020 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2020-2023 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright 2022 by the mpg123 project --
+copyright 2022-2023 by the mpg123 project
+copyright 2023 by the mpg123 project, free software under the terms of the LGPL 2.1
+copyright 2025-2026 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2006 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2007 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2008 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2009 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2011 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2013 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2014 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2015 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2016 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2020 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2021 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2022 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2023 by the mpg123 project
+copyright ?-2023 by the mpg123 project - free software under the terms of the LGPL 2.1
+copyright ?-2024 by the mpg123 project - free software under the terms of the LGPL 2.1

@@ -19,6 +19,7 @@ use image::RgbImage;
 use leview_e2e::{Leview, Picture, SILENT};
 use leview_win::process::children;
 use leview_win::recycle::TrialFolder;
+use leview_win::window::ask_to_end_session;
 use serde_json::{Value, json};
 use uiautomation::UIElement;
 use uiautomation::inputs::get_screen_size;
@@ -406,6 +407,18 @@ fn a_film_left_at_its_beginning_or_its_end_is_not_offered() {
             assert!(!offered);
         }
     }
+}
+
+#[test]
+fn the_end_of_the_session_keeps_the_place_of_the_film() {
+    let films = Films::long();
+    let mut leview = Leview::start(&[films.path("Film.mkv")]).unwrap();
+    let window = titled(&leview, "Film.mkv");
+    stop_at(&leview, &window, 900);
+    let limit = Duration::from_secs(5);
+    assert!(ask_to_end_session(leview.process(), true, limit));
+    leview.wait_for_exit().unwrap();
+    assert_eq!(left(&leview), [("Film.mkv".to_owned(), 900)]);
 }
 
 /// The position is kept when the window goes to another file and when one of several windows closes. The file has only what

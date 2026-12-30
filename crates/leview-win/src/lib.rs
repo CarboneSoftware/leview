@@ -18,6 +18,7 @@ pub mod letters;
 pub mod library;
 pub mod link;
 pub mod locale;
+pub mod messages;
 pub mod print;
 pub mod process;
 pub mod recycle;

@@ -82,6 +82,7 @@ pub fn drop_screen(files: usize, cx: &App) -> impl IntoElement {
         div()
             .id("drop")
             .role(Role::Status)
+            .accessibility_id("drop")
             .aria_label(t(cx, "start-drop-title"))
             .flex()
             .flex_col()

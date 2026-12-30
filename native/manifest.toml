@@ -3,12 +3,14 @@
 # SHA-256. Changing a version means changing its address and its SHA-256 here.
 #
 # "installed" are the files that go beside leview.exe. "library" are those that are built and go inside it.
+# "texts" are what native/licences has of it besides its licence.
 
 [[archive]]
 name = "libmpv 0.42.0"
 url = "https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-gpl.zip"
 sha256 = "b99e0d183024ae479d1b36a93fa262c0297dfb025b99715b98da377ffb6c2913"
 licence = "GPL-3.0-or-later"
+texts = ["libraries/mpv-Copyright.txt", "libraries/FFmpeg-LICENSE.txt"]
 folder = "mpv"
 files = ["libmpv-2.dll", "LICENSE.GPL"]
 installed = ["libmpv-2.dll"]
@@ -18,6 +20,7 @@ name = "FFmpeg 9.1"
 url = "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z"
 sha256 = "835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c"
 licence = "GPL-3.0-or-later"
+texts = ["libraries/FFmpeg-LICENSE.txt"]
 folder = "ffmpeg"
 files = [
     "ffmpeg-9.1-essentials_build/bin/ffmpeg.exe",

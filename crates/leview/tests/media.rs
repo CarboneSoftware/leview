@@ -431,6 +431,28 @@ fn it_pauses_jumps_and_plays_again() {
     assert!(ms < 5_000, "it is at {ms}");
 }
 
+#[test]
+fn a_jump_from_the_end_plays_only_what_was_playing() {
+    let mut media = Media::open(&video("h264-aac.ts"));
+    let end = started(&mut media).duration_ms.unwrap();
+    let jump = |ms| MediaCommand::Seek { ms, exact: true };
+    media.send(jump(end));
+    assert_eq!(to_the_end(&mut media), None);
+    media.send(jump(0));
+    is_paused(&mut media, false);
+
+    media.send(MediaCommand::Pause);
+    is_paused(&mut media, true);
+    for ms in [end, 0] {
+        media.send(jump(ms));
+        while let Some(news) = media.next(Duration::from_secs(1)) {
+            if let News::Event(MediaEvent::State(state)) = news {
+                assert!(state.paused, "it plays from {ms}");
+            }
+        }
+    }
+}
+
 /// Files that ask for `address` in every way that a player knows.
 fn references(address: &str) -> Vec<(&'static str, Vec<u8>)> {
     let atom = |name: &[u8; 4], content: &[u8]| {
@@ -626,27 +648,93 @@ fn a_file_that_refers_to_an_address_makes_no_connection() {
 /// Those of MPEG streams have no index to find the point with.
 #[test]
 fn a_jump_ends_where_it_was_asked_in_every_container() {
+    // After this the worker says that it has arrived although mpv has not, as `JUMP_LIMIT` says there.
+    const JUMP_LIMIT: Duration = Duration::from_secs(2);
     let jumps = |name: &str| {
         let mut media = Media::open(&video(name));
         started(&mut media);
         for ms in [1000, 0, 2000] {
+            let asked = Instant::now();
             media.send(MediaCommand::Seek { ms, exact: true });
             media.until(|news| matches!(news, News::Arrived).then_some(()));
+            let took = asked.elapsed();
             let now = media.until_event(|event| match event {
                 MediaEvent::Time { ms } => Some(*ms),
                 _ => None,
             });
-            assert!((ms..ms + 400).contains(&now), "{name}: {now} and not {ms}");
+            let why = if took >= JUMP_LIMIT {
+                "it ran out of time"
+            } else {
+                "it ended in another place"
+            };
+            assert!(
+                (ms..ms + 400).contains(&now),
+                "{name}: {now} and not {ms} after {took:?}: {why}"
+            );
         }
     };
     let names = SAMPLES.map(|(name, ..)| name);
-    for names in names.chunks(6) {
+    // Few at a time: the picture goes on while it is waited for, and with a busy processor it would be too far.
+    for names in names.chunks(2) {
         thread::scope(|scope| {
             for name in names {
                 scope.spawn(|| jumps(name));
             }
         });
     }
+}
+
+/// The jump ends when the other file comes, and what mpv says of it later is not a second answer, which would stop the player.
+#[test]
+fn another_file_just_after_a_jump_plays() {
+    let mut media = Media::open(&video("h264-aac.mp4"));
+    started(&mut media);
+    for name in ["h264-flac.mkv", "h264-aac.mp4", "vp9-opus.webm"] {
+        media.send(MediaCommand::Seek {
+            ms: 1_000,
+            exact: true,
+        });
+        media.load(&video(name), true);
+        started(&mut media);
+    }
+    assert_eq!(to_the_end(&mut media), None);
+}
+
+/// This one has a picture every 480 ms and nothing between two of them, so a jump ends in one of those: an exact one in the
+/// first that is not before the point, and the others in the last that is not after it.
+#[test]
+fn a_jump_in_an_ogv_with_few_pictures_ends_in_one_of_them() {
+    let mut media = Media::open(&video("few-pictures.ogv"));
+    started(&mut media);
+    // Two in a row never end in the same one, because a position that does not change is not said again.
+    const JUMPS: [(u64, u64, u64); 5] = [
+        (1_000, 1_440, 960),
+        (0, 0, 0),
+        (490, 960, 480),
+        (2_000, 2_400, 1_920),
+        (480, 480, 480),
+    ];
+    for exact in [true, false] {
+        for (ms, next, last) in JUMPS {
+            let asked = Instant::now();
+            media.send(MediaCommand::Seek { ms, exact });
+            media.until(|news| matches!(news, News::Arrived).then_some(()));
+            let took = asked.elapsed();
+            assert!(took < Duration::from_secs(1), "{ms}, {exact}: {took:?}");
+            let now = media.until_event(|event| match event {
+                MediaEvent::Time { ms } => Some(*ms),
+                _ => None,
+            });
+            assert_eq!(now, if exact { next } else { last }, "{ms}, {exact}");
+        }
+    }
+    // After the last picture there is only sound, and it still reaches its end.
+    media.send(MediaCommand::Seek {
+        ms: 2_900,
+        exact: true,
+    });
+    media.until(|news| matches!(news, News::Arrived).then_some(()));
+    assert_eq!(to_the_end(&mut media), None);
 }
 
 /// Text that passes for a transport stream: the byte that starts each packet is in its comments.

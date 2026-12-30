@@ -1,0 +1,25 @@
+Copyright notices in the source code of vidstab:
+
+(C) 2011 - Georg Martius
+Copyright (C) Alexey Osipov - Jule 2011
+Copyright (C) Georg Martius - 2026
+Copyright (C) Georg Martius - Feb - 2013
+Copyright (C) Georg Martius - February 1007-2011
+Copyright (C) Georg Martius - February 1007-2012
+Copyright (C) Georg Martius - February 2011
+Copyright (C) Georg Martius - January 2013
+Copyright (C) Georg Martius - January 2014 - 2026
+Copyright (C) Georg Martius - July 2010
+Copyright (C) Georg Martius - July 2011
+Copyright (C) Georg Martius - June 2007
+Copyright (C) Georg Martius - June 2007 - 2011
+Copyright (C) Georg Martius - June 2007 - 2013
+Copyright (C) Georg Martius - June 2011
+
+What those files say of the licence, first what most of them say:
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+vid.stab is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.

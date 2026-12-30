@@ -1,5 +1,5 @@
-//! A part of a dialog that scrolls when it does not fit. It keeps in sight the control that the keyboard has, and shows
-//! that there is more.
+//! A part of a window that scrolls when it does not fit. It keeps in sight the control with the focus, and shows that there
+//! is more.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -8,11 +8,11 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     A11ySubtreeBuilder, AnyElement, App, Bounds, Div, Element, ElementId, FocusHandle,
     GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId,
-    ParentElement, Pixels, Role, ScrollHandle, SharedString, Size, Stateful,
+    ParentElement, Pixels, Point, Role, ScrollHandle, SharedString, Size, Stateful,
     StatefulInteractiveElement, Styled, WeakFocusHandle, Window, accesskit, div, point, px, size,
 };
 
-use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring, take_ring};
+use super::focus::{CONTROL, Ring, TabOrder, focus_handle, focus_ring, take_ring};
 use super::tokens::{BODY, Theme, radius, space};
 
 /// The key context of an area that the keyboard can scroll, where Enter accepts the dialog.
@@ -66,15 +66,24 @@ impl Scroll {
         window.refresh();
     }
 
-    /// Moves it if what the keyboard has is out of sight, and says whether it did.
-    fn show(&self, ring: Option<(WeakFocusHandle, Bounds<Pixels>)>) -> bool {
-        let Some((focus, ring)) = ring else {
+    /// Moves it if the control with the focus is out of sight, and says whether it did.
+    fn show(&self, ring: Option<Ring>, pointer: Point<Pixels>) -> bool {
+        let Some(Ring {
+            focus,
+            bounds: ring,
+            is_seen,
+        }) = ring
+        else {
             self.seen.replace(None);
             return false;
         };
         let view = self.handle.bounds();
         let sight = Some((focus, view.size, self.most()));
         if self.seen.replace(sight.clone()) == sight {
+            return false;
+        }
+        if !is_seen && ring.contains(&pointer) {
+            // What the pointer has just pressed does not move from under it.
             return false;
         }
         let spare = (view.size.height - ring.size.height) / 2.0;
@@ -110,8 +119,25 @@ pub fn scrolled(
     cx: &mut App,
     build: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
 ) -> Scrolled {
+    let handle = ScrollHandle::new();
+    scrolled_by(handle, id, label, accepts, window, cx, build)
+}
+
+/// The same with a handle of the view, for one that goes away for a while and comes back where it was.
+pub fn scrolled_by(
+    handle: ScrollHandle,
+    id: impl Into<ElementId>,
+    label: Option<SharedString>,
+    accepts: bool,
+    window: &mut Window,
+    cx: &mut App,
+    build: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+) -> Scrolled {
     let id = id.into();
-    let state = window.use_keyed_state(id.clone(), cx, |_, _| Scroll::default());
+    let state = window.use_keyed_state(id.clone(), cx, |_, _| Scroll {
+        handle,
+        ..Scroll::default()
+    });
     let scroll = state.read(cx).clone();
     let area = div()
         .id(id.clone())
@@ -246,7 +272,7 @@ impl Element for Scrolled {
         let area = self
             .area
             .prepaint(id, inspector_id, bounds, layout, window, cx);
-        let has_moved = self.scroll.show(take_ring(cx));
+        let has_moved = self.scroll.show(take_ring(cx), window.mouse_position());
         let overflows = self.scroll.most() >= px(LEAST);
         if self.scroll.overflows.replace(overflows) != overflows || has_moved {
             // Its place is known only now, so it is right in the next frame.

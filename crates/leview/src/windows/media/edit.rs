@@ -126,6 +126,11 @@ impl MediaWindow {
         if self.player().is_some() || self.music().is_some() {
             return self.trim(window, cx);
         }
+        // Its button is there from the first instant, before the image.
+        if let Some(file) = self.file.as_mut().filter(|file| file.change.is_some()) {
+            file.wants_edit = self.editing.is_none();
+            return;
+        }
         let (Some(path), Some(image), Some(images), None) = (
             self.file_at_hand(cx),
             self.image().cloned(),
@@ -169,6 +174,7 @@ impl MediaWindow {
                 this.say(Some(said), cx);
             }
         });
+        let events = Self::guarded(&editor, events, cx);
         let editing = Editing::new(Editor::Image(editor), events);
         window.focus(&editing.focus(cx), cx);
         self.editing = Some(editing);

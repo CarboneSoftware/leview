@@ -26,7 +26,7 @@ const SMOOTH_SECONDS: u32 = 62;
 pub const SMOOTH_FRAMES: u32 = SMOOTH_SECONDS * 60;
 
 /// Name, and how FFmpeg writes it. The names say what they have.
-const VIDEOS: [(&str, &str); 28] = [
+const VIDEOS: [(&str, &str); 29] = [
     ("h264-aac.mp4", "-c:v libx264 -c:a aac"),
     ("hevc-eac3.mp4", "-c:v libx265 -tag:v hvc1 -c:a eac3"),
     ("mpeg4-mp3.mp4", "-c:v mpeg4 -q:v 3 -c:a libmp3lame"),
@@ -87,7 +87,17 @@ const VIDEOS: [(&str, &str); 28] = [
         "-c:v libx264 -c:a libopencore_amrnb -ar 8000 -ac 1",
     ),
     ("mpeg2-ac3.vob", "-c:v mpeg2video -q:v 3 -c:a ac3 -f vob"),
-    ("theora-vorbis.ogv", "-c:v libtheora -q:v 7 -c:a libvorbis"),
+    // For a picture like the one before, Theora has an empty packet, which gives none. With few key pictures, a jump would
+    // have none near the point.
+    (
+        "theora-vorbis.ogv",
+        "-c:v libtheora -q:v 7 -g 5 -c:a libvorbis",
+    ),
+    // The same with few of them, one every 12: here most of the pictures between two are like the one before.
+    (
+        "few-pictures.ogv",
+        "-c:v libtheora -q:v 7 -g 12 -c:a libvorbis",
+    ),
 ];
 
 /// Runs FFmpeg with arguments separated by spaces, and with files, whose names may have them.

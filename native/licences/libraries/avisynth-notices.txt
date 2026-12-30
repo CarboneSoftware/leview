@@ -1,0 +1,169 @@
+Copyright notices in the source code of avisynth:
+
+(c) 2003 - Ernst Peché
+AviSynth + .Copyright 2026 - AviSynth + Project
+Avisynth v1.0 beta. Copyright 2000 Ben Rudiak-Gould.
+Avisynth v2.5. Copyright 2002 Ben Rudiak-Gould et al.
+Avisynth v2.5. Copyright 2002, 2005 Ben Rudiak-Gould et al.
+Avisynth v2.5. Copyright 2002-2009 Ben Rudiak-Gould et al.
+Avisynth v2.5. Copyright 2007 Ben Rudiak-Gould et al.
+Avisynth v2.5. Copyright 2009 Ben Rudiak-Gould et al.
+Avisynth v2.6. Copyright 2002-2009 Ben Rudiak-Gould et al.
+Avisynth v2.6. Copyright 2006 Klaus Post.
+Avisynth v2.6. Copyright 2009 Ian Brabham.
+AviSynth+ Copyright 2026- AviSynth+ Project
+AviSynth+. Copyright 2025 AviSynth+ Project
+AviSynth+. Copyright 2026 AviSynth+ Project
+AviSynth+. Copyright 2026- AviSynth+ Project
+Based on Copyright 2003 Kevin Atkinson
+ConditionalReader (c) 2004 by Klaus Post
+ConvertPlanar (c) 2005 by Klaus Post
+Copyright (C) 1998-2000 Avery Lee
+Copyright (C) 1998-2001 Avery Lee
+Copyright (c) 2001 Advanced Micro Devices, Inc.
+Copyright (C) 2002 Foxer <email?>
+Copyright (c) 2009-2011, Hikaru Inoue, Akihiro Yamasaki,
+Copyright (C) 2011 Mathieu Turcotte (mathieuturcotte.ca)
+Copyright (c) 2012-2015 Fredrik Mellbin
+Copyright (c) 2020 Xinyue Lu
+Copyright (c) 2020 Xinyue Lu, (c) 2021 pinterf
+Copyright (c) 2021 pinterf
+Copyright (c) Ian Brabham 2005
+Copyright (c) Klaus Post 2001 - 2004
+
+Copyright (c) Klaus Post 2001 - 2005
+Copyright 2003 Kevin Atkinson
+Copyright 2020 AviSynth+ project
+Copyright 2026 AviSynth+ project
+Overlay (c) 2003, 2004 by Klaus Post
+SIMD-like C++ classes (C)2025 Ferenc Pintér
+Terminus Font 4.48, Copyright(C) 2019 Dimitar Toshkov Zhekov.
+
+What those files say of the licence, first what most of them say:
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+As a special exception, the copyright holders of Avisynth give you permission to link Avisynth with
+independent modules that communicate with Avisynth solely through the interfaces defined in
+avisynth.h, regardless of the license terms of these independent modules, and to copy and distribute
+the resulting combined work under terms of your choice, provided that every copy of the combined
+work is accompanied by a complete copy of the source code of Avisynth (the version of Avisynth used
+to produce the combined work), being distributed under the terms of the GNU General Public License
+plus this exception. An independent module is a module which is not derived from or based on
+Avisynth, such as 3rd-party filters, import and export plugins, or graphical user interfaces.
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+---
+
+AviSynth+ Copyright 2026- AviSynth+ Project SPDX-License-Identifier: GPL-2.0-or-later
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+As a special exception, I give you permission to link to the Avisynth C interface with independent
+modules that communicate with the Avisynth C interface solely through the interfaces defined in
+avisynth_c.h, regardless of the license terms of these independent modules, and to copy and
+distribute the resulting combined work under terms of your choice, provided that every copy of the
+combined work is accompanied by a complete copy of the source code of the Avisynth C interface and
+Avisynth itself (with the version used to produce the combined work), being distributed under the
+terms of the GNU General Public License plus this exception. An independent module is a module which
+is not derived from or based on Avisynth C Interface, such as 3rd-party filters, import and export
+plugins, or graphical user interfaces.
+
+---
+
+This file is part of Avisynth+ which is released under GPL2+ with exception.
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation.
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+As a special exception, the copyright holders of Avisynth give you permission to link Avisynth with
+independent modules that communicate with Avisynth solely through the interfaces defined in
+avisynth.h, regardless of the license terms of these independent modules, and to copy and distribute
+the resulting combined work under terms of your choice, provided that every copy of the combined
+work is accompanied by a complete copy of the source code of Avisynth (the version of Avisynth used
+to produce the combined work), being distributed under the terms of the GNU General Public License
+plus this exception. An independent module is a module which is not derived from or based on
+Avisynth, such as 3rd-party filters, import and export plugins, or graphical user interfaces.
+#ifndef __Audio_H__ #define __Audio_H__
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+As a special exception, the copyright holders of Avisynth give you permission to link Avisynth with
+independent modules that communicate with Avisynth solely through the interfaces defined in
+avisynth.h, regardless of the license terms of these independent modules, and to copy and distribute
+the resulting combined work under terms of your choice, provided that every copy of the combined
+work is accompanied by a complete copy of the source code of Avisynth (the version of Avisynth used
+to produce the combined work), being distributed under the terms of the GNU General Public License
+plus this exception. An independent module is a module which is not derived from or based on
+Avisynth, such as 3rd-party filters, import and export plugins, or graphical user interfaces.
+#ifndef __FPS_H__ #define __FPS_H__
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+As a special exception, the copyright holders of Avisynth give you permission to link Avisynth with
+independent modules that communicate with Avisynth solely through the interfaces defined in
+avisynth.h, regardless of the license terms of these independent modules, and to copy and distribute
+the resulting combined work under terms of your choice, provided that every copy of the combined
+work is accompanied by a complete copy of the source code of Avisynth (the version of Avisynth used
+to produce the combined work), being distributed under the terms of the GNU General Public License
+plus this exception. An independent module is a module which is not derived from or based on
+Avisynth, such as 3rd-party filters, import and export plugins, or graphical user interfaces.
+#ifndef __Histogram_H__ #define __Histogram_H__
+
+---
+
+Avisynth+ Expression filter SPDX-License-Identifier: GPL-2.0-or-later Base version: ported from the
+VapourSynth project (Expr, VS r39) Copyright (c) 2012-2015 Fredrik Mellbin Modified and extended by
+the AviSynth+ project. Ideas and syntax elements: masktools2 mt_lut family: built-in constants
+(ymin/ymax/cmin/cmax/range_*), scaleb/scalef, clip, spatial input (mt_lutspa -> sx/sy/sxr/syr), lut
+modes wonkey_monkey: variables, store (@) and store-and-pop (^), frameno and time; after his RPN
+filters akarin.Expr (VSAkarin): clip.PropName frame property syntax, SIMD sin/cos (VapourSynth Expr
+port),:m border mode compatibility Full feature list: see the documentation (expr.rst).
+
+---
+
+AviSynth+ Expression filter SPDX-License-Identifier: GPL-2.0-or-later
+
+---
+
+As a special exception, the copyright holders of Avisynth give you permission to link Avisynth with
+independent modules that communicate with Avisynth solely through the interfaces defined in
+avisynth.h, regardless of the license terms of these independent modules, and to copy and distribute
+the resulting combined work under terms of your choice, provided that every copy of the combined
+work is accompanied by a complete copy of the source code of Avisynth (the version of Avisynth used
+to produce the combined work), being distributed under the terms of the GNU General Public License
+plus this exception. An independent module is a module which is not derived from or based on
+Avisynth, such as 3rd-party filters, import and export plugins, or graphical user interfaces.

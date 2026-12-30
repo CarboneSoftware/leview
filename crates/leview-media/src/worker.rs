@@ -26,10 +26,18 @@ use crate::preview::{Answer, Film, Previews, Wanted};
 pub const LIBRARY: &str = "libmpv-2.dll";
 
 /// What the user cannot change (architecture, section 5.4).
-const OPTIONS: [(&str, &str); 26] = [
+const OPTIONS: [(&str, &str); 34] = [
     // Nothing of an mpv that the user may have.
     ("config", "no"),
     ("load-scripts", "no"),
+    // Nor the scripts that mpv has inside, which are its own controls: each one is a thread with its own Lua.
+    ("load-stats-overlay", "no"),
+    ("load-console", "no"),
+    ("load-select", "no"),
+    ("load-positioning", "no"),
+    ("load-commands", "no"),
+    ("load-auto-profiles", "no"),
+    ("load-context-menu", "no"),
     ("ytdl", "no"),
     // A file opens no other files nor addresses, except its subtitles beside it.
     ("access-references", "no"),
@@ -52,6 +60,11 @@ const OPTIONS: [(&str, &str); 26] = [
     ("keep-open", "yes"),
     ("idle", "yes"),
     ("hwdec", "auto"),
+    // How a video grows to fill the window, and its colours, which most videos have at half the size: `cscale` follows this
+    // one. The one that mpv takes by itself is sharper, but takes 40 MB more, and the first film ever would go over the limit
+    // (NFR-04). `fbo-format` does not change that: the renderer that mpv uses does not read it. A picture that shrinks has
+    // another option.
+    ("scale", "bilinear"),
     ("audio-pitch-correction", "yes"),
     // What is chosen for a file is not for the next one.
     ("reset-on-next-file", "aid,sid,sub-delay"),
@@ -233,8 +246,12 @@ struct Player<'a, W> {
     loading: Option<u64>,
     /// Whether the picture of the file is played, if it has one.
     wants_video: bool,
-    /// The number of the `seek` that has no answer yet, and until when it is waited for.
-    jumping: Option<(u64, Instant)>,
+    /// The user wants it paused. mpv also pauses at the end by itself.
+    is_paused: bool,
+    /// The `seek` that has no answer yet.
+    jumping: Option<Jump>,
+    /// The jumps that were answered before mpv said whether it accepts them, which it always does. That is not another answer.
+    answered: Vec<u64>,
     /// The numbers of the commands that choose a track and have no answer yet, and whether they ask for a sound.
     choosing: Vec<(u64, bool)>,
     /// The file that is open.
@@ -281,7 +298,9 @@ impl<'a, W: Write> Player<'a, W> {
             output,
             loading: None,
             wants_video: false,
+            is_paused: false,
             jumping: None,
+            answered: Vec::new(),
             choosing: Vec::new(),
             file: None,
             has_faults: false,
@@ -320,8 +339,8 @@ impl<'a, W: Write> Player<'a, W> {
             while let Some((id, result)) = self.previewed() {
                 self.answer_with(id, result.map(Some))?;
             }
-            if let Some((_, until)) = self.jumping
-                && Instant::now() >= until
+            if let Some(jump) = self.jumping
+                && Instant::now() >= jump.until
             {
                 self.arrive()?;
             }
@@ -378,18 +397,23 @@ impl<'a, W: Write> Player<'a, W> {
                     seconds(start_ms)
                 };
                 mpv.command(QUIET, &["set", "start", &start])?;
+                self.is_paused = paused;
                 mpv.command(QUIET, &["set", "pause", flag(paused)])?;
                 mpv.command(id, &["loadfile", &path])?;
                 trace::event("load_started");
                 self.loading = Some(id);
             }
             MediaCommand::Play => {
+                self.is_paused = false;
                 if self.state.ended || self.at_end() {
                     mpv.command(QUIET, &["seek", "0", "absolute+exact"])?;
                 }
                 mpv.command(id, &["set", "pause", "no"])?;
             }
-            MediaCommand::Pause => mpv.command(id, &["set", "pause", "yes"])?,
+            MediaCommand::Pause => {
+                self.is_paused = true;
+                mpv.command(id, &["set", "pause", "yes"])?;
+            }
             MediaCommand::Stop => {
                 self.forget();
                 mpv.command(id, &["stop"])?;
@@ -402,9 +426,13 @@ impl<'a, W: Write> Player<'a, W> {
                     "absolute+keyframes"
                 };
                 self.arrive()?;
-                let goes_on = self.at_end();
+                let goes_on = self.at_end() && !self.is_paused;
                 mpv.command(id, &["seek", &seconds(ms), mode])?;
-                self.jumping = Some((id, Instant::now() + JUMP_LIMIT));
+                self.jumping = Some(Jump {
+                    id,
+                    until: Instant::now() + JUMP_LIMIT,
+                    step: Step::Asked,
+                });
                 if let Some(file) = &mut self.file {
                     file.position = None;
                 }
@@ -497,15 +525,19 @@ impl<'a, W: Write> Player<'a, W> {
         match event {
             Event::Answer(QUIET, Some(error)) => trace::failure("mpv_command_failed", &error),
             Event::Answer(QUIET, None) => {}
+            Event::Answer(id, _) if self.answered.contains(&id) => {
+                self.answered.retain(|answered| *answered != id);
+            }
             Event::Answer(id, error) => {
                 if self.framing == Some(id) {
                     self.framing = None;
                 }
                 let is_load = self.loading == Some(id);
-                let is_jump = self.jumping.is_some_and(|(jump, _)| jump == id);
+                let is_jump = self.jumping.is_some_and(|jump| jump.id == id);
                 match error {
                     // The file is open, or the point is reached, some time later.
-                    None if is_load || is_jump => {}
+                    None if is_load => {}
+                    None if is_jump => self.advance(Step::Asked, Step::Accepted),
                     error => {
                         if is_load {
                             self.loading = None;
@@ -535,8 +567,16 @@ impl<'a, W: Write> Player<'a, W> {
             Event::Ended(Some(error)) => self.fail(error)?,
             // The file before this one.
             Event::Ended(None) => {}
+            Event::Seeking => self.advance(Step::Accepted, Step::Moving),
             Event::Restarted => {
-                self.arrive()?;
+                // Any other is of the opening of the file, or of the jump before this one.
+                if self.jumping.is_some_and(|jump| jump.step == Step::Moving) {
+                    // mpv says this before the new position, and what it said last can be of before the jump.
+                    if let Some(file) = &mut self.file {
+                        file.position = self.mpv.number("time-pos").map(milliseconds);
+                    }
+                    self.arrive()?;
+                }
                 self.started()?;
             }
             Event::Changed(PAUSE, Value::Flag(paused)) => {
@@ -763,8 +803,21 @@ impl<'a, W: Write> Player<'a, W> {
     /// The point that was asked for is on screen, or will not be.
     fn arrive(&mut self) -> io::Result<()> {
         match self.jumping.take() {
-            Some((id, _)) => self.answer(id, Ok(())),
+            Some(jump) => {
+                if jump.step == Step::Asked {
+                    self.answered.push(jump.id);
+                }
+                self.answer(jump.id, Ok(()))
+            }
             None => Ok(()),
+        }
+    }
+
+    fn advance(&mut self, from: Step, to: Step) {
+        if let Some(jump) = &mut self.jumping
+            && jump.step == from
+        {
+            jump.step = to;
         }
     }
 
@@ -839,11 +892,29 @@ fn is_fault(prefix: &str, level: &str, text: &str) -> bool {
         && (level != "warn" || FAULTS.iter().any(|fault| text.contains(fault)))
 }
 
+/// A jump to another point that was asked for.
+#[derive(Clone, Copy)]
+struct Jump {
+    /// The number of the command.
+    id: u64,
+    /// Until when it is waited for.
+    until: Instant,
+    step: Step,
+}
+
+/// What mpv has said of a jump, in this order. Then it says that it plays again.
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Asked,
+    Accepted,
+    Moving,
+}
+
 /// How long nothing has to be done if mpv says nothing.
-fn patience(file: Option<&OpenFile>, jumping: Option<(u64, Instant)>) -> Duration {
+fn patience(file: Option<&OpenFile>, jumping: Option<Jump>) -> Duration {
     let next = match (jumping, file) {
         // Until it arrives, no position is said.
-        (Some((_, until)), _) => Some(until),
+        (Some(jump), _) => Some(jump.until),
         (None, Some(file)) if file.position.is_some() => file.said.map(|(_, at)| at + TIME_STEP),
         _ => None,
     };
@@ -959,7 +1030,12 @@ mod tests {
             position: Some(1_040),
         };
         assert_eq!(patience(Some(&file), None), Duration::ZERO);
-        let wait = patience(Some(&file), Some((7, now + JUMP_LIMIT)));
+        let jump = Jump {
+            id: 7,
+            until: now + JUMP_LIMIT,
+            step: Step::Asked,
+        };
+        let wait = patience(Some(&file), Some(jump));
         assert!(wait > Duration::from_secs(1), "{wait:?}");
         assert_eq!(patience(None, None), Duration::from_secs(60));
     }

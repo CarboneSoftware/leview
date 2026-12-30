@@ -8,14 +8,14 @@ use gpui::{
     Modifiers, MouseButton, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
     point, px, size,
 };
-use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo};
+use leview_core::ipc::{MediaCommand, MediaEvent, MediaInfo, VideoInfo};
 use leview_core::viewport::Drawing;
 
 use super::*;
 use crate::i18n::Language;
 use crate::media_worker::News;
 use crate::opening::testing::{FakeFolder, FakeWorker, Fakes, use_fake_files};
-use crate::ui::testing::{assert_announced, can_press, focused, press};
+use crate::ui::testing::{assert_announced, assert_tooltip, can_press, focused, press};
 use crate::viewer::image::testing::{Shared, answer_openings, pixels};
 use crate::windows::MIN_SIZE;
 use crate::workers::Frame;
@@ -601,6 +601,106 @@ fn an_animation_plays_at_its_speed_and_stops_when_it_is_asked(cx: &mut TestAppCo
     press(window.cx, "right");
     assert!(window.images.lock().unwrap().animations[0].is_closed());
     assert!(!window.sees("play"));
+}
+
+/// FR-45/AC-3.
+#[gpui::test]
+fn the_tooltips_of_an_image_say_its_keys(cx: &mut TestAppContext) {
+    let english = [
+        ("previous", "Previous", "Left"),
+        ("next", "Next", "Right"),
+        ("play", "Pause", "Space"),
+        ("zoom-out", "Zoom out", "-"),
+        ("zoom-in", "Zoom in", "+"),
+        ("full-screen", "Full screen", "F11"),
+        ("info", "Information", "I"),
+        ("save-as", "Save as", "Ctrl+S"),
+        ("copy", "Copy", "Ctrl+C"),
+        ("delete", "Delete", "Delete"),
+    ];
+    let spanish = [
+        ("previous", "Anterior", "Izquierda"),
+        ("next", "Siguiente", "Derecha"),
+        ("play", "Pausa", "Espacio"),
+        ("zoom-out", "Alejar", "-"),
+        ("zoom-in", "Acercar", "+"),
+        ("full-screen", "Pantalla completa", "F11"),
+        ("info", "Información", "I"),
+        ("save-as", "Guardar como", "Ctrl+S"),
+        ("copy", "Copiar", "Ctrl+C"),
+        ("delete", "Eliminar", "Supr"),
+    ];
+    for (language, controls) in [(Language::English, english), (Language::Spanish, spanish)] {
+        let mut window = open_in(language, &["1x1.png", "160x100.gif", "2x2.png"], cx);
+        window.cx.simulate_resize(size(px(1100.0), px(760.0)));
+        press(window.cx, "right");
+        // One that moves, and that has files on both sides.
+        assert_eq!(window.title(), "160x100.gif");
+        for (id, name, keys) in controls {
+            assert_tooltip(window.cx, id, name, keys);
+        }
+    }
+}
+
+/// FR-45/AC-3.
+#[gpui::test]
+fn the_tooltips_of_a_video_say_its_keys(cx: &mut TestAppContext) {
+    let english = [
+        ("previous", "Previous", "Page Up"),
+        ("next", "Next", "Page Down"),
+        ("play", "Pause", "Space"),
+        ("mute", "Mute", "M"),
+        ("volume", "Volume", "Up / Down"),
+        ("full-screen", "Full screen", "F11 / F"),
+        ("info", "Information", "I"),
+        ("edit", "Edit", "E"),
+        ("save-frame", "Save frame as image", "Ctrl+Shift+S"),
+        ("copy", "Copy", "Ctrl+C"),
+        ("delete", "Delete", "Delete"),
+    ];
+    let spanish = [
+        ("previous", "Anterior", "Re Pág"),
+        ("next", "Siguiente", "Av Pág"),
+        ("play", "Pausa", "Espacio"),
+        ("mute", "Silenciar", "M"),
+        ("volume", "Volumen", "Arriba / Abajo"),
+        ("full-screen", "Pantalla completa", "F11 / F"),
+        ("info", "Información", "I"),
+        ("edit", "Editar", "E"),
+        (
+            "save-frame",
+            "Guardar fotograma como imagen",
+            "Ctrl+Mayús+S",
+        ),
+        ("copy", "Copiar", "Ctrl+C"),
+        ("delete", "Eliminar", "Supr"),
+    ];
+    for (language, controls) in [(Language::English, english), (Language::Spanish, spanish)] {
+        let mut window = open_in(language, &["1x1.png", "trip.mp4", "2x2.png"], cx);
+        window.cx.simulate_resize(size(px(1100.0), px(760.0)));
+        press(window.cx, "right");
+        assert_eq!(window.title(), "trip.mp4");
+        for event in [
+            MediaEvent::Loaded(MediaInfo {
+                duration_ms: Some(600_000),
+                video: Some(VideoInfo {
+                    width: 40,
+                    height: 30,
+                    rotation: 0,
+                    fps: None,
+                }),
+                ..MediaInfo::default()
+            }),
+            MediaEvent::FirstFrame,
+        ] {
+            let mut players = window.players.borrow_mut();
+            let news = &mut players.last_mut().unwrap().news;
+            news.try_send(News::Event(event)).unwrap();
+        }
+        for (id, name, keys) in controls {
+            assert_tooltip(window.cx, id, name, keys);
+        }
+    }
 }
 
 #[gpui::test]

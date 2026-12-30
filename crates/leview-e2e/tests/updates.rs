@@ -133,7 +133,7 @@ fn refusal(case: Case) -> &'static str {
 
 /// A newer version that has nothing to install, for the tests without installers.
 fn serve_nothing(folder: &TrialFolder, case: Case) -> UpdateServer {
-    let installer = folder.path().join("Leview-update-trial-0.2.0-setup.exe");
+    let installer = folder.path().join("Leview-update-trial-9.2.0-setup.exe");
     fs::write(&installer, vec![7; 200_000]).unwrap();
     UpdateServer::start(&installer, case).unwrap()
 }
@@ -172,7 +172,7 @@ fn has(leview: &Leview, window: &UIElement, id: &str) -> bool {
 /// More than what Leview waits after its start before it asks.
 const REST: Duration = Duration::from_secs(7);
 const NO_FILES: [&str; 0] = [];
-const NEWER: [&str; 2] = ["Leview 0.2 está disponible", "Leview 0.2 is available"];
+const NEWER: [&str; 2] = ["Leview 9.2 está disponible", "Leview 9.2 is available"];
 
 /// FR-43/AC-1 and AC-3, P19/AC-3.
 #[test]
@@ -219,7 +219,7 @@ fn the_notice_covers_nothing_and_goes_away_for_good() {
     leview
         .wait_for("the version that was dismissed", || {
             let settings = leview.settings().ok()?;
-            (settings["dismissed_update"] == "0.2.0").then_some(())
+            (settings["dismissed_update"] == "9.2.0").then_some(())
         })
         .unwrap();
     // Not in another start either, where it does not ask again on the same day.
@@ -434,7 +434,7 @@ fn an_update_takes_a_click_and_the_windows_come_back() {
             let is_usual = ["user-agent", "accept", "host", "accept-encoding"];
             assert!(is_usual.contains(&&*name), "{request}");
         }
-        assert!(request.contains("Leview/0.1."), "{request}");
+        assert!(request.contains("Leview/1.0.0"), "{request}");
     }
 }
 
@@ -597,7 +597,7 @@ impl Drop for Marker {
 #[ignore = "it installs the trial of the updates"]
 fn an_installation_that_fails_leaves_the_version_of_before() {
     const READ: u32 = 1;
-    let [old, new] = ["0.1.0", "0.1.1"].map(|version| Version::parse(version).unwrap());
+    let [old, new] = ["1.0.0", "1.0.1"].map(|version| Version::parse(version).unwrap());
     // Before the trial, so that it goes away after it.
     let marker = Marker::new();
     let installed = InstalledTrial::oldest().unwrap();

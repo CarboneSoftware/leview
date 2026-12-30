@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, GW_OWNER, GetClassNameW, GetForegroundWindow, GetWindow,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SMTO_NORMAL, SW_RESTORE,
     SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, USER_DEFAULT_SCREEN_DPI, WM_CLOSE,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
+    WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_QUERYENDSESSION,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -191,6 +191,40 @@ pub fn answer_time(window: NonZeroIsize, limit: Duration) -> Option<Duration> {
         )
     };
     (answer.0 != 0).then(|| start.elapsed())
+}
+
+/// Asks all the windows of a process whether the session can end, as Windows does when it shuts down, for the tests. If all
+/// of them agree and it `ends`, they are also told that it does.
+pub fn ask_to_end_session(process: u32, ends: bool, limit: Duration) -> bool {
+    let limit = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX);
+    let windows = all_windows_of(process);
+    let send = |window: &NonZeroIsize, message: u32, yes: usize| {
+        let mut answer = 0;
+        // SAFETY: Windows checks the handle and only writes in the answer, and the message carries only numbers.
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                native(*window),
+                message,
+                WPARAM(yes),
+                LPARAM(0),
+                SMTO_NORMAL,
+                limit,
+                Some(&mut answer),
+            )
+        };
+        sent.0 != 0 && answer != 0
+    };
+    let mut agree = true;
+    for window in &windows {
+        // All of them are asked, as each one has its own question.
+        agree &= send(window, WM_QUERYENDSESSION, 0);
+    }
+    if agree && ends {
+        for window in &windows {
+            send(window, WM_ENDSESSION, 1);
+        }
+    }
+    agree
 }
 
 /// The main screen without the taskbar.

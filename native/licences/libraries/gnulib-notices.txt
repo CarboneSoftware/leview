@@ -1,0 +1,574 @@
+Copyright notices in the source code of gnulib:
+
+Copyright (C) 1983 Regents of the University of California.
+Copyright (C) 1985, 1988-1990, 1997-1998, 2003, 2005-2007, 2009-2026 Free
+Copyright (C) 1985, 1989-2026 Free Software Foundation, Inc.
+Copyright (C) 1985, 1990, 1993, 1998-2000, 2004, 2006, 2009-2026 Free
+Copyright (C) 1985-1989, 1991-1995, 1997, 1999-2000, 2003-2026 Free Software Foundation, Inc.
+Copyright (C) 1986, 1991, 1998-1999, 2001, 2003-2004, 2006-2007, 2009-2026
+Copyright (C) 1986, 1991, 1998-1999, 2002-2003, 2007, 2009-2026 Free
+Copyright (C) 1987-2026 Free Software Foundation, Inc.
+Copyright (C) 1988, 1990, 1999, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1988, 1998, 2000, 2002, 2004-2005, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 1988, 1998, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1988-1989, 1992-1993, 1995, 2001-2003, 2006, 2008-2026 Free
+Copyright (C) 1988-1989, 1992-1995, 2001-2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1988-2026 Free Software Foundation, Inc.
+Copyright (C) 1989, 1991-2026 Free Software Foundation, Inc.
+Copyright (c) 1989, 1993
+Copyright (C) 1989, 1998, 2000, 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1989, 1998, 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1989-1990, 1997, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1989-1990, 1997-1999, 2001, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1989-1991, 1998, 2000-2026 Free Software Foundation, Inc.
+Copyright (C) 1989-1992, 1997-1998, 2000, 2002-2026 Free Software Foundation, Inc.
+Copyright (C) 1989-2026 Free Software Foundation, Inc.
+Copyright (c) 1990, 1993, 1994
+Copyright (C) 1990, 1997-1999, 2004-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990, 1997-2000, 2002-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990, 1997-2001, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990, 1998, 2000-2001, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990, 1998, 2001, 2003-2026 Free Software Foundation, Inc.
+Copyright (C) 1990, 1998, 2006, 2009-2026 Free Software Foundation, Inc.
+
+Copyright (C) 1990, 1998-1999, 2001-2002, 2004-2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990, 1998-1999, 2001-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990, 1998-2001, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990, 2001, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990-1991, 1995, 1998, 2000, 2003-2006, 2008-2026 Free
+Copyright (C) 1990-1991, 1998-2000, 2003-2026 Free Software Foundation, Inc.
+Copyright (C) 1990-1991, 1999, 2001-2004, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990-1991, 1999-2004, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990-1992, 1997-1999, 2003-2004, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990-2000, 2002-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1990-2000, 2003-2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1990-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1990-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 1993, 1995, 1997-1998, 2003, 2006, 2009-2026 Free
+Copyright (C) 1991, 1993, 1996-1997, 1999-2000, 2003-2004, 2006, 2008-2026
+Copyright (C) 1991, 1993, 1996-1997, 1999-2000, 2003-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 1994, 1996-1997, 2002-2003, 2005-2006, 2009-2026 Free
+Copyright (C) 1991, 1994, 1997-1998, 2000, 2003-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 1994, 2000, 2002-2003, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 1994-2002, 2005, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 1996-1998, 2002-2004, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 1996-1999, 2001, 2004, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 1997, 2000-2001, 2003-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 1997, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 1997-1998, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991, 2004-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991-1992, 1994-1999, 2003, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991-1992, 1996, 1998-1999, 2002-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991-1992, 1997, 1999, 2003, 2006, 2008-2026 Free Software Foundation, Inc.
+
+Copyright (C) 1991-1992, 1997, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991-1992, 1997-2026 Free Software Foundation, Inc.
+Copyright (C) 1991-1992, 1998, 2000-2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1991-1993, 1996-1999, 2001-2003, 2005, 2007, 2009-2026 Free
+Copyright (C) 1991-1994, 1996-1998, 2000, 2004, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 1991-2026 Free Software Foundation, Inc.
+Copyright (C) 1992, 1995, 1997-1998, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992, 1995-2002, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 1992, 1995-2003, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 1992, 1996, 2000-2001, 2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992, 1996, 2000-2001, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992, 1997-1998, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992, 1999, 2001, 2003, 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992, 2003, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1992-1994, 1997, 1999, 2001-2003, 2005-2006, 2009-2026 Free
+Copyright (C) 1992-1994, 1997, 1999-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992-1998, 2000, 2002-2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992-2001, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992-2001, 2003-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1992-2026 Free Software Foundation, Inc.
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+Copyright (C) 1993, 1995-1997, 2002-2003, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1993, 1996-1998, 2000, 2003-2004, 2006, 2008-2026 Free
+Copyright (C) 1993-1994, 1997-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1993-1994, 1998, 2002-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1993-1994, 1998-1999, 2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1993-1994, 1998-2000, 2002-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1993-1994, 2001-2002, 2004-2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1993-1994, 2001-2002, 2004-2006, 2009-2026 Free Software Foundation, Inc.
+
+Copyright (C) 1993-2026 Free Software Foundation, Inc.
+Copyright (C) 1994, 1996-1998, 2001, 2003, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 1994, 1997-1998, 2003, 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1994-1997, 2000, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1994-2026 Free Software Foundation, Inc.
+Copyright (C) 1995 Ian Jackson <iwj10@cus.cam.ac.uk>
+Copyright (C) 1995, 1997, 2000, 2003, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 1997-1998, 2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 1997-1998, 2003-2004, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 1997-1998, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 1998, 2001, 2003, 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 1999, 2001-2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 2000, 2002-2003, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 2001, 2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 2001-2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1995, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1996, 1998-1999, 2001-2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1996, 1998-2001, 2003-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1996, 2001, 2003, 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1996, 2001-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1997 Peter Mattis, Spencer Kimball and Josh MacDonald
+Copyright (C) 1995-1997, 1999, 2001, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1997, 1999, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1997, 1999-2001, 2004-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1997, 1999-2001, 2005-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1997, 1999-2003, 2005-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1997, 2000, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1997, 2003, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-1998, 2000-2002, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1995-2000, 2004, 2007, 2009-2026 Free Software Foundation, Inc.
+
+Copyright (C) 1995-2026 Free Software Foundation, Inc.
+Copyright (C) 1996, 1998, 2000, 2002-2003, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1996, 1998, 2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1996, 1998, 2003-2004, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1996, 1999, 2003, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1996, 1999-2000, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (c) 1996,1999 by Internet Software Consortium.
+Copyright (C) 1996-1997, 1999, 2004, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1996-1997, 2000, 2003, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1996-1997, 2003, 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1996-1998, 2001-2003, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (c) 1996-1999 by Internet Software Consortium.
+Copyright (C) 1996-1999, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1996-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1996-2026 Free Software Foundation, Inc.
+Copyright (C) 1997, 1999, 2001, 2003, 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997, 2001-2002, 2004-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1997, 2001-2002, 2004-2026 Free Software Foundation, Inc.
+Copyright (C) 1997, 2003-2004, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997, 2004-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997, 2012-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-1998, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-1999, 2002, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-1999, 2002-2004, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-2000, 2002-2004, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-2000, 2002-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-2000, 2003-2004, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1997-2026 Free Software Foundation, Inc.
+
+Copyright (C) 1998, 2000, 2003-2004, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1998, 2001, 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998, 2002, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 1998, 2003, 2005, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 1998, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2001, 2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2001, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2001-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2002, 2004, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2003, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2005-2008, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-2001, 2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-2002, 2004, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-2002, 2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-2002, 2004-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-2002, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-2004, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1998-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2001-2002, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2001-2003, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2001-2004, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002, 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002, 2006, 2010-2026 Free Software Foundation, Inc.
+
+Copyright (C) 1999, 2002, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002-2003, 2005, 2007, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002-2003, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002-2003, 2006-2007, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002-2004, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002-2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2003, 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2003-2004, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2004-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2000, 2002, 2004-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2000, 2002, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2000, 2002-2003, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2000, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2001, 2004-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2001, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2002, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2002, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 1999-2026 Free Software Foundation, Inc.
+Copyright (C) 2000, 2002, 2004, 2006, 2009-2015, 2018-2026 Free Software Foundation, Inc.
+Copyright (C) 2000, 2002, 2004, 2009-2015, 2018-2026 Free Software Foundation, Inc.
+Copyright (C) 2000, 2002, 2004-2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000, 2003, 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000, 2003, 2009-2026 Free Software Foundation, Inc.
+
+Copyright (C) 2000, 2003-2004, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2000, 2004, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000, 2004, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2000, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2001, 2003, 2005, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2001, 2003, 2005-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2001, 2003, 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2001, 2003-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2001, 2004-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2001, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2002, 2004, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2002, 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2002, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2002, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2003, 2005, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2003, 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2003, 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2003, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2004, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2000-2024 Free Software Foundation, Inc.
+Copyright (C) 2000-2026 Free Software Foundation, Inc.
+Copyright (C) 2001 Anthony Towns <aj@azure.humbug.org.au>
+Copyright (C) 2001, 2003, 2005, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2003, 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2003, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2003, 2006, 2009-2026 Free Software Foundation, Inc.
+
+Copyright (C) 2001, 2003, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2003-2004, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2003-2004, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2003-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2003-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2004-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2004, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2004-2006, 2009-2015, 2018-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2004-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+
+Copyright (C) 2001-2003, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2004, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2004, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2004, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2004, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2007, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2001-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2004, 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2004, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2004, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2004, 2009-2015, 2018-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2004-2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2004-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2005, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006, 2009, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006-2007, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006-2026 Free Software Foundation, Inc.
+
+Copyright (C) 2002, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2002, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2003, 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2003, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2003, 2005-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2003, 2006, 2009-2015, 2018-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2003, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2004, 2006, 2009-2015, 2018-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2004, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2004, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2004, 2009-2015, 2018-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2005, 2007-2008, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2006, 2009-2015, 2018-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2002-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2005, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2006, 2008, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2006-2007, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2008, 2010-2026 Free Software Foundation, Inc.
+
+Copyright (C) 2003, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2003, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003-2004, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003-2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 2003-2004, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003-2006 Paolo Bonzini <bonzini@gnu.org>
+Copyright (C) 2003-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2003-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2003-2026 Free Software Foundation, Inc.
+Copyright (C) 2004, 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2004, 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 2004, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2004, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 2004, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2004-2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2004-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2004-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2004-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2004-2026 Free Software Foundation, Inc.
+Copyright (C) 2005, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2005, 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 2005, 2008, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2005, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2005-2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2005-2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2005-2006, 2019-2026 Free Software Foundation, Inc.
+Copyright (C) 2005-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2005-2007, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2005-2026 Free Software Foundation, Inc.
+
+Copyright (C) 2006, 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2006, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2006, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 2006-2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2006-2007, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2006-2007, 2019-2026 Free Software Foundation, Inc.
+Copyright (C) 2006-2008, 2017, 2019-2026 Free Software Foundation, Inc.
+Copyright (C) 2006-2026 Free Software Foundation, Inc.
+Copyright (C) 2007, 2009, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2007, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2007, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 2007-2008, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2007-2026 Free Software Foundation, Inc.
+Copyright (C) 2008, 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2008-2026 Free Software Foundation, Inc.
+Copyright (C) 2009, 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 2009-2026 Free Software Foundation, Inc.
+Copyright (C) 2010-2026 Free Software Foundation, Inc.
+Copyright (C) 2011-2026 Free Software Foundation, Inc.
+Copyright (C) 2012-2026 Free Software Foundation, Inc.
+Copyright (C) 2013-2026 Free Software Foundation, Inc.
+Copyright (C) 2014-2026 Free Software Foundation, Inc.
+Copyright (C) 2015-2026 Free Software Foundation, Inc.
+Copyright (C) 2016-2026 Free Software Foundation, Inc.
+Copyright (C) 2017-2026 Free Software Foundation, Inc.
+Copyright (C) 2018 Nylon Chen <nylon7@andestech.com>
+Copyright (C) 2018-2026 Free Software Foundation, Inc.
+Copyright (C) 2019-2026 Free Software Foundation, Inc.
+Copyright (C) 2020-2026 Free Software Foundation, Inc.
+
+Copyright (C) 2021-2026 Free Software Foundation, Inc.
+Copyright (C) 2023-2026 Free Software Foundation, Inc.
+Copyright (C) 2024-2026 Free Software Foundation, Inc.
+Copyright (C) 2025-2026 Free Software Foundation, Inc.
+Copyright (C) 2026 Free Software Foundation, Inc.
+Copyright 1984, 1991 by Stephen L. Moshier
+Copyright 1991-1997, 1999-2026 Free Software Foundation, Inc.
+Copyright 2001 by Stephen L. Moshier <moshier@na-net.ornl.gov>
+Copyright 2001-2003, 2006-2026 Free Software Foundation, Inc.
+Copyright 2001-2003, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright 2002-2003, 2007, 2009-2026 Free Software Foundation, Inc.
+Copyright 2002-2003, 2007-2026 Free Software Foundation, Inc.
+Copyright 2002-2003, 2009-2026 Free Software Foundation, Inc.
+Copyright 2006-2026 Free Software Foundation, Inc.
+Copyright 2008-2026 Free Software Foundation, Inc.
+Copyright 2009-2026 Free Software Foundation, Inc.
+Copyright 2011-2015, 2017, 2019-2021, 2024, 2026 Free Software Foundation, Inc.
+Copyright 2011-2026 Free Software Foundation, Inc.
+Copyright 2012-2026 Free Software Foundation, Inc.
+Copyright 2013-2026 Free Software Foundation, Inc.
+Copyright 2014-2026 Free Software Foundation, Inc.
+Copyright 2015-2026 Free Software Foundation, Inc.
+Copyright 2016-2026 Free Software Foundation, Inc.
+Copyright 2017-2026 Free Software Foundation, Inc.
+Copyright 2018, 2019 Free Software Foundation, Inc.
+Copyright 2018-2022 Free Software Foundation, Inc.
+Copyright 2018-2026 Free Software Foundation, Inc.
+Copyright 2019-2026 Free Software Foundation, Inc.
+Copyright 2020-2026 Free Software Foundation, Inc.
+Copyright 2021-2026 Free Software Foundation, Inc.
+
+Copyright 2022-2026 Free Software Foundation, Inc.
+Copyright 2023-2026 Free Software Foundation, Inc.
+Copyright 2024-2026 Free Software Foundation, Inc.
+Copyright 2025-2026 Free Software Foundation, Inc.
+Copyright © 2026 The systemd Project
+enum { COPYRIGHT_YEAR = 2026 };
+
+What those files say of the licence, first what most of them say:
+
+This file is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+This file is free software. It is dual-licensed under "the GNU LGPLv3+ or the GNU GPLv2+". You can
+redistribute it and/or modify it under either - the terms of the GNU Lesser General Public License
+as published by the Free Software Foundation, either version 3, or (at your option) any later
+version, or - the terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2, or (at your option) any later version, or - the same dual license "the
+GNU LGPLv3+ or the GNU GPLv2+".
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+---
+
+This file is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+---
+
+This file is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+---
+
+The GNU C Library is free software; you can redistribute it and/or modify it under the terms of the
+GNU Lesser General Public License as published by the Free Software Foundation; either version 2.1
+of the License, or (at your option) any later version.
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3, or (at your
+option) any later version.
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+---
+
+The GNU MP Library is free software; you can redistribute it and/or modify it under the terms of
+either:
+
+the GNU Lesser General Public License as published by the Free Software Foundation; either version 3
+of the License, or (at your option) any later version.
+
+or
+
+the GNU General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+or both in parallel, as here.
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+---
+
+This file is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or any later version.
+
+---
+
+This library is free software; you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+SPDX-License-Identifier: MIT-0 #ifndef foosddlopenhfoo #define foosddlopenhfoo
+
+---
+
+This file is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+#if @HAVE_STRUCT_SOCKADDR_STORAGE@ Make the 'struct sockaddr_storage' field 'ss_family' visible on
+AIX 7.1. if !@HAVE_STRUCT_SOCKADDR_STORAGE_SS_FAMILY@ ifndef ss_family define ss_family __ss_family
+endif endif #else Code taken from glibc sysdeps/unix/sysv/linux/bits/socket.h on 2009-05-08,
+licensed under LGPLv2.1+, plus portability fixes. define __ss_aligntype unsigned long int define
+_SS_SIZE 256 define _SS_PADSIZE \ (_SS_SIZE - ((sizeof (sa_family_t) >= alignof (__ss_aligntype) \ ?
+sizeof (sa_family_t) \: alignof (__ss_aligntype)) \ + sizeof (__ss_aligntype)))
+
+---
+
+This file is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+or
+
+TRANSLATORS: The %s placeholder is the web address of the GPL license. fprintf (stream, _("\ License
+GPLv3+: GNU GPL version 3 or later <%s>.\n\ This is free software: you are free to change and
+redistribute it.\n\ There is NO WARRANTY, to the extent permitted by law.\n\ "),
+"https://gnu.org/licenses/gpl.html");

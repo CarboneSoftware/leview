@@ -1,0 +1,107 @@
+Copyright notices in the source code of cairo:
+
+Copyright (c) 2006 Mozilla Corporation
+Copyright (c) 2006 Red Hat, Inc.
+Copyright (C) 2006,2007 Mozilla Corporation
+Copyright (c) 2007 David Turner
+Copyright (c) 2007 Netlabs
+Copyright (c) 2008 M Joonas Pihlaja
+Copyright (C) 2011 Andrea Canciani
+Copyright (c) 2011 Andrea Canciani
+Copyright (c) 2011 Intel Corporation
+Copyright (c)2002-2003 Mark K. Kim
+Copyright 2009 Andrea Canciani
+Copyright © 1999 Tom Tromey
+Copyright © 2000 Keith Packard
+Copyright © 2002 Keith Packard
+Copyright © 2002 University of Southern California
+Copyright © 2003 University of Southern California
+Copyright © 2004 Calum Robinson
+Copyright © 2004 Carl Worth
+Copyright © 2004 David Reveman
+Copyright © 2004 Keith Packard
+Copyright © 2004 Red Hat, Inc
+Copyright © 2004 Red Hat, Inc.
+Copyright © 2004,2006 Red Hat, Inc.
+Copyright © 2004,2007 Red Hat, Inc.
+Copyright © 2005 Emmanuel Pacaud <emmanuel.pacaud@univ-poitiers.fr>
+Copyright © 2005 Keith Packard
+Copyright © 2005 Red Hat Inc.
+Copyright © 2005 Red Hat, Inc
+Copyright © 2005 Red Hat, Inc.
+Copyright © 2005,2007 Red Hat, Inc.
+
+Copyright © 2005,2008 Red Hat Inc.
+Copyright © 2005-2006 Emmanuel Pacaud <emmanuel.pacaud@free.fr>
+Copyright © 2005-2007 Emmanuel Pacaud <emmanuel.pacaud@free.fr>
+Copyright © 2006 Adrian Johnson
+Copyright © 2006 Joonas Pihlaja
+Copyright © 2006 Keith Packard
+Copyright © 2006 Red Hat, Inc
+Copyright © 2006 Red Hat, Inc.
+Copyright © 2006, 2007 Mozilla Corporation
+Copyright © 2006, 2008 Red Hat, Inc
+Copyright © 2007 Adrian Johnson
+Copyright © 2007 Chris Wilson
+Copyright © 2007 David Turner
+Copyright © 2007 Mathias Hasselmann
+Copyright © 2007 Mozilla Corporation
+Copyright © 2007 Red Hat, Inc.
+Copyright © 2007, 2008 Adrian Johnson
+Copyright © 2007, Adrian Johnson
+Copyright © 2007,2008 Adrian Johnson
+Copyright © 2008 Adrian Johnson
+Copyright © 2008 Chris Wilson
+Copyright © 2008 M Joonas Pihlaja
+Copyright © 2008 Mozilla Corporation
+Copyright © 2008 Red Hat, Inc.
+Copyright © 2009 Adrian Johnson
+Copyright © 2009 Chris Wilson
+Copyright © 2009 Intel Corporation
+Copyright © 2009,2010,2011 Intel Corporation
+Copyright © 2009,2016,2021,2022 Adrian Johnson
+Copyright © 2010 Andrea Canciani
+
+Copyright © 2010 Intel Corporation
+Copyright © 2010 Joonas Pihlaja
+Copyright © 2011 Intel Corporation
+Copyright © 2012 Intel Corporation
+Copyright © 2013 Intel Corporation
+Copyright © 2014 Intel Corporation
+Copyright © 2014 Intel Corporation, Inc
+Copyright © 2014 Lukas Lalinsky
+Copyright © 2016 Adrian Johnson
+Copyright © 2020-2021 Anton Danilkin <afdw@yandex.ru>
+Copyright © 2022 Adrian Johnson
+Copyright © 2022 Matthias Clasen
+Copyright © 2023 Adrian Johnson
+Copyright ©2013 Intel Corporation
+Copyright � 2006, 2007 Mozilla Corporation
+Copyright � 2008 Mozilla Corporation
+
+What those files say of the licence, first what most of them say:
+
+This library is free software; you can redistribute it and/or modify it either under the terms of
+the GNU Lesser General Public License version 2.1 as published by the Free Software Foundation (the
+"LGPL") or, at your option, under the terms of the Mozilla Public License Version 1.1 (the "MPL").
+If you do not alter this notice, a recipient may use your version of this file under either the MPL
+or the LGPL.
+
+---
+
+This library is free software; you can redistribute it and/or modify it either under the terms of
+the GNU Lesser General Public License version 2.1 as published by the Free Software Foundation (the
+"LGPL") or, at your option, under the terms of the Mozilla Public License Version 1.1 (the "MPL").
+If you do not alter this notice, a recipoolent may use your version of this file under either the
+MPL or the LGPL.
+
+---
+
+The code in this file is derived from GLib's gutf8.c and ultimately from libunicode. It is
+relicensed under the dual LGPL/MPL with permission of the original authors.
+
+This library is free software; you can redistribute it and/or modify it either under the terms of
+the GNU Lesser General Public License version 2.1 as published by the Free Software Foundation (the
+"LGPL") or, at your option, under the terms of the Mozilla Public License Version 1.1 (the "MPL").
+If you do not alter this notice, a recipient may use your version of this file under either the MPL
+or the LGPL.

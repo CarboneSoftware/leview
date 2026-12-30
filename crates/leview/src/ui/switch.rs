@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
+use super::reach::reachable;
 use super::tokens::{Theme, radius, space};
 
 const WIDTH: f32 = 40.0;
@@ -59,8 +60,7 @@ impl RenderOnce for Switch {
             .top(px(MARGIN))
             .size(px(KNOB))
             .rounded(px(radius::FULL));
-        div()
-            .id(id)
+        reachable(div().id(id), id, &focus, window, cx)
             .debug_selector(|| id.to_owned())
             .role(Role::Switch)
             .accessibility_id(id)

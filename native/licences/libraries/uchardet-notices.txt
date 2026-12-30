@@ -1,0 +1,5 @@
+Copyright notices in the source code of uchardet:
+
+Portions created by the Initial Developer are Copyright (C) 1998
+Portions created by the Initial Developer are Copyright (C) 2001
+Portions created by the Initial Developer are Copyright (C) 2005

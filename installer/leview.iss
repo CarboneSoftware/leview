@@ -10,6 +10,11 @@
   #error Build it with cargo xtask dist
 #endif
 
+; It also makes unins000.exe, which is installed. Its licence is that of this version.
+#if Ver != EncodeVer(6, 7, 3)
+  #pragma warning "Write the version of Inno Setup and its licence in native/libraries.toml, and the version here"
+#endif
+
 #ifndef Trial
   #define Name "Leview"
   #define Installer "Leview-" + Version + "-setup"
@@ -80,6 +85,10 @@ es.NotRegistered=Leview está instalado, pero no se pudo indicar a Windows qué 
 en.NotUnregistered=Leview is uninstalled, but part of what Windows knew about it could not be removed. Leview may still appear among the applications that open some files.
 es.NotUnregistered=Leview está desinstalado, pero no se pudo quitar todo lo que Windows sabía de él. Puede que Leview siga apareciendo entre las aplicaciones que abren algunos archivos.
 
+[InstallDelete]
+; The names with which Setup writes the files before it puts them in their place. They stay if it is stopped by force.
+Type: files; Name: "{app}\is-*.tmp"
+
 [Files]
 ; The program goes last: until it changes, Leview is of the version of before, although the computer goes off in the middle.
 Source: "{#Files}\*"; Excludes: "leview.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -101,6 +110,7 @@ Filename: "{app}\leview.exe"; Description: "{cm:LaunchProgram,Leview}"; Flags: n
 Type: filesandordirs; Name: "{localappdata}\{#Name}"
 ; What an installation that did not end may have left.
 Type: filesandordirs; Name: "{app}\previous"
+Type: files; Name: "{app}\is-*.tmp"
 
 [Code]
 const

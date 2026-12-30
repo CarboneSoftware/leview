@@ -114,6 +114,8 @@ pub struct Playback {
     languages: Languages,
     naming: Task<()>,
     state: PlayState,
+    /// The user wants it paused. It also stops at the end by itself.
+    is_paused: bool,
     position_ms: u64,
     /// A point was asked for, and the worker may still say others.
     jumping: bool,
@@ -169,6 +171,7 @@ impl Playback {
             languages: Languages::default(),
             naming: Task::ready(()),
             state: PlayState::default(),
+            is_paused: false,
             position_ms: 0,
             jumping: false,
             volume: sound.map_or(Preferences::of(cx).volume, |sound| sound.volume),
@@ -289,6 +292,7 @@ impl Playback {
         self.delay_ms = 0;
         self.taking = None;
         self.asked += 1;
+        self.is_paused = from.paused;
         self.send(MediaCommand::Load {
             path: WidePath::from(path),
             paused: from.paused,
@@ -480,7 +484,8 @@ impl Playback {
         } else {
             self.state.paused = !self.state.paused;
         }
-        self.send(if self.state.paused {
+        self.is_paused = self.state.paused;
+        self.send(if self.is_paused {
             MediaCommand::Pause
         } else {
             MediaCommand::Play
@@ -505,8 +510,11 @@ impl Playback {
         self.position_ms = ms;
         self.jumping = true;
         if self.state.ended {
-            // It goes on playing from there.
-            self.state = PlayState::default();
+            // It goes on playing from there, unless it was already paused when it went to its end.
+            self.state = PlayState {
+                paused: self.is_paused,
+                ..PlayState::default()
+            };
         }
         self.send(MediaCommand::Seek { ms, exact });
         cx.emit(PlaybackEvent::Used);

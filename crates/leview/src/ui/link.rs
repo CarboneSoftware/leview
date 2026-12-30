@@ -9,6 +9,7 @@ use gpui::{
 
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
 use super::icon::{Icon, icon};
+use super::reach::reachable;
 use super::tokens::{BODY, StyledText, Theme, radius, space};
 
 const ICON: f32 = 16.0;
@@ -49,8 +50,7 @@ impl RenderOnce for Link {
         } = self;
         let colour = Theme::of(cx).accent.text;
         let focus = focus.unwrap_or_else(|| focus_handle(id, TabOrder::Content, window, cx));
-        div()
-            .id(id)
+        reachable(div().id(id), id, &focus, window, cx)
             .debug_selector(|| id.to_owned())
             .role(Role::Link)
             .accessibility_id(id)

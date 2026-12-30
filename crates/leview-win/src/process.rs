@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, PipeReader, PipeWriter, Read};
+use std::marker::PhantomData;
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -245,7 +246,8 @@ impl Worker {
         if !is_missing(&result) {
             return result;
         }
-        // The first time, and the first one after an update. Windows fails if two prepare it at once, and one of them
+        // The first time, if this Windows asks for the permission of the sandbox on the program: some start it without, also
+        // after an update. Windows fails if two prepare it at once, and one of them
         // is enough for both.
         static PREPARING: Mutex<()> = Mutex::new(());
         let _one = PREPARING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -510,18 +512,21 @@ pub fn output_of(
 }
 
 /// The attributes of a new process that `STARTUPINFOW` has no room for.
-struct Attributes {
+struct Attributes<'a> {
     // Of a type with the alignment of a pointer. Windows keeps pointers in it.
     memory: Vec<usize>,
+    /// To the values.
+    _values: PhantomData<&'a ()>,
 }
 
-impl Attributes {
+impl<'a> Attributes<'a> {
     fn new(count: u32) -> io::Result<Self> {
         let mut bytes = 0;
         // SAFETY: without a list, Windows only writes the size it needs, and says it as an error.
         let _ = unsafe { InitializeProcThreadAttributeList(None, count, None, &mut bytes) };
         let mut attributes = Self {
             memory: vec![0; bytes.div_ceil(mem::size_of::<usize>())],
+            _values: PhantomData,
         };
         // SAFETY: the memory has the size that Windows has just asked for.
         unsafe {
@@ -534,9 +539,9 @@ impl Attributes {
         LPPROC_THREAD_ATTRIBUTE_LIST(self.memory.as_mut_ptr().cast::<c_void>())
     }
 
-    /// `values` must live until the process has started, and be of the type that the attribute has.
-    fn set<T>(&mut self, attribute: u32, values: &[T]) -> io::Result<()> {
-        // SAFETY: the list was initialised in `new`, and the size is that of the slice.
+    /// `values` must be of the type that the attribute has. Windows reads them when the process starts.
+    fn set<T>(&mut self, attribute: u32, values: &'a [T]) -> io::Result<()> {
+        // SAFETY: the list was initialised in `new`, the size is that of the slice, and this lives no longer than it.
         unsafe {
             UpdateProcThreadAttribute(
                 self.list(),
@@ -552,7 +557,7 @@ impl Attributes {
     }
 }
 
-impl Drop for Attributes {
+impl Drop for Attributes<'_> {
     fn drop(&mut self) {
         // SAFETY: the list was initialised in `new`.
         unsafe { DeleteProcThreadAttributeList(self.list()) };

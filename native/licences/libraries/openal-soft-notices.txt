@@ -1,0 +1,44 @@
+Copyright notices in the source code of openal-soft:
+
+Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
+Copyright (C) 1999-2000 by authors.
+Copyright (C) 1999-2007 by authors.
+Copyright (C) 1999-2010 by authors.
+Copyright (c) 2004 the University Corporation for Atmospheric
+Copyright (c) 2005 Boris Mikhaylov
+Copyright (C) 2008-2017 by Chris Robinson and Christopher Fitzgerald.
+Copyright (C) 2009 by Chris Robinson.
+Copyright (C) 2009 by Konstantinos Natsakis <konstantinos.natsakis@gmail.com>
+Copyright (C) 2010 by Chris Robinson
+Copyright (C) 2010 by Chris Robinson <chris.kcat@gmail.com>
+Copyright (C) 2011 by authors.
+Copyright (C) 2011 by Chris Robinson
+Copyright (C) 2011 by Chris Robinson.
+Copyright (C) 2011 The Android Open Source Project
+Copyright (c) 2012 - 2016, Victor Zverovich
+Copyright (c) 2012 - present, Victor Zverovich
+Copyright (c) 2012 - present, Victor Zverovich and fmt contributors
+Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors
+Copyright (C) 2013 by Anis A. Hireche
+Copyright (C) 2013 by Mike Gorchak
+Copyright (c) 2013 Julien Pommier ( pommier@modartt.com )
+Copyright (C) 2014 by Timothy Arceri <t_arceri@yahoo.com.au>.
+Copyright (c) 2018 - present, Victor Zverovich and fmt contributors
+Copyright (C) 2018 by authors.
+Copyright (C) 2018 by Raul Herraiz.
+Copyright (c) 2018, Steffen Schümann <s.schuemann@pobox.com>
+Copyright (C) 2019 by Anis A. Hireche
+Copyright (c) 2023 Christopher Robinson
+Copyright (C) 2024 by authors.
+
+Copyright 2009 Lennart Poettering
+Copyright 2010 David Henningsson <diwic@ubuntu.com>
+Copyright 2018 moonpotato <git@funnelweb.xyz>
+Copyright 2021 Chris Robinson
+Copyright Paul Dreik 2019
+
+What those files say of the licence, first what most of them say:
+
+This library is free software; you can redistribute it and/or modify it under the terms of the GNU
+Library General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.

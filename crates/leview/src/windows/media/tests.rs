@@ -10,7 +10,9 @@ use leview_core::viewport::Drawing;
 use super::*;
 use crate::i18n::Language;
 use crate::opening::testing::{Fakes, use_fake_files};
-use crate::ui::testing::{assert_announced, assert_read_with_the_keyboard, focused, press};
+use crate::ui::testing::{
+    assert_announced, assert_read_with_the_keyboard, assert_tooltip, focused, press,
+};
 use crate::ui::tokens::{Mode, STRONG, Theme, space};
 use crate::viewer::image::testing::{Shared, answer};
 use crate::windows::MIN_SIZE;
@@ -57,6 +59,13 @@ fn the_start_screen_offers_to_open_a_file(cx: &mut TestAppContext) {
     for control in ["Minimize", "Maximize", "Close"] {
         assert_announced(cx, "Button", control);
     }
+}
+
+/// FR-45/AC-3.
+#[gpui::test]
+fn the_tooltip_of_the_start_screen_says_its_key(cx: &mut TestAppContext) {
+    let (_, cx) = open(None, cx);
+    assert_tooltip(cx, "open", "Open…", "Ctrl+O");
 }
 
 #[gpui::test]

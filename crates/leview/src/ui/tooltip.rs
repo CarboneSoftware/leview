@@ -46,12 +46,17 @@ impl Render for Tooltip {
                 .text(CAPTION)
                 .text_color(colours.text)
                 .whitespace_nowrap()
-                .child(self.text.clone())
-                .children(
-                    self.shortcut
-                        .clone()
-                        .map(|keys| div().text_color(colours.text_2).child(keys)),
-                ),
+                .child(
+                    div()
+                        .debug_selector(|| format!("tooltip: {}", self.text))
+                        .child(self.text.clone()),
+                )
+                .children(self.shortcut.clone().map(|keys| {
+                    div()
+                        .debug_selector(|| format!("tooltip keys: {keys}"))
+                        .text_color(colours.text_2)
+                        .child(keys)
+                })),
         )
     }
 }

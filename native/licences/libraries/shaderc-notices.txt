@@ -1,0 +1,7 @@
+Copyright notices in the source code of shaderc:
+
+Copyright 2015 The Shaderc Authors. All rights reserved.
+Copyright 2016 The Shaderc Authors. All rights reserved.
+Copyright 2017 The Shaderc Authors. All rights reserved.
+Copyright 2018 The Shaderc Authors. All rights reserved.
+Copyright 2019 The Shaderc Authors. All rights reserved.

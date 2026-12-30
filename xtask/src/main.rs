@@ -30,10 +30,13 @@ const HELP: &str = "\
 Commands:
   cargo xtask doctor            Check that the tools are installed. Installs nothing
   cargo xtask check [--no-e2e]  Format, clippy, tests and end-to-end tests
+  cargo xtask bench all         Every limit of speed, memory, size and playback, in one table. Builds the
+                                installer and opens windows for ten minutes
   cargo xtask bench image       Time and memory of an image of 12 megapixels. Opens windows
   cargo xtask bench video       First frame, dropped frames and memory of a 1080p video. Opens windows
   cargo xtask bench audio       First sound of a song, and memory while it plays. Opens windows
   cargo xtask bench browse      Time to go to the next image of 12 megapixels. Opens windows
+  cargo xtask bench controls    Time that a window takes to answer while it opens, saves and plays. Opens windows
   cargo xtask bench edit        Time until an image of 12 megapixels follows a slider. Opens windows
   cargo xtask bench preview     Time of the picture over the timeline, and frames dropped by it. Opens windows
   cargo xtask fetch-native      Download libmpv and FFmpeg, place them beside the program, and build libheif
@@ -53,12 +56,7 @@ fn main() -> ExitCode {
         ["doctor"] => doctor::run(),
         ["check"] => check::run(true),
         ["check", "--no-e2e"] => check::run(false),
-        ["bench", "image"] => bench::image(),
-        ["bench", "video"] => bench::video(),
-        ["bench", "audio"] => bench::audio(),
-        ["bench", "browse"] => bench::browse(),
-        ["bench", "edit"] => bench::edit(),
-        ["bench", "preview"] => bench::preview(),
+        ["bench", scenario] => bench::run(scenario),
         ["fetch-native"] => fetch_native::run(),
         ["fixtures"] => fixtures::run(),
         ["icon"] => icon::run(),

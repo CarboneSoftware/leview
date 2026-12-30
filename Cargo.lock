@@ -2247,7 +2247,7 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
 name = "leview"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "fluent-bundle",
@@ -2271,7 +2271,7 @@ dependencies = [
 
 [[package]]
 name = "leview-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2280,7 +2280,7 @@ dependencies = [
 
 [[package]]
 name = "leview-e2e"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "image",
@@ -2294,7 +2294,7 @@ dependencies = [
 
 [[package]]
 name = "leview-image"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "dds",
  "fast_image_resize",
@@ -2324,7 +2324,7 @@ dependencies = [
 
 [[package]]
 name = "leview-media"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "leview-core",
  "leview-win",
@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "leview-win"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "leview-core",
  "serde_json",
@@ -5227,7 +5227,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "dds",

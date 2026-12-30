@@ -142,6 +142,42 @@ fn the_keyboard_reaches_everything_and_brings_it_into_view(cx: &mut TestAppConte
     assert!(button.right() <= px(420.0), "{button:?}");
 }
 
+/// A screen reader takes the focus without the keyboard, and presses what it finds.
+#[gpui::test]
+fn what_gets_the_focus_in_any_way_comes_into_view(cx: &mut TestAppContext) {
+    let mut cx = show(cx);
+    let cx = &mut cx;
+    cx.simulate_resize(size(px(420.0), px(480.0)));
+    let middle = point(px(210.0), px(240.0));
+    cx.simulate_mouse_move(middle, None, Modifiers::default());
+    let is_in_sight = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.run_until_parked();
+        let button = cx.debug_bounds(id).unwrap();
+        let view = cx.debug_bounds("settings").unwrap();
+        view.contains(&button.origin) && view.contains(&button.bottom_right())
+    };
+    assert!(!is_in_sight(cx, "about-licences"));
+    cx.update(|window, cx| window.focus_prev(cx));
+    // The last ones of the window are the buttons of its title bar.
+    for _ in 0..20 {
+        cx.run_until_parked();
+        if is_in_sight(cx, "about-licences") {
+            break;
+        }
+        cx.update(|window, cx| window.focus_prev(cx));
+    }
+    assert!(is_in_sight(cx, "about-licences"));
+    // It is not said to be the keyboard, so it has no ring.
+    assert!(cx.debug_bounds("focus-ring").is_none());
+
+    // It is where it was on the way back.
+    let before = cx.debug_bounds("about-licences").unwrap();
+    click(cx, "about-licences");
+    assert!(cx.debug_bounds("settings").is_none());
+    click(cx, "licences-back");
+    assert_eq!(cx.debug_bounds("about-licences").unwrap(), before);
+}
+
 /// FR-41/AC-2, AC-3 and AC-4.
 #[gpui::test]
 fn it_says_which_formats_open_with_leview_and_is_up_to_date(cx: &mut TestAppContext) {
@@ -242,6 +278,37 @@ fn about_says_who_made_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_component_with_many_licences_still_says_its_name(cx: &mut TestAppContext) {
+    let mut cx = show(cx);
+    let cx = &mut cx;
+    click(cx, "about-licences");
+    let all = &Licences::all().components;
+    let (place, longest) = all
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, component)| component.licence.len())
+        .unwrap();
+    let window = windows(cx)[0];
+    window
+        .update(cx, |settings, window, cx| {
+            let licences = settings.licences.clone().unwrap();
+            licences.update(cx, |licences, cx| licences.give_focus(place, window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let id = format!("licence-{}-{}", longest.name, longest.version);
+    let name: &str = format!("{id} name").leak();
+    let (name, row) = (
+        cx.debug_bounds(name).unwrap(),
+        cx.debug_bounds(id.leak()).unwrap(),
+    );
+    assert!(
+        name.size.width > row.size.width * 0.4,
+        "{name:?} in {row:?}"
+    );
+}
+
+#[gpui::test]
 fn the_licence_of_each_component_can_be_read(cx: &mut TestAppContext) {
     let mut cx = show(cx);
     let cx = &mut cx;
@@ -281,6 +348,23 @@ fn the_licence_of_each_component_can_be_read(cx: &mut TestAppContext) {
     press(cx, "home");
     cx.run_until_parked();
     assert_eq!(focused(cx), "libmpv 0.42.0");
+    // One that is not in view, without the keyboard.
+    let place = 40;
+    let far = &Licences::all().components[place];
+    let id: &str = format!("licence-{}-{}", far.name, far.version).leak();
+    let window = windows(cx)[0];
+    window
+        .update(cx, |settings, window, cx| {
+            let licences = settings.licences.clone().unwrap();
+            licences.update(cx, |licences, cx| licences.give_focus(place, window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let row = cx.debug_bounds(id).unwrap();
+    assert!(row.top() >= whole.top() && row.bottom() <= whole.bottom());
+    press(cx, "down");
+    let next = &Licences::all().components[place + 1];
+    assert_eq!(focused(cx), format!("{} {}", next.name, next.version));
     click(cx, "licences-back");
     assert_announced(cx, "RadioGroup", "Theme");
 }

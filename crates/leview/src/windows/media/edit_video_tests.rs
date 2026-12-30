@@ -10,7 +10,7 @@ use super::frame_tests::{Window, open, open_in};
 use super::*;
 use crate::i18n::Language;
 use crate::saving::Saved;
-use crate::ui::testing::{announced, assert_announced, can_press, focused};
+use crate::ui::testing::{announced, assert_announced, assert_tooltip, can_press, focused};
 use crate::windows::MIN_SIZE;
 
 const NAME: &str = "Bay crossing.mp4";
@@ -769,6 +769,18 @@ fn the_title_bar_is_whole_in_every_narrow_window(cx: &mut TestAppContext) {
         window.click("edit-leave");
         assert!(window.sees("edit-stay"));
     }
+}
+
+/// FR-45/AC-3.
+#[gpui::test]
+fn the_tooltips_of_the_video_editor_say_its_keys(cx: &mut TestAppContext) {
+    let mut window = editing(cx);
+    window.click("turn-right");
+    window.click("turn-right");
+    window.press("ctrl-z");
+    assert_tooltip(window.cx, "undo", "Undo", "Ctrl+Z");
+    assert_tooltip(window.cx, "redo", "Redo", "Ctrl+Y");
+    assert_tooltip(window.cx, "edit-save", "Save", "Ctrl+S");
 }
 
 /// In Spanish, which is longer, everything is inside of the smallest window.

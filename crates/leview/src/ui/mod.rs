@@ -14,6 +14,7 @@ pub mod menu;
 pub mod notice;
 pub mod number_field;
 pub mod progress;
+pub mod reach;
 pub mod scroll;
 pub mod select;
 pub mod slider;
@@ -24,10 +25,12 @@ pub mod tooltip;
 
 #[cfg(test)]
 pub mod testing {
+    use std::time::Duration;
+
     use gpui::{
         AnyView, AppContext, Context, FocusHandle, InteractiveElement, IntoElement, KeyUpEvent,
-        Keystroke, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div,
-        px,
+        Keystroke, Modifiers, ParentElement, Render, Styled, TestAppContext, VisualTestContext,
+        Window, div, px,
     };
     use serde_json::Value;
 
@@ -118,6 +121,22 @@ pub mod testing {
         assert!(
             announced.iter().any(|(r, n)| r == role && n == name),
             "no {role} \"{name}\" in {announced:?}"
+        );
+    }
+
+    /// Leaves the pointer over a control for long enough, and checks what its tooltip says of it.
+    #[track_caller]
+    pub fn assert_tooltip(cx: &mut VisualTestContext, id: &'static str, name: &str, keys: &str) {
+        cx.run_until_parked();
+        let centre = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_mouse_move(centre, None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let mut sees = |text: String| cx.debug_bounds(text.leak()).is_some();
+        assert!(sees(format!("tooltip: {name}")), "{id} does not say {name}");
+        assert!(
+            sees(format!("tooltip keys: {keys}")),
+            "{id} does not say {keys}"
         );
     }
 

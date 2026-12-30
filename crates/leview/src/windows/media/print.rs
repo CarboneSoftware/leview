@@ -85,11 +85,12 @@ impl MediaWindow {
             this.leave_printing(window, cx);
             this.say(said, cx);
         });
+        let guarded = Self::guarded(&dialog, events, cx);
         self.printing = Some(Printing {
             focus: dialog.read(cx).focus().clone(),
             dialog,
             was_playing,
-            _events: events,
+            _events: guarded,
         });
         cx.notify();
     }

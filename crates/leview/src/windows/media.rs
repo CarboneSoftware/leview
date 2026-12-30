@@ -1,6 +1,7 @@
 //! The window of one file, and of those that are with it in its folder (FR-03). Without a file it is the
 //! start screen.
 
+use std::num::NonZeroIsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,7 +41,7 @@ use crate::player::{Before, FullScreen, LeaveFullScreen, PlayOrPause, PlayerEven
 use crate::preferences::Preferences;
 use crate::ui::dialog::Dialog;
 use crate::ui::focus::{CONTROL, TEXT};
-use crate::ui::frame::{TitleBar, WindowFrame, bring_to_front, stage};
+use crate::ui::frame::{TitleBar, WindowFrame, bring_to_front, native_handle, stage};
 use crate::ui::icon::Icon;
 use crate::ui::menu::{MENU, MenuButton};
 use crate::ui::notice::notices;
@@ -194,6 +195,8 @@ struct OpenFile {
     change: Option<Change>,
     /// How many files further on the user has asked for during the change.
     steps: isize,
+    /// The user has asked during the change to edit the image that comes.
+    wants_edit: bool,
 }
 
 struct Change {
@@ -263,6 +266,10 @@ pub struct MediaWindow {
     controls: Option<WindowControls>,
     /// What there is to do here before Leview can end to be updated.
     updating: Option<Updating>,
+    /// Why Windows was told that the session cannot end.
+    session_reason: Option<SharedString>,
+    /// What Windows knows it by. A test window has none.
+    native: Option<NonZeroIsize>,
 }
 
 impl MediaWindow {
@@ -378,6 +385,7 @@ impl MediaWindow {
         })
         .detach();
         Self::guard_closing(window, cx);
+        cx.observe_self(|this, cx| this.guard_session(cx)).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -402,6 +410,8 @@ impl MediaWindow {
             info: None,
             controls: None,
             updating: None,
+            native: native_handle(window),
+            session_reason: None,
         }
     }
 
@@ -655,6 +665,7 @@ impl MediaWindow {
             reading: None,
             change: None,
             steps: 0,
+            wants_edit: false,
         });
         self.follow_name(window);
         self.begin_change(window, cx);
@@ -983,6 +994,8 @@ impl MediaWindow {
             file.change = None;
             if file.steps != 0 {
                 self.go(window, cx);
+            } else if std::mem::take(&mut file.wants_edit) && matches!(file.view, View::Image(_)) {
+                self.edit_file(&EditFile, window, cx);
             }
         }
         // The new view takes the focus, even from a dialog over it.
@@ -1110,6 +1123,7 @@ impl MediaWindow {
         trace::event("input");
         self.direction = steps.signum();
         file.steps += steps;
+        file.wants_edit = false;
         // A file that is about to be seen is not skipped, so that something is seen while a key is held down.
         let can_start = |change: &Change| change.late && !change.looking;
         if file.change.as_ref().is_none_or(can_start) {

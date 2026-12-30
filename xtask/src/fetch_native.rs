@@ -30,6 +30,8 @@ struct Archive {
     /// For people: nothing here depends on it.
     #[serde(rename = "licence")]
     _licence: String,
+    #[serde(default, rename = "texts")]
+    _texts: Vec<String>,
     /// Where its files go in `native/cache`.
     folder: String,
     /// The files that are taken out of the archive. They lose their folders.
@@ -57,6 +59,18 @@ fn manifest() -> anyhow::Result<Manifest> {
 pub fn installed() -> anyhow::Result<Vec<String>> {
     let archives = manifest()?.archive.into_iter();
     Ok(archives.flat_map(|archive| archive.installed).collect())
+}
+
+/// The name and version of the archive that each one comes from.
+#[cfg(test)]
+pub fn origins() -> anyhow::Result<Vec<(String, String)>> {
+    let archives = manifest()?.archive.into_iter();
+    let files = archives.flat_map(|archive| {
+        let name = archive.name;
+        let installed = archive.installed.into_iter();
+        installed.map(move |file| (file, name.clone()))
+    });
+    Ok(files.collect())
 }
 
 /// The libraries that go inside the program.

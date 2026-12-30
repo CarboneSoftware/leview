@@ -47,7 +47,7 @@ const OPTIONS: [(&str, &str); 22] = [
 ];
 
 /// How long the second player waits for another picture before it ends. Starting again takes about a tenth of a
-/// second, and until it ends the processes of the window have some 84 MB more.
+/// second, and until it ends the processes of the window have some 70 MB more with a long film.
 const IDLE: Duration = Duration::from_secs(3);
 /// How long a picture can take, also on a slow drive.
 const LIMIT: Duration = Duration::from_secs(5);

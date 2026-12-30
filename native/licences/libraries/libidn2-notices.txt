@@ -1,0 +1,163 @@
+Copyright notices in the source code of libidn2:
+
+Copyright (C) 1987-2025 Free Software Foundation, Inc.
+Copyright (C) 1989-2025 Free Software Foundation, Inc.
+Copyright (C) 1990, 1998-2001, 2003-2006, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1990-2000, 2003-2004, 2006-2025 Free Software Foundation, Inc.
+Copyright (C) 1990-2025 Free Software Foundation, Inc.
+Copyright (C) 1991, 2004-2006, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1992, 1999, 2001, 2003, 2005, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1992-2025 Free Software Foundation, Inc.
+Copyright (C) 1994, 1996-1998, 2001, 2003, 2005-2025 Free Software Foundation, Inc.
+Copyright (C) 1994-2021 Free Software Foundation, Inc.
+Copyright (C) 1995, 1999, 2001-2004, 2006-2025 Free Software Foundation, Inc.
+Copyright (C) 1995, 2001-2004, 2006-2025 Free Software Foundation, Inc.
+Copyright (C) 1995-1996, 2001, 2003, 2005, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1995-1996, 2001-2025 Free Software Foundation, Inc.
+Copyright (C) 1995-1997, 2003, 2006, 2008-2025 Free Software Foundation, Inc.
+Copyright (C) 1995-2025 Free Software Foundation, Inc.
+Copyright (C) 1997-2025 Free Software Foundation, Inc.
+Copyright (C) 1998, 2001, 2003-2006, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1998-1999, 2005-2006, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002, 2006, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1999, 2002, 2006-2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1999, 2003, 2005, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1999, 2004-2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1999-2000, 2002, 2006-2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1999-2001, 2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1999-2002, 2006-2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 1999-2025 Free Software Foundation, Inc.
+Copyright (C) 2000-2002, 2005-2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2000-2003, 2006, 2008-2025 Free Software Foundation, Inc.
+Copyright (C) 2000-2003, 2009-2025 Free Software Foundation, Inc.
+
+Copyright (C) 2000-2006, 2008-2025 Free Software Foundation, Inc.
+Copyright (C) 2000-2024 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2004-2025 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2005-2025 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2006-2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2001-2002, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2005-2025 Free Software Foundation, Inc.
+Copyright (C) 2001-2003, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2001-2004, 2006, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2001-2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2001-2025 Free Software Foundation, Inc.
+Copyright (C) 2002, 2005, 2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2002, 2005, 2007-2025 Free Software Foundation, Inc.
+Copyright (C) 2002, 2005-2006, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2002, 2005-2025 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006, 2009, 2011-2025 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006, 2011-2025 Free Software Foundation, Inc.
+Copyright (C) 2002, 2006-2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2002-2025 Free Software Foundation, Inc.
+Copyright (C) 2003, 2006, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2003, 2006-2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2003, 2007-2025 Free Software Foundation, Inc.
+Copyright (C) 2003-2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2003-2025 Free Software Foundation, Inc.
+Copyright (C) 2004, 2007-2025 Free Software Foundation, Inc.
+Copyright (C) 2004, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2005, 2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2005-2006, 2009-2025 Free Software Foundation, Inc.
+
+Copyright (C) 2005-2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2005-2025 Free Software Foundation, Inc.
+Copyright (C) 2006-2025 Free Software Foundation, Inc.
+Copyright (C) 2007, 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2007-2025 Free Software Foundation, Inc.
+Copyright (C) 2008-2025 Free Software Foundation, Inc.
+Copyright (C) 2009-2024 Free Software Foundation, Inc.
+Copyright (C) 2009-2025 Free Software Foundation, Inc.
+Copyright (C) 2010-2025 Free Software Foundation, Inc.
+Copyright (C) 2011-2025 Free Software Foundation, Inc.
+Copyright (C) 2011-2025 Simon Josefsson
+Copyright (C) 2011-2025 Simon Josefsson, Tim Ruehsen
+Copyright (C) 2012-2025 Free Software Foundation, Inc.
+Copyright (C) 2016-2017 Tim Rühsen
+Copyright (C) 2016-2025 Free Software Foundation, Inc.
+Copyright (C) 2016-2025 Tim Ruehsen
+Copyright (C) 2017-2025 Free Software Foundation, Inc.
+Copyright (C) 2017-2025 Tim Ruehsen
+Copyright (C) 2019 Orivej Desh
+Copyright (C) 2020-2025 Free Software Foundation, Inc.
+Copyright (C) 2022-2025 Simon Josefsson
+Copyright (C) 2024-2025 Free Software Foundation, Inc.
+Copyright 2016-2025 Free Software Foundation, Inc.
+Copyright 2017-2025 Free Software Foundation, Inc.
+Copyright 2020-2025 Free Software Foundation, Inc.
+Copyright 2022-2025 Free Software Foundation, Inc.
+enum { COPYRIGHT_YEAR = 2025 };
+
+What those files say of the licence, first what most of them say:
+
+This file is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+Libidn2 is free software: you can redistribute it and/or modify it under the terms of either:
+
+the GNU Lesser General Public License as published by the Free Software Foundation; either version 3
+of the License, or (at your option) any later version.
+
+or
+
+the GNU General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+or both in parallel, as here.
+
+---
+
+The GNU C Library is free software; you can redistribute it and/or modify it under the terms of the
+GNU Lesser General Public License as published by the Free Software Foundation; either version 2.1
+of the License, or (at your option) any later version.
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation; either version 2.1 of
+the License, or (at your option) any later version.
+
+---
+
+This file is free software. It is dual-licensed under "the GNU LGPLv3+ or the GNU GPLv2+". You can
+redistribute it and/or modify it under either - the terms of the GNU Lesser General Public License
+as published by the Free Software Foundation, either version 3, or (at your option) any later
+version, or - the terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2, or (at your option) any later version, or - the same dual license "the
+GNU LGPLv3+ or the GNU GPLv2+".
+
+---
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+---
+
+This file is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+or
+
+TRANSLATORS: The %s placeholder is the web address of the GPL license. fprintf (stream, _("\ License
+GPLv3+: GNU GPL version 3 or later <%s>.\n\ This is free software: you are free to change and
+redistribute it.\n\ There is NO WARRANTY, to the extent permitted by law.\n\ "),
+"https://gnu.org/licenses/gpl.html");
+
+---
+
+This file is free software: you can redistribute it and/or modify it under the terms of the GNU
+Lesser General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.

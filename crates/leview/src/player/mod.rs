@@ -24,12 +24,14 @@ use gpui::{
 };
 use leview_core::export_plan::LEAST_MS;
 use leview_core::{Error, ErrorKind, trace};
+use leview_win::messages::StillPointer;
 
 use self::bar::Bar;
 use self::playback::{Place, Playback, PlaybackEvent, Sound};
 use self::resume::Resume;
 use self::surface::VideoSurface;
 use self::tracks::{ChooseSpeed, speed_menu, subtitle_formats, tracks_menu};
+use crate::app::{FocusNext, FocusPrevious};
 use crate::i18n::{t, t_with};
 use crate::info::{self, InfoPanel};
 use crate::media_worker::News;
@@ -37,7 +39,7 @@ use crate::opening::Playing;
 use crate::ui::bar_menu::{BarMenu, Face};
 use crate::ui::button::{Button, ButtonKind, IconButton};
 use crate::ui::focus::{CONTROL, TEXT};
-use crate::ui::frame::TitleBar;
+use crate::ui::frame::{TitleBar, native_handle};
 use crate::ui::icon::Icon;
 use crate::ui::menu::MenuButton;
 use crate::ui::notice::{Notice, notices};
@@ -481,7 +483,13 @@ impl PlayerView {
     /// The news of the video are not enough to notice: one of few frames per second has them seldom.
     fn keep_pointer_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         Pointer::hide(window, cx);
+        // Most of the time this is enough, and nobody sees it for an instant.
+        let still = native_handle(window).map(StillPointer::new);
+        if let Some(Err(error)) = &still {
+            trace::failure("pointer_not_still", error);
+        }
         self.keeping_hidden = Some(cx.spawn_in(window, async move |_, cx| {
+            let _still = still;
             loop {
                 cx.background_executor().timer(HIDE_AGAIN).await;
                 if cx.update(|window, cx| Pointer::hide(window, cx)).is_err() {
@@ -658,7 +666,7 @@ impl PlayerView {
             (
                 Icon::FullScreen,
                 "player-full-screen",
-                "shortcut-full-screen",
+                "shortcut-full-screen-video",
             )
         };
         IconButton::new("full-screen", icon, t(cx, label))
@@ -766,6 +774,13 @@ impl Render for PlayerView {
             .capture_key_down(cx.listener(|this, _: &KeyDownEvent, window, cx| {
                 this.stir(window, cx);
             }))
+            // A key that has an action does not arrive as a key, and the focus has to be seen where it goes.
+            .capture_action(cx.listener(|this, _: &FocusNext, window, cx| {
+                this.stir(window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &FocusPrevious, window, cx| {
+                this.stir(window, cx);
+            }))
             .relative()
             .size_full()
             .text(BODY)
@@ -827,7 +842,9 @@ mod tests {
     use crate::opening::testing::{FakeWorker, Fakes, use_fake_files};
     use crate::preferences::Preferences;
     use crate::preferences::testing::late;
-    use crate::ui::testing::{accessibility_tree, announced, assert_announced, focused, press};
+    use crate::ui::testing::{
+        accessibility_tree, announced, assert_announced, assert_tooltip, focused, press,
+    };
     use crate::windows::media::MediaWindow;
 
     mod pictures;
@@ -844,8 +861,12 @@ mod tests {
     }
 
     fn start(cx: &mut TestAppContext) -> Rc<RefCell<Vec<FakeWorker>>> {
+        start_in(Language::English, cx)
+    }
+
+    fn start_in(language: Language, cx: &mut TestAppContext) -> Rc<RefCell<Vec<FakeWorker>>> {
         let Fakes { players, .. } = cx.update(|cx| {
-            app::init(Language::English, cx);
+            app::init(language, cx);
             use_fake_files(cx)
         });
         players
@@ -1243,6 +1264,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_focus_is_seen_where_it_goes(cx: &mut TestAppContext) {
+        let mut video = playing(cx);
+        for keys in ["tab", "tab", "shift-tab"] {
+            video.wait(3_100);
+            assert!(video.is_hidden());
+            let before = focused(&mut video.cx);
+            press(&mut video.cx, keys);
+            assert_ne!(focused(&mut video.cx), before);
+            assert!(!video.is_hidden(), "after {keys}");
+            assert!(video.sees("focus-ring"));
+            // Each key gives the same time to use what has the focus.
+            video.wait(2_900);
+            press(&mut video.cx, keys);
+            video.wait(2_900);
+            assert!(!video.is_hidden(), "after {keys}");
+        }
+        // The key that presses a control shows it first.
+        while focused(&mut video.cx) != "Mute" {
+            press(&mut video.cx, "tab");
+        }
+        video.wait(3_100);
+        assert!(video.is_hidden());
+        video.cx.simulate_keystrokes("space");
+        assert!(!video.is_hidden());
+    }
+
+    #[gpui::test]
     fn the_pointer_is_hidden_again_but_not_over_another_window(cx: &mut TestAppContext) {
         let mut video = playing(cx);
         let hidden = Rc::new(RefCell::new(0));
@@ -1327,6 +1375,7 @@ mod tests {
             ("timeline", "slider-label"),
             ("play", "tooltip"),
             ("mute", "tooltip"),
+            ("volume", "tooltip"),
             ("second-time", "tooltip"),
             ("full-screen", "tooltip"),
         ] {
@@ -1346,6 +1395,67 @@ mod tests {
             video.wait(1_000);
             assert!(!video.is_hidden());
             assert!(video.sees(over), "{control}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_paused_video_that_goes_to_its_end_and_back_stays_paused(cx: &mut TestAppContext) {
+        let mut video = playing(cx);
+        while focused(&mut video.cx) != "Position" {
+            press(&mut video.cx, "tab");
+        }
+        for (is_paused, name) in [(false, "Pause"), (true, "Play")] {
+            if is_paused {
+                video.click("play");
+                video.state(true, false);
+                while focused(&mut video.cx) != "Position" {
+                    press(&mut video.cx, "tab");
+                }
+            }
+            press(&mut video.cx, "end");
+            video.state(true, true);
+            press(&mut video.cx, "left");
+            assert_announced(&mut video.cx, "Button", name);
+            video.state(is_paused, false);
+            assert_announced(&mut video.cx, "Button", name);
+        }
+    }
+
+    /// FR-45/AC-3.
+    #[gpui::test]
+    fn the_sliders_and_the_full_screen_say_their_keys(cx: &mut TestAppContext) {
+        for (language, volume, volume_keys, full_screen, position_keys) in [
+            (
+                Language::English,
+                "Volume",
+                "Up / Down",
+                "Full screen",
+                "slider keys: Left / Right",
+            ),
+            (
+                Language::Spanish,
+                "Volumen",
+                "Arriba / Abajo",
+                "Pantalla completa",
+                "slider keys: Izquierda / Derecha",
+            ),
+        ] {
+            let players = start_in(language, cx);
+            let mut video = open(&players, cx);
+            video.load(Some(10 * MINUTE));
+            assert_tooltip(&mut video.cx, "volume", volume, volume_keys);
+            assert_tooltip(&mut video.cx, "full-screen", full_screen, "F11 / F");
+            let rail = video.cx.debug_bounds("timeline").unwrap().center();
+            video
+                .cx
+                .simulate_mouse_move(rail, None, Modifiers::default());
+            video.wait(1_000);
+            // Beside the time, so that nothing covers it or the picture.
+            let [keys, label, bar] = [position_keys, "slider-label", "player-bar"]
+                .map(|id| video.cx.debug_bounds(id).unwrap());
+            assert!(keys.left() > label.left() && keys.right() < label.right());
+            assert!(label.bottom() < bar.top());
+            assert!(!video.sees("tooltip"));
         }
     }
 

@@ -1,0 +1,45 @@
+Copyright notices in the source code of x265:
+
+Copyright (C) 1987,88,89,90,91,92,93,94,95,96,98,99,2000,2001
+Copyright (C) 1989-1994, 1996-1999, 2001 Free Software Foundation, Inc.
+Copyright (C) 2003-2013 x264 project
+Copyright (C) 2003-2017 x265 project
+Copyright (c) 2013 Dropbox, Inc.
+Copyright (C) 2013-2017 MulticoreWare, Inc
+Copyright (C) 2013-2018 MulticoreWare, Inc
+Copyright (C) 2013-2020 MulticoreWarae, Inc
+Copyright (C) 2013-2020 MulticoreWare, Inc
+Copyright (C) 2013-2021 MulticoreWare, Inc
+Copyright (C) 2013-2024 MulticoreWarae, Inc
+Copyright (C) 2013-2024 MulticoreWare, Inc
+Copyright (C) 2013-2025 MulticoreWare, Inc
+Copyright (C) 2017
+Copyright (C) 2020 MulticoreWare, Inc
+Copyright (C) 2020-2021 MulticoreWare, Inc
+Copyright (C) 2020-2024 MulticoreWare, Inc
+Copyright (C) 2021 MulticoreWare, Inc
+Copyright (C) 2021-2025 MulticoreWare, Inc
+Copyright (C) 2022-2023 MulticoreWare, Inc
+Copyright (C) 2023-2024 MulticoreWare, Inc
+Copyright (c) 2024 Loongson Technology Corporation Limited
+Copyright (C) 2024 MulticoreWare, Inc
+Copyright (C) 2024-2025 MulticoreWare, Inc
+Copyright (C) 2025 MulticoreWare, Inc
+Copyright (C) 2026 MulticoreWare, Inc
+
+What those files say of the licence, first what most of them say:
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+---
+
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation;
+
+---
+
+The GNU C Library is free software; you can redistribute it and/or modify it under the terms of the
+GNU Lesser General Public License as published by the Free Software Foundation; either version 2.1
+of the License, or (at your option) any later version.

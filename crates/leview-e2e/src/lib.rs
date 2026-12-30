@@ -542,6 +542,19 @@ impl Leview {
         Ok(focused)
     }
 
+    /// The Open dialog of Windows, which must be open or about to.
+    pub fn open_dialog(&self) -> anyhow::Result<UIElement> {
+        let class = self.automation.create_property_condition(
+            UIProperty::ClassName,
+            Variant::from("#32770"),
+            None,
+        )?;
+        let window = self.window()?;
+        self.wait_for("the Open dialog", || {
+            window.find_first(TreeScope::Descendants, &class).ok()
+        })
+    }
+
     /// Chooses a file in the Open dialog of Windows, which must be open or about to.
     pub fn choose(&self, file: &Path) -> anyhow::Result<()> {
         self.choose_all(&[file])
@@ -549,15 +562,7 @@ impl Leview {
 
     /// The same with several files of a folder.
     pub fn choose_all(&self, files: &[&Path]) -> anyhow::Result<()> {
-        let class = self.automation.create_property_condition(
-            UIProperty::ClassName,
-            Variant::from("#32770"),
-            None,
-        )?;
-        let window = self.window()?;
-        let dialog = self.wait_for("the Open dialog", || {
-            window.find_first(TreeScope::Descendants, &class).ok()
-        })?;
+        let dialog = self.open_dialog()?;
         // The identifiers that the dialog of Windows gives to its file name and its Open button.
         let part = |id: &str, class: &str| {
             let id = self.automation.create_property_condition(

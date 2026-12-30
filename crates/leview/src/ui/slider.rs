@@ -15,7 +15,8 @@ use gpui::{
 use super::announced::disabled;
 use super::colour_picker::handle;
 use super::focus::{CONTROL, TabOrder, focus_handle, focus_ring};
-use super::tokens::{StyledText, Theme, colour, radius, space};
+use super::tokens::{CAPTION, StyledText, Theme, colour, radius, space};
+use super::tooltip::Tooltip;
 
 /// Height of the part that answers to the pointer.
 pub const HEIGHT: f32 = 20.0;
@@ -127,6 +128,9 @@ pub struct Slider {
     hover: Option<(HoverText, f32)>,
     /// What goes over that text.
     over: Option<AnyElement>,
+    /// The keys that move it from anywhere in the window.
+    shortcut: Option<SharedString>,
+    unseen: bool,
     /// Who follows the pointer.
     on_hover: Option<HoverHandler>,
     /// The colour of the knob, if the rail is that of the hues.
@@ -198,6 +202,8 @@ impl Slider {
             text,
             hover: None,
             over: None,
+            shortcut: None,
+            unseen: false,
             on_hover: None,
             rainbow: None,
             disabled: false,
@@ -234,6 +240,19 @@ impl Slider {
     /// Something of the point under the pointer, which goes in the same place as its text.
     pub fn over(mut self, over: Option<AnyElement>) -> Self {
         self.over = over;
+        self
+    }
+
+    /// Shows the keys that move it from anywhere in the window: after the text for the point under the pointer or, if it
+    /// has none, in a tooltip with its name.
+    pub fn shortcut(mut self, keys: SharedString) -> Self {
+        self.shortcut = Some(keys);
+        self
+    }
+
+    /// Whether its view hides it for now. GPUI paints the tooltips apart, so this one would stay.
+    pub fn unseen(mut self, unseen: bool) -> Self {
+        self.unseen = unseen;
         self
     }
 
@@ -319,6 +338,8 @@ impl RenderOnce for Slider {
             text,
             hover,
             over,
+            shortcut,
+            unseen,
             on_hover,
             rainbow,
             disabled: is_disabled,
@@ -357,12 +378,19 @@ impl RenderOnce for Slider {
             }
         };
 
+        let has_tooltip = shortcut.is_some() && hover.is_none() && !unseen;
         let slider = div()
             .id(id)
             .debug_selector(|| id.to_owned())
             .role(Role::Slider)
             .accessibility_id(id)
-            .aria_label(label)
+            .aria_label(label.clone())
+            .when_some(shortcut.clone(), |slider, keys| {
+                slider.aria_keyshortcuts(keys)
+            })
+            .when(has_tooltip, |slider| {
+                slider.tooltip(Tooltip::builder(label, shortcut.clone()))
+            })
             .aria_numeric_value(value)
             .aria_min_numeric_value(scale.min())
             .aria_max_numeric_value(scale.max())
@@ -444,6 +472,7 @@ impl RenderOnce for Slider {
                 rail.child(hover_label(
                     at,
                     text(scale.value(f64::from(at))),
+                    shortcut,
                     over,
                     above,
                     cx,
@@ -541,6 +570,7 @@ fn fraction(x: Pixels, bounds: Bounds<Pixels>) -> f64 {
 fn hover_label(
     at: f32,
     text: SharedString,
+    keys: Option<SharedString>,
     over: Option<AnyElement>,
     above: f32,
     cx: &App,
@@ -560,7 +590,22 @@ fn hover_label(
         .tabular()
         .whitespace_nowrap()
         .children(over)
-        .child(div().px(px(space::S8)).py(px(space::S4)).child(text));
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(space::S8))
+                .px(px(space::S8))
+                .py(px(space::S4))
+                .child(text)
+                .children(keys.map(|keys| {
+                    div()
+                        .debug_selector(|| format!("slider keys: {keys}"))
+                        .text(CAPTION)
+                        .text_color(colours.text_2)
+                        .child(keys)
+                })),
+        );
     div()
         .absolute()
         .left(relative(at))

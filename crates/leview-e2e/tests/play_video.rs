@@ -6,8 +6,8 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread::sleep;
-use std::time::Duration;
+use std::thread::{self, sleep};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
 use common::expected;
@@ -244,6 +244,14 @@ fn every_kind_of_video_shows_its_picture_upright_and_with_its_colours() {
                 "damaged-middle.mpg",
                 "long.mkv",
                 "wmv3.wmv",
+                // Of the tests of the timeline, the tracks and the cuts.
+                "counter-1080p60.mp4",
+                "keyframes-10bit.mp4",
+                "keyframes-10s.flv",
+                "keyframes-10s.mp4",
+                "long-90min.mkv",
+                "several-tracks.mkv",
+                "variable-rate.mp4",
             ]
             .contains(&name.as_str())
         })
@@ -379,13 +387,22 @@ fn the_controls_and_the_pointer_hide_when_it_is_still_and_come_back_when_it_move
         "full-screen",
     ] {
         leview.hover_at(control, [0.4, 0.4]).unwrap();
+        let moved = Instant::now();
+        // To ask for it takes a second or more, and three seconds after the movement there is no pointer. So it is asked for at
+        // the same time as the rest.
+        let desktop = thread::spawn(Desktop::now);
         let before = elapsed(&leview, &window).unwrap();
         // The label of the timeline and the names of the buttons have come out.
-        sleep(Duration::from_millis(1_500));
+        sleep(Duration::from_millis(1_500).saturating_sub(moved.elapsed()));
         let element = leview.find("video").unwrap();
         let shown = Picture::of(&element).unwrap();
-        assert!(Desktop::now().unwrap().shows_pointer, "over {control}");
-        sleep(Duration::from_millis(3_000));
+        let desktop = desktop.join().unwrap().unwrap();
+        assert!(
+            desktop.shows_pointer,
+            "over {control}, {:?} after it moved",
+            moved.elapsed()
+        );
+        sleep(Duration::from_millis(4_500).saturating_sub(moved.elapsed()));
         let hidden = Picture::of(&element).unwrap();
         assert!(!Desktop::now().unwrap().shows_pointer, "over {control}");
         let reference = clean.get_or_insert_with(|| Picture::of(&element).unwrap());

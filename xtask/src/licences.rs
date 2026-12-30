@@ -18,23 +18,55 @@ pub const LIST: &str = "crates/leview/assets/licences.json";
 const TEXTS: &str = "native/licences";
 const PROGRAM: &str = "leview";
 
-/// Compatible with GPL-3.0, which is the licence of Leview.
-const ALLOWED: [&str; 15] = [
+/// The libraries inside the programs of others, with the licence of each one.
+const LIBRARIES: &str = "native/libraries.toml";
+/// Where the source code of those libraries is.
+const SOURCES: &str = "native/SOURCES.md";
+/// The address of those that SOURCES.md names by their package.
+const PACKAGES: &str = "https://repo.msys2.org/mingw/sources";
+
+/// Compatible with GPL-3.0, which is the licence of Leview. Only GPL-2.0 and later allow the change to 3.0, but every
+/// LGPL-2.1 does, in its section 3.
+const ALLOWED: [&str; 32] = [
     "0BSD",
     "Apache-2.0",
     "BSD-2-Clause",
+    "BSD-2-Clause-Patent",
     "BSD-3-Clause",
+    "BSD-3-Clause-Clear",
     "BSL-1.0",
     "CC0-1.0",
+    "FTL",
+    "GPL-2.0-or-later",
+    "GPL-3.0-only",
     "GPL-3.0-or-later",
     "IJG",
     "ISC",
+    "LGPL-2.0-or-later",
+    "LGPL-2.1-only",
+    "LGPL-2.1-or-later",
     "LGPL-3.0-or-later",
     "MIT",
     "MIT-0",
+    "MIT-Modern-Variant",
+    "MPL-2.0",
+    "TU-Berlin-2.0",
     "Unicode-3.0",
+    "Unicode-DFS-2016",
     "Unlicense",
+    "WTFPL",
+    "ZPL-2.1",
     "Zlib",
+    "bzip2-1.0.6",
+    "curl",
+    "libpng-2.0",
+];
+
+/// Licences that only one component can have. That of Inno Setup is of a program apart, the one that uninstalls Leview. That
+/// of NVIDIA is of some files of glslang, and asks to keep its text and not to use its name.
+const ALLOWED_IN: [(&str, &str); 2] = [
+    ("InnoSetup", "Inno Setup (unins000.exe)"),
+    ("LicenseRef-NVIDIA-glslang", "shaderc (libmpv-2.dll)"),
 ];
 
 /// How the files with a licence begin.
@@ -91,7 +123,71 @@ struct Archive {
     name: String,
     url: String,
     licence: String,
+    /// What there is of it besides its licence.
+    #[serde(default)]
+    texts: Vec<String>,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Libraries {
+    library: Vec<Library>,
+}
+
+/// A library that comes already built inside a program of others.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Library {
+    program: String,
+    name: String,
+    revision: String,
+    licence: String,
+    /// Where it comes from, when SOURCES.md does not say it.
+    source: Option<String>,
+    texts: Vec<String>,
+    /// Why a licence that is not allowed is still to be resolved. It is told each time, and nothing is released
+    /// meanwhile.
+    unresolved: Option<String>,
+    /// The document where the maintainer decided to include it with a licence that is not allowed.
+    decision: Option<String>,
+}
+
+impl Library {
+    /// As the list of licences names it.
+    fn title(&self) -> String {
+        format!("{} ({})", self.name, self.program)
+    }
+
+    /// What is wrong with its licence and with what is said about it.
+    fn problem(&self) -> anyhow::Result<Option<String>> {
+        let (title, licence) = (self.title(), &self.licence);
+        Ok(
+            match (
+                is_allowed(licence, &title)?,
+                &self.unresolved,
+                &self.decision,
+            ) {
+                (true, None, None) | (false, Some(_), None) => None,
+                (true, ..) => Some(format!(
+                    "{title}: {licence} is allowed, so it needs neither unresolved nor decision"
+                )),
+                (false, None, None) => Some(format!(
+                    "{title}: {licence} is not allowed, and it has no decision"
+                )),
+                (false, Some(_), Some(_)) => Some(format!(
+                    "{title}: it has a decision, so it is not unresolved"
+                )),
+                (false, None, Some(file)) if !crate::root().join(file).is_file() => {
+                    Some(format!("{title}: there is no {file}"))
+                }
+                (false, None, Some(_)) => None,
+            },
+        )
+    }
+}
+
+/// A row of the tables of SOURCES.md: the program, the library and its revision.
+type Row = (String, String, String);
 
 /// `only_check` changes nothing, and fails if the list is not the one that there would be.
 pub fn run(only_check: bool) -> anyhow::Result<()> {
@@ -108,7 +204,10 @@ pub fn run(only_check: bool) -> anyhow::Result<()> {
     } else {
         fs::write(&path, &content)?;
     }
-    println!("{LIST}: {components} components and {texts} texts, all allowed");
+    println!("{LIST}: {components} components and {texts} texts");
+    for library in unresolved()? {
+        eprintln!("NOT RESOLVED: {library}");
+    }
     Ok(())
 }
 
@@ -117,10 +216,18 @@ fn make() -> anyhow::Result<List> {
     let mut components = Vec::new();
     let native = fs::read_to_string(crate::root().join("native/manifest.toml"))?;
     let native: Native = toml::from_str(&native)?;
-    for Archive { name, url, licence } in native.archive {
+    for Archive {
+        name,
+        url,
+        licence,
+        texts: more,
+    } in native.archive
+    {
         let (name, version) = name.rsplit_once(' ').context("no version")?;
+        let mut places = texts.standard(name, &licence)?;
+        places.extend(texts.read(&more)?);
         components.push(Component {
-            texts: texts.standard(name, &licence)?,
+            texts: places,
             name: name.to_owned(),
             version: version.to_owned(),
             licence,
@@ -158,7 +265,7 @@ fn make() -> anyhow::Result<List> {
         }
     }
     for component in &components {
-        if !is_allowed(&component.licence)? {
+        if !is_allowed(&component.licence, &component.name)? {
             wrong.push(format!(
                 "{} {}: {} is not allowed",
                 component.name, component.version, component.licence
@@ -168,10 +275,113 @@ fn make() -> anyhow::Result<List> {
     if !wrong.is_empty() {
         bail!("{}", wrong.join("\n"));
     }
+    // The last ones, because nobody chooses them one by one.
+    components.extend(inside(&mut texts)?);
     Ok(List {
         components,
         texts: texts.all,
     })
+}
+
+fn libraries() -> anyhow::Result<Vec<Library>> {
+    let list = fs::read_to_string(crate::root().join(LIBRARIES)).context(LIBRARIES)?;
+    let list: Libraries = toml::from_str(&list).context(LIBRARIES)?;
+    Ok(list.library)
+}
+
+/// The libraries whose licence is still to be resolved, each with the reason. Nothing is released while there are.
+pub fn unresolved() -> anyhow::Result<Vec<String>> {
+    Ok(unresolved_of(&libraries()?))
+}
+
+fn unresolved_of(libraries: &[Library]) -> Vec<String> {
+    let told = |library: &Library| {
+        let reason = library.unresolved.as_ref()?;
+        Some(format!("{}: {reason}", library.title()))
+    };
+    libraries.iter().filter_map(told).collect()
+}
+
+/// The libraries inside the programs of others.
+fn inside(texts: &mut Texts) -> anyhow::Result<Vec<Component>> {
+    let library = libraries()?;
+    let sources = fs::read_to_string(crate::root().join(SOURCES)).context(SOURCES)?;
+    let mut sources = rows(&sources);
+    let (mut components, mut wrong) = (Vec::new(), Vec::new());
+    for library in library {
+        wrong.extend(library.problem()?);
+        let name = library.title();
+        let version = short(&library.revision);
+        let row = (library.program, library.name, library.revision);
+        let Some(source) = library.source.or_else(|| sources.remove(&row)) else {
+            wrong.push(format!("{name} {}: it is not in {SOURCES}", row.2));
+            continue;
+        };
+        match texts.read(&library.texts) {
+            Ok(texts) if texts.is_empty() => wrong.push(format!("{name}: it has no text")),
+            Ok(texts) => components.push(Component {
+                name,
+                version,
+                licence: library.licence,
+                source: Some(source),
+                texts,
+            }),
+            Err(error) => wrong.push(format!("{name}: {error:#}")),
+        }
+    }
+    for (program, name, revision) in sources.into_keys() {
+        wrong.push(format!(
+            "{name} {revision}, inside {program}: it is not in {LIBRARIES}"
+        ));
+    }
+    ensure!(wrong.is_empty(), "{}", wrong.join("\n"));
+    components.sort_by_key(|component| component.name.to_lowercase());
+    Ok(components)
+}
+
+/// The libraries that SOURCES.md says that are inside each program, with the address of their source code.
+fn rows(sources: &str) -> BTreeMap<Row, String> {
+    let mut rows = BTreeMap::new();
+    let mut program = None;
+    for line in sources.lines() {
+        if let Some(title) = line.strip_prefix("## ") {
+            program = title
+                .strip_prefix("Libraries inside `")
+                .and_then(|rest| rest.split('`').next());
+        }
+        let (Some(program), Some(row)) = (program, line.strip_prefix("| ")) else {
+            continue;
+        };
+        let (name, rest) = row.split_once(" | ").unwrap_or_default();
+        // The revision is the first thing that is written as code. The titles of the tables have none.
+        let Some(revision) = rest.split('`').nth(1) else {
+            continue;
+        };
+        let source = rest.split(' ').next().unwrap_or_default();
+        let source = if source.starts_with("https://") {
+            source
+        } else {
+            PACKAGES
+        };
+        let row = (program.to_owned(), name.to_owned(), revision.to_owned());
+        rows.insert(row, source.to_owned());
+    }
+    rows
+}
+
+/// A revision as it is read in a list: a commit with its first digits, and a package without its name.
+fn short(revision: &str) -> String {
+    let is_commit = revision.len() == 40 && revision.chars().all(|c| c.is_ascii_hexdigit());
+    if is_commit {
+        return revision[..12].to_owned();
+    }
+    let mut parts = revision.rsplitn(3, '-');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(release), Some(version), Some(name)) if name.starts_with("mingw-w64-") => {
+            format!("{version}-{release}")
+        }
+        _ => revision.to_owned(),
+    }
 }
 
 fn rust_version() -> anyhow::Result<String> {
@@ -318,6 +528,13 @@ impl Texts {
         })
     }
 
+    /// Those of some files of [`TEXTS`].
+    fn read(&mut self, files: &[String]) -> anyhow::Result<Vec<usize>> {
+        let folder = crate::root().join(TEXTS);
+        let read = |file: &String| fs::read_to_string(folder.join(file)).context(file.clone());
+        files.iter().map(|file| Ok(self.add(read(file)?))).collect()
+    }
+
     /// The text of ours for a component that brings none.
     fn standard(&mut self, component: &str, licence: &str) -> anyhow::Result<Vec<usize>> {
         let folder = crate::root().join(TEXTS);
@@ -341,37 +558,37 @@ fn words(licence: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// Whether an SPDX expression can be met with the allowed licences.
-fn is_allowed(expression: &str) -> anyhow::Result<bool> {
+/// Whether the SPDX expression of a component can be met with the allowed licences.
+fn is_allowed(expression: &str, component: &str) -> anyhow::Result<bool> {
     let spaced = expression.replace('(', " ( ").replace(')', " ) ");
     let mut words = spaced.split_whitespace().peekable();
-    let allowed = either(&mut words)?;
+    let allowed = either(&mut words, component)?;
     ensure!(words.next().is_none(), "{expression} is not understood");
     Ok(allowed)
 }
 
 type Words<'a> = std::iter::Peekable<std::str::SplitWhitespace<'a>>;
 
-fn either(words: &mut Words) -> anyhow::Result<bool> {
-    let mut allowed = both(words)?;
+fn either(words: &mut Words, component: &str) -> anyhow::Result<bool> {
+    let mut allowed = both(words, component)?;
     while words.next_if_eq(&"OR").is_some() {
-        allowed |= both(words)?;
+        allowed |= both(words, component)?;
     }
     Ok(allowed)
 }
 
-fn both(words: &mut Words) -> anyhow::Result<bool> {
-    let mut allowed = one(words)?;
+fn both(words: &mut Words, component: &str) -> anyhow::Result<bool> {
+    let mut allowed = one(words, component)?;
     while words.next_if_eq(&"AND").is_some() {
-        allowed &= one(words)?;
+        allowed &= one(words, component)?;
     }
     Ok(allowed)
 }
 
-fn one(words: &mut Words) -> anyhow::Result<bool> {
+fn one(words: &mut Words, component: &str) -> anyhow::Result<bool> {
     let word = words.next().context("the licence ends too soon")?;
     if word == "(" {
-        let allowed = either(words)?;
+        let allowed = either(words, component)?;
         ensure!(words.next() == Some(")"), "a parenthesis is not closed");
         return Ok(allowed);
     }
@@ -379,7 +596,7 @@ fn one(words: &mut Words) -> anyhow::Result<bool> {
         // An exception only gives more permission.
         words.next().context("the exception has no name")?;
     }
-    Ok(ALLOWED.contains(&word))
+    Ok(ALLOWED.contains(&word) || ALLOWED_IN.contains(&(word, component)))
 }
 
 #[cfg(test)]
@@ -399,10 +616,21 @@ mod tests {
             ("MIT OR Zlib AND SSPL-1.0", true),
             ("SSPL-1.0 OR Zlib AND SSPL-1.0", false),
         ] {
-            assert_eq!(is_allowed(licence).unwrap(), allowed, "{licence}");
+            assert_eq!(is_allowed(licence, "thing").unwrap(), allowed, "{licence}");
         }
         for wrong in ["", "MIT OR", "(MIT", "MIT Apache-2.0"] {
-            assert!(is_allowed(wrong).is_err(), "{wrong}");
+            assert!(is_allowed(wrong, "thing").is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn some_licences_are_allowed_only_in_one_component() {
+        for (licence, component) in ALLOWED_IN {
+            assert!(is_allowed(licence, component).unwrap());
+            assert!(is_allowed(&format!("MIT AND {licence}"), component).unwrap());
+            for other in ["thing", "zlib (ffmpeg.exe)", "Inno Setup (ffmpeg.exe)"] {
+                assert!(!is_allowed(licence, other).unwrap(), "{licence} in {other}");
+            }
         }
     }
 
@@ -413,5 +641,143 @@ mod tests {
         assert_eq!(texts.add("Two".to_owned()), 1);
         assert_eq!(texts.add("\nOne\nline".to_owned()), 0);
         assert_eq!(texts.all, ["One\nline", "Two"]);
+    }
+
+    /// P20/AC-6: a library that comes built inside another program is not in any list of Cargo.
+    #[test]
+    fn each_library_inside_a_program_is_found_in_the_sources() {
+        let sources = "\
+| Program | `none` |
+
+## Libraries inside `libmpv-2.dll`
+
+FFmpeg: commit `baa68e68b34e2de912eb7e94342cebd2545f05ed`.
+
+| Library | Repository | Revision |
+| --- | --- | --- |
+| aom | https://aomedia.googlesource.com/aom | `9ace39e02a34992b83fc7f7f2bfbbd2e79348c74` |
+| libarchive | https://github.com/libarchive/libarchive | `4dde`, 3.9.0dev |
+
+## Libraries inside `ffmpeg.exe` and `ffprobe.exe`
+
+| Library | Package | How it is known |
+| --- | --- | --- |
+| libiconv | `mingw-w64-libiconv-1.19-1` or `1.19.1-1` | By its date |
+
+## Known security notices of FFmpeg
+
+| Notice | Where |
+| --- | --- |
+| CVE | `x` |
+";
+        let rows: Vec<_> = rows(sources)
+            .into_iter()
+            .map(|((program, name, revision), source)| [program, name, revision, source])
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                [
+                    "ffmpeg.exe",
+                    "libiconv",
+                    "mingw-w64-libiconv-1.19-1",
+                    PACKAGES
+                ],
+                [
+                    "libmpv-2.dll",
+                    "aom",
+                    "9ace39e02a34992b83fc7f7f2bfbbd2e79348c74",
+                    "https://aomedia.googlesource.com/aom"
+                ],
+                [
+                    "libmpv-2.dll",
+                    "libarchive",
+                    "4dde",
+                    "https://github.com/libarchive/libarchive"
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_revision_is_short_enough_to_be_read() {
+        for (revision, expected) in [
+            ("9ace39e02a34992b83fc7f7f2bfbbd2e79348c74", "9ace39e02a34"),
+            ("mingw-w64-bzip2-1.0.8-4", "1.0.8-4"),
+            ("v3.15.3-196-ge0425ecc02", "v3.15.3-196-ge0425ecc02"),
+            ("1.3.8", "1.3.8"),
+        ] {
+            assert_eq!(short(revision), expected);
+        }
+    }
+
+    /// P20/AC-6.
+    #[test]
+    fn the_libraries_inside_the_programs_have_their_licence() {
+        let mut texts = Texts::default();
+        let components = inside(&mut texts).unwrap();
+        let sources = fs::read_to_string(crate::root().join(SOURCES)).unwrap();
+        // One more: that of Inno Setup.
+        assert_eq!(components.len(), rows(&sources).len() + 1);
+        // The window of the licences knows them by both.
+        let mut names: Vec<_> = components
+            .iter()
+            .map(|component| (&component.name, &component.version))
+            .collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), components.len());
+        for name in ["libass", "freetype", "x264", "openssl", "LuaJIT", "zlib"] {
+            let name = format!("{name} (libmpv-2.dll)");
+            assert!(components.iter().any(|one| one.name == name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_licence_that_is_not_allowed_is_unresolved_until_it_has_a_decision() {
+        let library = |licence: &str, more: &str| {
+            let text = format!(
+                "[[library]]\nprogram = \"one.dll\"\nname = \"thing\"\nrevision = \"1\"\nlicence = \"{licence}\"\n\
+                 texts = []\n{more}"
+            );
+            let list: Libraries = toml::from_str(&text).unwrap();
+            let problem = list.library[0].problem().unwrap();
+            (unresolved_of(&list.library), problem)
+        };
+        let unresolved = "unresolved = \"it says so\"\n";
+        // Any file that is there.
+        let decision = "decision = \"AGENTS.md\"\n";
+        let told = vec!["thing (one.dll): it says so".to_owned()];
+        assert_eq!(library("GPL-2.0-only", unresolved), (told, None));
+        assert_eq!(library("GPL-2.0-only", decision), (Vec::new(), None));
+        assert_eq!(library("MIT", ""), (Vec::new(), None));
+        let both = format!("{unresolved}{decision}");
+        for (licence, more, expected) in [
+            ("GPL-2.0-only", "", "is not allowed"),
+            (
+                "GPL-2.0-only",
+                "decision = \"none.md\"",
+                "there is no none.md",
+            ),
+            ("GPL-2.0-only", &both, "it is not unresolved"),
+            ("MIT", unresolved, "it needs neither"),
+            ("MIT", decision, "it needs neither"),
+        ] {
+            let problem = library(licence, more).1.unwrap();
+            assert!(problem.contains(expected), "{problem}");
+        }
+    }
+
+    /// A text that nobody uses is of a revision of before.
+    #[test]
+    fn every_text_of_a_library_is_used() {
+        let root = crate::root();
+        let used = [LIBRARIES, "native/manifest.toml"]
+            .map(|file| fs::read_to_string(root.join(file)).unwrap())
+            .concat();
+        for entry in fs::read_dir(root.join(TEXTS).join("libraries")).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            assert!(used.contains(&format!("\"libraries/{name}\"")), "{name}");
+        }
     }
 }

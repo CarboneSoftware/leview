@@ -1,0 +1,27 @@
+Copyright notices in the source code of libva:
+
+Copyright (c) 2007 Intel Corporation. All Rights Reserved.
+Copyright (c) 2007-2009 Intel Corporation. All Rights Reserved.
+Copyright (c) 2007-2011 Intel Corporation. All Rights Reserved.
+Copyright (c) 2007-2012 Intel Corporation. All Rights Reserved.
+Copyright (c) 2007-2013 Intel Corporation. All Rights Reserved.
+Copyright (c) 2007-2014 Intel Corporation. All Rights Reserved.
+Copyright (c) 2007-2015 Intel Corporation. All Rights Reserved.
+Copyright (c) 2007-2017 Intel Corporation. All Rights Reserved.
+Copyright (c) 2008 NVIDIA, Corporation
+Copyright (c) 2009 Intel Corporation. All Rights Reserved.
+Copyright (C) 2009 Splitted-Desktop Systems. All Rights Reserved.
+Copyright (c) 2009-2024 Intel Corporation. All Rights Reserved.
+Copyright (C) 2010 Splitted-Desktop Systems. All Rights Reserved.
+Copyright (c) 2012 Intel Corporation. All Rights Reserved.
+Copyright (c) 2014 Intel Corporation. All Rights Reserved.
+Copyright (c) 2017 Intel Corporation. All Rights Reserved.
+Copyright (c) 2019 Intel Corporation. All Rights Reserved.
+Copyright (c) 2020 Intel Corporation. All Rights Reserved.
+Copyright (c) 2021 Intel Corporation. All Rights Reserved.
+Copyright (c) 2023 Emil Velikov
+Copyright (c) 2024 Intel Corporation. All Rights Reserved.
+Copyright (c) 2024 Simon Ser
+Copyright © 2007,2008 Red Hat, Inc.
+Copyright © 2008 Red Hat, Inc.
+Copyright © 2022 Collabora Ltd.
