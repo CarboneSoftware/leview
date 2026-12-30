@@ -311,7 +311,7 @@ fn every_track_that_was_promised_is_there() {
     }
 }
 
-/// Decision 0016: the player has no decoder for teletext, but a cut only copies it.
+/// Decision 0017: the player has no decoder for teletext, but a cut only copies it.
 #[test]
 fn a_cut_keeps_the_teletext_of_television() {
     let folder = Folder::new();

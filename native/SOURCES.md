@@ -41,7 +41,7 @@ https://github.com/CarboneSoftware/leview/issues.
 
 We build it with the scripts in `native/libmpv` of the source code of Leview: https://github.com/CarboneSoftware/leview,
 under the tag of the version of Leview. `build.sh` is `ci/build-mingw64-full.sh` of mpv with fixed revisions and without
-two libraries, those for teletext and for the enhancement layer of LCEVC. `docs/decisions/0016-own-libmpv-build.md` says why,
+two libraries, those for teletext and for the enhancement layer of LCEVC. `docs/decisions/0017-own-libmpv-build.md` says why,
 and how to repeat the build. `BUILD.txt`, in the published file, has the image, the revisions, the compilers and the options.
 
 It is built in this image of https://github.com/BtbN/FFmpeg-Builds, which has the compilers and the libraries of the table

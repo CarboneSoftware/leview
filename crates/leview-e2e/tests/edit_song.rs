@@ -752,7 +752,7 @@ fn everything_is_inside_the_narrowest_window() {
     let mut outside = Vec::new();
     for language in ["es", "en"] {
         let settings = format!(
-            r#"{{"version":1,"volume":0,"default_app_offer_done":true,"language":"{language}"}}"#
+            r#"{{"version":1,"background":false,"volume":0,"default_app_offer_done":true,"language":"{language}"}}"#
         );
         let leview = song.edit_with(Leview::start_with_settings(&[&song.path], &settings).unwrap());
         choose_part(&leview);

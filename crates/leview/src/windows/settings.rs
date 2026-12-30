@@ -14,7 +14,8 @@ use leview_core::trace;
 use super::licences::LicencesView;
 use super::{APP_NAME, default_app, options_again, place_of, updates, window_options};
 use crate::app::{FocusNext, FocusPrevious};
-use crate::appearance::{self, follow_windows};
+use crate::appearance::{self, follow_from};
+use crate::background::{self, Trouble};
 use crate::default_app::DefaultApp;
 use crate::history::VideoHistory;
 use crate::i18n::{Texts, t};
@@ -133,10 +134,7 @@ pub struct SettingsWindow {
 
 impl SettingsWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe_window_appearance(window, |_, window, cx| {
-            follow_windows(window.appearance(), cx);
-        })
-        .detach();
+        follow_from(window, cx);
         // The user may come back from choosing another application in Windows Settings.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -419,6 +417,57 @@ impl SettingsWindow {
             )
     }
 
+    fn background(&self, cx: &mut Context<Self>) -> Div {
+        let colours = Theme::of(cx).colours;
+        let label = t(cx, "background-keep");
+        let keep = Switch::new(
+            "background-keep",
+            label.clone(),
+            Preferences::of(cx).background,
+            |on, _, cx| background::choose(on, cx),
+        );
+        let status = background::trouble(cx).map(|trouble| {
+            let text = match trouble {
+                Trouble::NotAdded => "background-not-added",
+                Trouble::NotRemoved => "background-not-removed",
+            };
+            let text = t(cx, text);
+            div()
+                .id("background-status")
+                .debug_selector(|| "background-status".to_owned())
+                .role(Role::Status)
+                .accessibility_id("background-status")
+                .aria_label(text.clone())
+                .flex()
+                .items_center()
+                .gap(px(space::S4))
+                .min_w_0()
+                .child(icon(Icon::Warning, STATUS_ICON, colours.warning))
+                .child(div().min_w_0().child(text))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S12))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(space::S16))
+                    .child(
+                        div().min_w_0().child(label).child(
+                            div()
+                                .text(CAPTION)
+                                .text_color(colours.text_2)
+                                .child(text!(t(cx, "background-explanation"))),
+                        ),
+                    )
+                    .child(keep),
+            )
+            .children(status)
+    }
+
     fn about(&self, cx: &mut Context<Self>) -> Div {
         let version = SharedString::from(format!("{APP_NAME} {VERSION}"));
         let maker = t(cx, "about-maker");
@@ -471,6 +520,7 @@ impl SettingsWindow {
             ("settings-accent", self.accent(cx)),
             ("settings-language", self.language(cx)),
             ("settings-default", default_app::section(cx)),
+            ("settings-background", self.background(cx)),
             ("settings-history", self.history(cx)),
             ("settings-updates", updates::section(cx)),
             ("settings-about", self.about(cx)),

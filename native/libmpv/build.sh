@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Builds libmpv-2.dll without zvbi and LCEVCdec. build.ps1 runs it inside the image that it names. See
-# docs/decisions/0016-own-libmpv-build.md.
+# docs/decisions/0017-own-libmpv-build.md.
 #
 # It is ci/build-mingw64-full.sh of mpv v0.42.0 with these changes: every source is a fixed revision,
 # FFmpeg is configured without the two libraries, the result does not have the time of the build, and only the

@@ -104,7 +104,7 @@ const JUMP_LIMIT: Duration = Duration::from_secs(2);
 /// MP3 whose quality changes has no better guess than the one of its first frames.
 const EXACT_SONGS: [&str; 6] = ["ape", "aiff", "flac", "mkv", "mov", "wav"];
 
-/// Subtitles that this libmpv has no decoder for (decision 0016). They would show nothing, so nobody is told of them.
+/// Subtitles that this libmpv has no decoder for (decision 0017). They would show nothing, so nobody is told of them.
 const TELETEXT: &str = "dvb_teletext";
 
 /// Numbers of the observed properties.

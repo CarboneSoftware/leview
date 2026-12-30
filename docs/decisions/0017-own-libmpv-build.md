@@ -1,4 +1,4 @@
-# 0016 — Our own build of libmpv, without zvbi and LCEVCdec
+# 0017 — Our own build of libmpv, without zvbi and LCEVCdec
 
 Status: accepted
 Date: 2026-12-30

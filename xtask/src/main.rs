@@ -40,6 +40,8 @@ Commands:
   cargo xtask bench controls    Time that a window takes to answer while it opens, saves and plays. Opens windows
   cargo xtask bench edit        Time until an image of 12 megapixels follows a slider. Opens windows
   cargo xtask bench preview     Time of the picture over the timeline, and frames dropped by it. Opens windows
+  cargo xtask bench background  Time of an image of 12 megapixels with Leview closed and in the background, and what it
+                                takes while it waits. Not in `all`. Opens windows
   cargo xtask fetch-native      Download libmpv and FFmpeg, place them beside the program, and build libheif
   cargo xtask fixtures          Make and download the sample files of the tests
   cargo xtask icon              Make the .ico of the application from its SVG

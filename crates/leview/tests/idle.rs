@@ -10,8 +10,10 @@ mod common;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::workers::{ImageWorker, Spare};
 use common::{open, sample, wait, worker};
 use leview_win::process::children;
+use leview_win::sandbox::{Sandbox, Trial};
 
 #[test]
 fn a_worker_of_songs_ends_when_nobody_needs_it_and_starts_again() {
@@ -25,19 +27,29 @@ fn a_worker_of_songs_ends_when_nobody_needs_it_and_starts_again() {
     // This one has an image open, which may still be enlarged.
     let images = worker();
     open(&images, "sample.png").unwrap();
-    assert_eq!(count(), 2);
+    // Nor does the one that waits for the next image, for as long as that takes.
+    let trial = Trial::of(env!("CARGO_BIN_EXE_leview").as_ref()).unwrap();
+    let program = trial.program().to_owned();
+    let spare = Spare::new(move || ImageWorker::spare(program.clone(), Sandbox::new(false)));
+    spare.keep(true);
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(count(), 3);
 
     let start = Instant::now();
-    while count() == 2 {
+    while count() == 3 {
         assert!(start.elapsed() < Duration::from_secs(60), "it does not end");
         thread::sleep(Duration::from_millis(200));
     }
     assert!(
-        start.elapsed() > Duration::from_secs(25),
+        start.elapsed() > Duration::from_secs(23),
         "it ends too soon"
     );
     thread::sleep(Duration::from_secs(5));
-    assert_eq!(count(), 1);
+    assert_eq!(count(), 2);
+    spare.keep(false);
+    while count() == 2 {
+        thread::sleep(Duration::from_millis(20));
+    }
     wait(images.render([0, 0, 10, 10], [10, 10])).unwrap();
     read(&songs);
     assert_eq!(count(), 2);

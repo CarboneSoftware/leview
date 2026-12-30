@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use futures_channel::mpsc::{UnboundedReceiver, unbounded};
-use gpui::{App, Global, WindowAppearance};
+use gpui::{App, Context, Global, Window, WindowAppearance};
 use leview_core::settings::{AccentChoice, LanguageChoice, Preset, ThemeChoice};
 use leview_core::trace;
 use leview_win::appearance::AccentWatch;
@@ -69,6 +69,16 @@ impl Accents {
         })
         .detach();
     }
+}
+
+/// A window tells whether Windows is in light or in dark, from before its first frame: that may have changed while there was
+/// no window to tell it.
+pub fn follow_from<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
+    follow_windows(window.appearance(), cx);
+    cx.observe_window_appearance(window, |_, window, cx| {
+        follow_windows(window.appearance(), cx);
+    })
+    .detach();
 }
 
 /// Windows has changed between light and dark.
@@ -155,6 +165,26 @@ mod tests {
             follow_windows(WindowAppearance::Dark, cx);
             assert_eq!(look(cx).0, Theme::new(Mode::Dark, 0x8764B8));
         });
+    }
+
+    /// While there are no windows, nobody says that Windows has changed.
+    #[gpui::test]
+    fn a_new_window_has_the_theme_that_windows_has_now(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            app::init(Language::English, cx);
+            // Windows is in light, as the windows of the tests say.
+            follow_windows(WindowAppearance::Dark, cx);
+            assert_eq!(Theme::of(cx).mode, Mode::Dark);
+            app::open(Vec::new(), app::Origin::Outside, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| Theme::of(cx).mode), Mode::Light);
+        cx.update(|cx| {
+            follow_windows(WindowAppearance::Dark, cx);
+            crate::windows::settings::open(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| Theme::of(cx).mode), Mode::Light);
     }
 
     #[gpui::test]

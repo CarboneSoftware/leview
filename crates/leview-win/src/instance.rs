@@ -87,11 +87,7 @@ fn hash(folder: &Path) -> u64 {
 
 /// Takes the place of the first process, or hands `request` to the one that has it.
 pub fn claim(name: &str, request: &OpenRequest) -> io::Result<Instance> {
-    let mutex_name = wide(format!(r"Local\{name}"));
-    // SAFETY: a new handle that nobody else owns, and a name that ends with zero.
-    let mutex = unsafe {
-        OwnedHandle::from_raw_handle(CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr()))?.0)
-    };
+    let mutex = mutex_of(name)?;
     let deadline = Instant::now() + PATIENCE;
     let mut wait = Duration::ZERO;
     loop {
@@ -113,6 +109,25 @@ pub fn claim(name: &str, request: &OpenRequest) -> io::Result<Instance> {
         }
         // The first process is starting and has no pipe yet, or it is ending. Then the mutex is ours.
         wait = RETRY;
+    }
+}
+
+/// Takes the place of the first process, without a word to the one that has it. It waits a moment, because that one may be
+/// ending. Nothing if it goes on.
+pub fn claim_quietly(name: &str) -> io::Result<Option<First>> {
+    let mutex = mutex_of(name)?;
+    Ok(take(&mutex, PATIENCE).then(|| First {
+        _mutex: Some(mutex),
+        listener: listener_before(Instant::now() + PATIENCE, name),
+    }))
+}
+
+fn mutex_of(name: &str) -> io::Result<OwnedHandle> {
+    let name = wide(format!(r"Local\{name}"));
+    // SAFETY: a new handle that nobody else owns, and a name that ends with zero.
+    unsafe {
+        let mutex = CreateMutexW(None, false, PCWSTR(name.as_ptr()))?;
+        Ok(OwnedHandle::from_raw_handle(mutex.0))
     }
 }
 
@@ -377,6 +392,28 @@ mod tests {
                 vec![]
             ]
         );
+    }
+
+    #[test]
+    fn one_that_is_quiet_takes_the_place_only_if_it_is_free() {
+        let name = unique("quiet");
+        let claim_quietly_elsewhere = || {
+            let name = name.clone();
+            let claimed = thread::spawn(move || claim_quietly(&name).map(|first| first.is_some()));
+            claimed.join().unwrap().unwrap()
+        };
+        let mut first = claim_quietly(&name).unwrap().unwrap();
+        let (heard, requests) = mpsc::channel();
+        first.listener.take().unwrap().listen(move |paths, _| {
+            heard.send(paths).unwrap();
+            true
+        });
+        assert!(!claim_quietly_elsewhere());
+        assert!(requests.try_recv().is_err(), "it was told something");
+        // Later ones find it as any other.
+        let later = claim_elsewhere(&name, request(&["a.jpg"]));
+        assert!(matches!(later, Instance::HandedOver));
+        assert_eq!(requests.recv().unwrap(), [PathBuf::from("a.jpg")]);
     }
 
     #[test]

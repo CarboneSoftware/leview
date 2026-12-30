@@ -7,7 +7,7 @@
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{sleep, spawn};
 use std::time::Duration;
@@ -15,8 +15,15 @@ use std::{env, fs, str};
 
 use anyhow::{Context, bail};
 use leview_core::update::{REPOSITORY, Version};
+use leview_win::process::{children, is_running};
 use leview_win::sandbox::Sandbox;
 use minisign::{KeyAlgorithm, KeyPair, PublicKey, SecretKey};
+use uiautomation::patterns::UIInvokePattern;
+use uiautomation::types::{ControlType, TreeScope, UIProperty};
+use uiautomation::variants::Variant;
+use uiautomation::{UIAutomation, UIElement};
+
+use crate::poll;
 
 /// The variables that this Leview reads.
 pub const ADDRESS: &str = "LEVIEW_UPDATE_URL";
@@ -202,6 +209,43 @@ impl InstalledTrial {
         Ok(installed)
     }
 
+    /// Installs the newest one over it, as who installs without questions.
+    pub fn install_newest(&self) -> anyhow::Result<()> {
+        let newest = trial_installers()?.pop();
+        run_quietly(&newest.context("run cargo xtask update-trial first")?)
+    }
+
+    /// Opens the newest installer as a user does, with its windows, in English.
+    pub fn open_newest_installer(&self) -> anyhow::Result<Wizard> {
+        let newest = trial_installers()?.pop();
+        let newest = newest.context("run cargo xtask update-trial first")?;
+        // Without it, it asks for the language first.
+        Wizard::open(Command::new(newest).args(["/LANG=en", "/NORESTART"]))
+    }
+
+    /// The same with the uninstaller, which has the language of the last installation.
+    pub fn open_uninstaller(&self) -> anyhow::Result<Wizard> {
+        Wizard::open(&mut Command::new(self.folder.join("unins000.exe")))
+    }
+
+    /// Uninstalls it in the same way, and waits until nothing is left.
+    pub fn uninstall(&self) -> anyhow::Result<()> {
+        run_quietly(&self.folder.join("unins000.exe"))?;
+        self.wait_until_uninstalled()
+    }
+
+    /// Waits until nothing is left of what was installed.
+    pub fn wait_until_uninstalled(&self) -> anyhow::Result<()> {
+        // It goes on in a copy of itself for a moment.
+        for _ in 0..300 {
+            if !self.folder.exists() {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(100));
+        }
+        bail!("something is left in {}", self.folder.display());
+    }
+
     pub fn program(&self) -> PathBuf {
         self.folder.join("leview.exe")
     }
@@ -236,23 +280,134 @@ impl InstalledTrial {
 
 impl Drop for InstalledTrial {
     fn drop(&mut self) {
-        let uninstaller = self.folder.join("unins000.exe");
-        if uninstaller.is_file()
-            && let Err(error) = run_quietly(&uninstaller)
+        // A test may have uninstalled it.
+        if self.folder.exists()
+            && let Err(error) = self.uninstall()
         {
             eprintln!("the trial is still installed: {error:#}");
             return;
         }
-        // It goes on in a copy of itself for a moment.
-        for _ in 0..300 {
-            if !self.folder.exists() {
-                // The first image made it.
-                let _ = Sandbox::new(false).remove();
-                return;
-            }
-            sleep(Duration::from_millis(100));
+        // The first image made it.
+        let _ = Sandbox::new(false).remove();
+    }
+}
+
+/// The windows of an installer or an uninstaller of the trial. Nothing of it goes on after this value.
+pub struct Wizard {
+    first: Child,
+    /// The first one and those that it has started, which are the ones with the windows.
+    processes: Vec<u32>,
+    automation: UIAutomation,
+}
+
+impl Wizard {
+    fn open(command: &mut Command) -> anyhow::Result<Self> {
+        let automation = UIAutomation::new()?;
+        let first = command.spawn()?;
+        Ok(Self {
+            processes: vec![first.id()],
+            first,
+            automation,
+        })
+    }
+
+    /// Waits for a window that says `text`, and presses its button with one of these names. If the wizard asks something
+    /// else instead, this fails and says what.
+    pub fn answer(&mut self, text: &str, buttons: &[&str]) -> anyhow::Result<()> {
+        let pressed = poll(|| {
+            self.windows().iter().find_map(|window| {
+                let parts = self.parts_of(window)?;
+                let says = |part: &UIElement| part.get_name().is_ok_and(|name| name.contains(text));
+                parts.iter().find(|part| says(part))?;
+                let button = parts.iter().find(|part| {
+                    let is_button = part.get_control_type().ok() == Some(ControlType::Button);
+                    let is_named = |name: String| buttons.contains(&name.as_str());
+                    is_button
+                        && part.is_enabled().unwrap_or_default()
+                        && part.get_name().is_ok_and(is_named)
+                })?;
+                let button = button.get_pattern::<UIInvokePattern>().ok()?;
+                button.invoke().ok()
+            })
+        });
+        if pressed.is_none() {
+            bail!("{text:?} was not asked, but {:?}", self.said());
         }
-        eprintln!("something is left in {}", self.folder.display());
+        Ok(())
+    }
+
+    /// Waits until all of it ends.
+    pub fn wait_for_end(&mut self) -> anyhow::Result<()> {
+        let ended = poll(|| {
+            self.follow();
+            let _ = self.first.try_wait();
+            let is_over = !self.processes.iter().any(|process| is_running(*process));
+            is_over.then_some(())
+        });
+        if ended.is_none() {
+            bail!("the wizard goes on: {:?}", self.said());
+        }
+        Ok(())
+    }
+
+    /// Everything that its windows say now.
+    fn said(&mut self) -> Vec<String> {
+        let windows = self.windows();
+        let parts = windows.iter().filter_map(|window| self.parts_of(window));
+        let names = parts.flatten().filter_map(|part| part.get_name().ok());
+        names.filter(|name| !name.is_empty()).collect()
+    }
+
+    fn windows(&mut self) -> Vec<UIElement> {
+        self.follow();
+        let mut windows = Vec::new();
+        for process in &self.processes {
+            let found = (|| {
+                let process = Variant::from(i32::try_from(*process).ok()?);
+                let is_of_it = self
+                    .automation
+                    .create_property_condition(UIProperty::ProcessId, process, None)
+                    .ok()?;
+                let desktop = self.automation.get_root_element().ok()?;
+                desktop.find_all(TreeScope::Children, &is_of_it).ok()
+            })();
+            windows.extend(found.unwrap_or_default());
+        }
+        windows
+    }
+
+    fn parts_of(&self, window: &UIElement) -> Option<Vec<UIElement>> {
+        let all = self.automation.create_true_condition().ok()?;
+        window.find_all(TreeScope::Subtree, &all).ok()
+    }
+
+    /// The one that was started first may end before the others.
+    fn follow(&mut self) {
+        let mut place = 0;
+        while let Some(process) = self.processes.get(place).copied() {
+            for child in children(process).unwrap_or_default() {
+                if !self.processes.contains(&child) {
+                    self.processes.push(child);
+                }
+            }
+            place += 1;
+        }
+    }
+}
+
+impl Drop for Wizard {
+    fn drop(&mut self) {
+        self.follow();
+        for process in self
+            .processes
+            .iter()
+            .filter(|process| is_running(**process))
+        {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/PID", &process.to_string()])
+                .output();
+        }
+        let _ = self.first.wait();
     }
 }
 

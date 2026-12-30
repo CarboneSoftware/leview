@@ -1,5 +1,5 @@
 # Builds libmpv-2.dll without zvbi and LCEVCdec, and leaves it in target/libmpv. Needs Docker Desktop, running.
-# See docs/decisions/0016-own-libmpv-build.md.
+# See docs/decisions/0017-own-libmpv-build.md.
 #
 #   powershell -ExecutionPolicy Bypass -File native/libmpv/build.ps1
 

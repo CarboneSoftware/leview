@@ -23,7 +23,7 @@ use uiautomation::patterns::UIRangeValuePattern;
 const SIZE: [f64; 2] = [1000.0, 680.0];
 /// Of the corners that Windows rounds, in design pixels.
 const CORNER: f64 = 8.0;
-const SETTINGS: &str = r#"{"version":1,"volume":0,"default_app_offer_done":true,"update_check":false,"theme":"dark","language":"en"}"#;
+const SETTINGS: &str = r#"{"version":1,"background":false,"volume":0,"default_app_offer_done":true,"update_check":false,"theme":"dark","language":"en"}"#;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

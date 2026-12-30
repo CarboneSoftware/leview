@@ -16,7 +16,7 @@ Run them from the repository root. Phase 01 creates them unless another phase is
 | --- | --- |
 | Check that the tools are installed | `cargo xtask doctor` |
 | Download mpv and FFmpeg, build libheif | `cargo xtask fetch-native` (needed before building Leview) |
-| Build libmpv without zvbi and LCEVCdec, in `target/libmpv` (decision 0016) | `powershell -ExecutionPolicy Bypass -File native/libmpv/build.ps1` (needs Docker Desktop; about ten minutes) |
+| Build libmpv without zvbi and LCEVCdec, in `target/libmpv` (decision 0017) | `powershell -ExecutionPolicy Bypass -File native/libmpv/build.ps1` (needs Docker Desktop; about ten minutes) |
 | Create the sample files for tests | `cargo xtask fixtures` |
 | Run | `cargo run -p leview --release -- <file>` |
 | Format | `cargo fmt --all` |
@@ -24,7 +24,7 @@ Run them from the repository root. Phase 01 creates them unless another phase is
 | Unit, interface and integration tests | `cargo test --workspace --exclude leview-e2e` (needs the sample files) |
 | End-to-end tests | `cargo test -p leview-e2e -- --test-threads=1` |
 | Sample files and all of the above checks | `cargo xtask check` (`--no-e2e` skips the end-to-end tests) |
-| Measure speed and memory | `cargo xtask bench <scenario>`: `image`, `video`, `audio`, `browse`, `edit`, `preview`, `controls`. Opens windows |
+| Measure speed and memory | `cargo xtask bench <scenario>`: `image`, `video`, `audio`, `browse`, `edit`, `preview`, `controls`, `background`. Opens windows |
 | Compare everything with the limits of NFR-03 to NFR-06 | `cargo xtask bench all` (also builds the installer; about ten minutes) |
 | Take the pictures of the README | `cargo test -p leview-e2e --test pictures -- --ignored` (opens windows) |
 | Make the icon after changing `leview.svg` | `cargo xtask icon` |

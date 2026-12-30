@@ -350,7 +350,7 @@ fn subtitles_of_other_files_are_found_or_added() {
     film.shows("Loose VTT 3");
 }
 
-/// Decision 0016: there is no decoder for teletext, so it is not a choice. The others keep the numbers of mpv.
+/// Decision 0017: there is no decoder for teletext, so it is not a choice. The others keep the numbers of mpv.
 #[test]
 fn teletext_is_not_offered_and_the_other_subtitles_work() {
     let path = sample("tracks/teletext.ts");

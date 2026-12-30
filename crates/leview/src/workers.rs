@@ -8,8 +8,9 @@ use std::fs::File;
 use std::io::{BufReader, PipeReader, PipeWriter, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
-use std::{fmt, thread};
+use std::{fmt, mem, thread};
 
 use futures_channel::{mpsc as stream, oneshot};
 use leview_core::facts::PhotoFacts;
@@ -42,6 +43,17 @@ const HURRY: Duration = Duration::from_millis(50);
 /// How long a process that has nothing of use waits for another request. The tags of the next song may be needed
 /// in some minutes, and until then it only takes memory.
 const IDLE: Duration = Duration::from_secs(30);
+
+/// How long a spare waits before it starts its process, so that it takes nothing from the image that is being opened.
+const SPARE_PAUSE: Duration = Duration::from_secs(1);
+/// The longest wait before another process, when those of a spare keep ending.
+const LONGEST_SPARE_PAUSE: Duration = Duration::from_secs(600);
+
+/// How long a spare waits for its next process, after having started so many. Each wait is twice the one before.
+fn spare_pause(started: u32) -> Duration {
+    let times = 1_u32.checked_shl(started).unwrap_or(u32::MAX);
+    SPARE_PAUSE.saturating_mul(times).min(LONGEST_SPARE_PAUSE)
+}
 
 /// Something that arrives later, or never if nobody can give it any more.
 pub type Pending<T> = oneshot::Receiver<Result<T, Error>>;
@@ -224,6 +236,16 @@ pub struct ImageWorker {
 impl ImageWorker {
     /// Starts `program` as an image worker in that sandbox. It waits for nothing: errors come with the first request.
     pub fn start(program: PathBuf, sandbox: Sandbox) -> Self {
+        Self::supervised(program, sandbox, None)
+    }
+
+    /// The same for one that waits, for as long as it takes, for its first request. Its process starts a moment later, and
+    /// another one takes its place if it ends. If there is none when the request comes, one starts for it.
+    pub fn spare(program: PathBuf, sandbox: Sandbox) -> Self {
+        Self::supervised(program, sandbox, Some(0))
+    }
+
+    fn supervised(program: PathBuf, sandbox: Sandbox, spare: Option<u32>) -> Self {
         let (events, received) = mpsc::channel();
         let supervisor = Supervisor {
             program,
@@ -238,6 +260,7 @@ impl ImageWorker {
             last_id: 0,
             file: None,
             stamp: None,
+            spare,
         };
         // If there is no thread, every request ends without an answer, which is an error.
         let _ = thread::Builder::new()
@@ -325,6 +348,49 @@ impl Drop for ImageWorker {
     }
 }
 
+/// What waits, ready, for the next image. There is one at most.
+pub struct Spare<T = ImageWorker> {
+    make: Box<dyn Fn() -> T + Send + Sync>,
+    /// Nothing while it is not wanted.
+    kept: Mutex<Option<T>>,
+}
+
+impl<T> Spare<T> {
+    /// `make` is called while others wait, so it has to be quick.
+    pub fn new(make: impl Fn() -> T + Send + Sync + 'static) -> Self {
+        Self {
+            make: Box::new(make),
+            kept: Mutex::default(),
+        }
+    }
+
+    /// Has one from now on, or none.
+    pub fn keep(&self, is_wanted: bool) {
+        let mut kept = self.lock();
+        if !is_wanted {
+            *kept = None;
+        } else if kept.is_none() {
+            *kept = Some((self.make)());
+        }
+    }
+
+    /// Gives the one that waits, if it is wanted, and leaves another one in its place.
+    pub fn take(&self) -> Option<T> {
+        let mut kept = self.lock();
+        let kept = kept.as_mut()?;
+        Some(mem::replace(kept, (self.make)()))
+    }
+
+    #[cfg(test)]
+    pub fn is_kept(&self) -> bool {
+        self.lock().is_some()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<T>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The thread that owns the process. It answers one request at a time, in order.
 struct Supervisor {
     program: PathBuf,
@@ -344,6 +410,8 @@ struct Supervisor {
     file: Option<PathBuf>,
     /// How it was when its picture was given to whoever asked.
     stamp: Option<Stamp>,
+    /// How many processes it has started while it waits for its first request, if it is a spare.
+    spare: Option<u32>,
 }
 
 struct Prefetched {
@@ -402,7 +470,9 @@ impl<E: Into<Error>> From<E> for Failure {
 impl Supervisor {
     fn run(mut self) {
         // So that it is ready when the first request arrives. If it fails, the request tries again.
-        if let Err(error) = self.start() {
+        if self.spare.is_none()
+            && let Err(error) = self.start()
+        {
             trace::failure("worker_failed", &error);
         }
         while let Some(job) = self.next_job() {
@@ -489,6 +559,18 @@ impl Supervisor {
                     }
                     event => event.ok()?,
                 }
+            } else if let Some(started) = self.spare {
+                if self.process.is_some() {
+                    self.received.recv().ok()?
+                } else {
+                    match self.received.recv_timeout(spare_pause(started)) {
+                        Err(RecvTimeoutError::Timeout) => {
+                            self.start_spare(started);
+                            continue;
+                        }
+                        event => event.ok()?,
+                    }
+                }
             } else if self.is_idle() {
                 match self.received.recv_timeout(IDLE) {
                     Err(RecvTimeoutError::Timeout) => {
@@ -504,7 +586,11 @@ impl Supervisor {
                 self.received.recv().ok()?
             };
             match event {
-                Event::Job(job) => return Some(job),
+                Event::Job(job) => {
+                    // It is that of a window from now on.
+                    self.spare = None;
+                    return Some(job);
+                }
                 Event::Quit => return None,
                 Event::Prefetch(paths, fit) => self.like(paths, fit),
                 Event::Release { animation, slot } => self.release(animation, slot),
@@ -525,6 +611,14 @@ impl Supervisor {
                 }
                 Event::Said(..) => {}
             }
+        }
+    }
+
+    fn start_spare(&mut self, started: u32) {
+        self.spare = Some(started.saturating_add(1));
+        match self.start() {
+            Ok(process) => trace::count("spare_started", process.worker.id().into()),
+            Err(error) => trace::failure("worker_failed", &error),
         }
     }
 

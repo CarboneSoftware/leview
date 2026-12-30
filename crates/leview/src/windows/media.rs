@@ -29,7 +29,7 @@ use super::music::{MusicEvent, MusicView, Songs};
 use super::start::{drop_screen, settings_button, start_screen};
 use super::{APP_NAME, default_app, window_options};
 use crate::app::{self, FocusNext, FocusPrevious, OpenFiles, Origin, Underway};
-use crate::appearance::follow_windows;
+use crate::appearance::follow_from;
 use crate::default_app::{DefaultApp, is_everything};
 use crate::i18n::{t, t_with};
 use crate::info::rows::{Kind, Subject};
@@ -352,10 +352,7 @@ impl MediaWindow {
     }
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe_window_appearance(window, |_, window, cx| {
-            follow_windows(window.appearance(), cx);
-        })
-        .detach();
+        follow_from(window, cx);
         // While the user was somewhere else, the folder may have changed.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {

@@ -226,7 +226,7 @@ fn remove_from(classes: &Key, extension: &str, names: &BTreeSet<String>) -> io::
 }
 
 /// Nothing if the key or the value is not there.
-fn found<T>(result: windows_registry::Result<T>) -> io::Result<Option<T>> {
+pub(crate) fn found<T>(result: windows_registry::Result<T>) -> io::Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(None),

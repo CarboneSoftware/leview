@@ -146,7 +146,7 @@ impl Screen {
 
     fn start(&self, language: &str) -> (Leview, UIElement) {
         let settings = format!(
-            r#"{{"version":1,"volume":0,"default_app_offer_done":true,"update_check":false,"language":"{language}"}}"#
+            r#"{{"version":1,"background":false,"volume":0,"default_app_offer_done":true,"update_check":false,"language":"{language}"}}"#
         );
         let files: Vec<_> = self.file.map(sample).into_iter().collect();
         let leview = Leview::start_with_settings(&files, &settings).unwrap();

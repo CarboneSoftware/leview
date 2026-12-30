@@ -138,7 +138,7 @@ fn the_subtitles_beside_a_video_are_in_its_menu() {
     }
 }
 
-/// Decision 0016: teletext is not a choice, because nothing would be seen, but the panel says that the file has it.
+/// Decision 0017: teletext is not a choice, because nothing would be seen, but the panel says that the file has it.
 #[test]
 fn teletext_is_not_in_the_menu_but_the_panel_says_it() {
     let leview = Leview::start(&[fixture("tracks/teletext.ts")]).unwrap();

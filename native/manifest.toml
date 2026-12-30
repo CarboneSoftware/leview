@@ -1,5 +1,5 @@
 # Programs and libraries of others that Leview uses. FFmpeg is as its builder publishes it, and libmpv is our own
-# build of mpv, made with native/libmpv (decision 0016). `cargo xtask fetch-native` downloads them to
+# build of mpv, made with native/libmpv (decision 0017). `cargo xtask fetch-native` downloads them to
 # native/cache/, which is not in the repository, and refuses a file with another SHA-256. Changing a version
 # means changing its address and its SHA-256 here.
 #

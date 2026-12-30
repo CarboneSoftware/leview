@@ -53,7 +53,7 @@ rsign verify -p rsign2.pub -x test.minisig test.txt
 ## Once for each build of libmpv: upload it
 
 `libmpv-2.dll` is our own build of mpv, without two libraries whose licences do not go with that of Leview (decision
-[0016](decisions/0016-own-libmpv-build.md)). `native/manifest.toml` has its address on GitHub and its SHA-256. Until the file
+[0017](decisions/0017-own-libmpv-build.md)). `native/manifest.toml` has its address on GitHub and its SHA-256. Until the file
 is there, `cargo xtask fetch-native` fails on any other computer, and whoever receives Leview cannot get it. So upload it
 before the first version:
 
@@ -66,7 +66,7 @@ before the first version:
 
 Do not replace nor delete that file later: the versions of Leview that use it need it.
 
-For a new version of mpv, or another build of the same one, follow the end of decision 0016. Write the new address and SHA-256
+For a new version of mpv, or another build of the same one, follow the end of decision 0017. Write the new address and SHA-256
 in `native/manifest.toml`, run `cargo xtask fetch-native` and `cargo xtask licences`, commit the changes, and upload the file as
 another pre-release.
 
