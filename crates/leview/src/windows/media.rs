@@ -270,6 +270,7 @@ pub struct MediaWindow {
     session_reason: Option<SharedString>,
     /// What Windows knows it by. A test window has none.
     native: Option<NonZeroIsize>,
+    _closing: Subscription,
 }
 
 impl MediaWindow {
@@ -382,6 +383,7 @@ impl MediaWindow {
         })
         .detach();
         Self::guard_closing(window, cx);
+        let closing = Self::end_with_window(window, cx);
         cx.observe_self(|this, cx| this.guard_session(cx)).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -409,7 +411,39 @@ impl MediaWindow {
             updating: None,
             native: native_handle(window),
             session_reason: None,
+            _closing: closing,
         }
+    }
+
+    /// What plays ends with its window, although something still holds what the window had. In the background the program goes
+    /// on, so nobody else would end it.
+    fn end_with_window(window: &Window, cx: &mut Context<Self>) -> Subscription {
+        let (own, this) = (window.window_handle().window_id(), cx.weak_entity());
+        cx.on_window_closed(move |cx, closed| {
+            if closed != own {
+                return;
+            }
+            let this = this.clone();
+            // Nearly always there is nothing left by then.
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| {
+                    trace::event("closed_window_held");
+                    this.controls = None;
+                    // Before it ends, while it is known where it is.
+                    if let Some(player) = this.player() {
+                        player.read(cx).remember(cx);
+                    }
+                    if let Some(playback) = this.playback(cx) {
+                        playback.update(cx, |playback, _| playback.let_go());
+                    }
+                    this.prefetching = None;
+                    this.info = None;
+                    this.editing = None;
+                    this.file = None;
+                    this.images = None;
+                });
+            });
+        })
     }
 
     pub fn focus(&self) -> &FocusHandle {
