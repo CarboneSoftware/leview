@@ -10,6 +10,7 @@ use std::{fs, thread};
 use anyhow::{Context, bail};
 use leview_win::process::{children, memory};
 use leview_win::sandbox::Trial;
+use leview_win::startup::BACKGROUND_ARGUMENT;
 use leview_win::window::{Press, answer_time, main_screen, tell_pointer};
 use serde::Deserialize;
 use uiautomation::patterns::{
@@ -22,6 +23,7 @@ use uiautomation::{UIAutomation, UIElement};
 use crate::{dist, fixtures, folders, songs, videos};
 
 const RUNS: usize = 10;
+const MB: f64 = (1 << 20) as f64;
 /// Longest wait for a window, an image or the end of the video.
 const PATIENCE: Duration = Duration::from_secs(90);
 /// Time for a window to finish what it does after its image is on screen.
@@ -35,6 +37,8 @@ const MEMORY_MB: f64 = 200.0;
 const FIRST_FRAME_MS: f64 = 1500.0;
 const DROPPED_PERCENT: f64 = 0.5;
 const VIDEO_MEMORY_MB: f64 = 300.0;
+/// P2/AC-2 of the change that brought the background: what it saves, at least.
+const SAVED_MS: f64 = 100.0;
 /// P05/AC-1 and P05/AC-2.
 const FIRST_SOUND_MS: f64 = 1000.0;
 const AUDIO_MEMORY_MB: f64 = 100.0;
@@ -73,6 +77,8 @@ const LIMITS: [(&str, Scenario); 7] = [
 pub fn run(name: &str) -> anyhow::Result<()> {
     let scenario = match name {
         "all" => return all(),
+        // No requirement gives it a limit.
+        "background" => background,
         _ => {
             let known = LIMITS.into_iter().find(|(known, _)| *known == name);
             known
@@ -242,6 +248,117 @@ fn image() -> anyhow::Result<Vec<Row>> {
         "First image ever, with Leview closed"
     );
     Ok(rows)
+}
+
+/// How much sooner an image of 12 megapixels is on screen if Leview waits in the background than if it is closed, one after
+/// the other so that both find the same computer. And the memory of the one that waits.
+fn background() -> anyhow::Result<Vec<Row>> {
+    fixtures::run()?;
+    let _trial = build()?;
+    let photo = fixtures::folder().join("image/photo-12mp.jpg");
+    println!(
+        "\nThis opens and closes windows of Leview {} times, for two minutes. Do not use the computer.",
+        RUNS * 3 + 1
+    );
+    let ms = |time: u64| time as f64 / 1000.0;
+    let closed = || -> anyhow::Result<f64> {
+        let leview = Leview::start(&photo)?;
+        let time = leview.wait_for_images(1)? - leview.started;
+        thread::sleep(SETTLE);
+        Ok(ms(time))
+    };
+
+    // It makes the sandbox of the worker, which is not measured.
+    closed()?;
+    let (mut cold, mut first, mut later) = (Vec::new(), Vec::new(), Vec::new());
+    let mut waiting = [const { Vec::new() }; 3];
+    let mut resident = [const { Vec::new() }; 2];
+    let mut afterwards = Vec::new();
+    for run in 0..RUNS {
+        // Neither of the two always goes after the other.
+        if run % 2 == 0 {
+            cold.push(closed()?);
+        }
+        {
+            let leview = Leview::start_hidden()?;
+            leview.wait_for("background_started", 1)?;
+            let spare = leview.wait_for("spare_started", 1)?;
+            thread::sleep(SETTLE);
+            let workers = children(leview.first.id())?;
+            if workers.len() != 1 || spare.detail != workers[0].to_string() {
+                bail!("there are {} workers waiting", workers.len());
+            }
+            let each = [memory(leview.first.id())?, memory(workers[0])?];
+            let private = each.each_ref().map(|it| it.private as f64 / MB);
+            for (all, one) in
+                waiting
+                    .iter_mut()
+                    .zip([private[0], private[1], private[0] + private[1]])
+            {
+                all.push(one);
+            }
+            for (all, one) in resident.iter_mut().zip(&each) {
+                all.push(one.resident as f64 / MB);
+            }
+
+            // The first one since Windows started it, and one after its last window has closed.
+            for (count, times) in [&mut first, &mut later].into_iter().enumerate() {
+                let started = now_us();
+                let status = leview.command(&photo).status()?;
+                if !status.success() {
+                    bail!("the second process of Leview failed");
+                }
+                times.push(ms(leview.wait_for_images(count + 1)? - started));
+                leview.wait_for("spare_started", count + 2)?;
+                thread::sleep(SETTLE);
+                let window: UIWindowPattern =
+                    leview.window(&UIAutomation::new()?)?.get_pattern()?;
+                window.close()?;
+                thread::sleep(SETTLE);
+            }
+            if children(leview.first.id())?.len() != 1 {
+                bail!("the worker of a closed window goes on");
+            }
+            afterwards.push(leview.private_memory()?);
+        }
+        if run % 2 == 1 {
+            cold.push(closed()?);
+        }
+    }
+
+    println!("\nImage of 12 megapixels, {RUNS} runs. The disk already had the files in memory.\n");
+    let cold = report_only("Visible, with Leview closed", cold, "ms");
+    let first = report_only("Visible, the first one in the background", first, "ms");
+    let later = report_only("Visible, a later one in the background", later, "ms");
+    println!("\nWhat Leview takes while it waits without windows. Private memory:");
+    for (name, values) in ["Interface", "Spare worker", "Both"].iter().zip(waiting) {
+        report_only(name, values, "MB");
+    }
+    afterwards.sort_by(|one, other| one.whole.total_cmp(&other.whole));
+    let each = afterwards[RUNS / 2].each.clone();
+    let whole = afterwards.into_iter().map(|it| it.whole).collect();
+    report_only("Both, after closing two windows", whole, "MB");
+    println!("  {each}");
+    println!("In memory before any window, with what other processes use too:");
+    for (name, values) in ["Interface", "Spare worker"].iter().zip(resident) {
+        report_only(name, values, "MB");
+    }
+    println!();
+    let saved = |what: &str, time: f64| {
+        let saved = cold - time;
+        println!("{what:44} {saved:6.0} ms (target: at least {SAVED_MS:.0})");
+        Row {
+            needs: OWN,
+            what: what.to_owned(),
+            value: format!("{saved:.0} ms"),
+            limit: format!(">= {SAVED_MS:.0} ms"),
+            is_met: saved >= SAVED_MS,
+        }
+    };
+    Ok(vec![
+        saved("Saved by the background, first one", first),
+        saved("Saved by the background, later one", later),
+    ])
 }
 
 /// Time until the first frame of a 1080p video is on screen, and how well one of 60 frames per second plays.
@@ -728,9 +845,7 @@ struct Row {
 
 /// Prints the median, which is what counts.
 fn report(needs: &'static str, name: &str, mut values: Vec<f64>, target: f64, unit: &str) -> Row {
-    values.sort_by(f64::total_cmp);
-    let middle = values.len() / 2;
-    let median = f64::midpoint(values[(values.len() - 1) / 2], values[middle]);
+    let median = median(&mut values);
     println!(
         "{name:36} {median:6.0} {unit} (from {:.0} to {:.0}; target: less than {target:.0})",
         values[0],
@@ -743,6 +858,23 @@ fn report(needs: &'static str, name: &str, mut values: Vec<f64>, target: f64, un
         limit: format!("< {target:.0} {unit}"),
         is_met: median < target,
     }
+}
+
+/// It leaves them in order.
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    f64::midpoint(values[(values.len() - 1) / 2], values[values.len() / 2])
+}
+
+/// Prints the median of something without a target, and gives it.
+fn report_only(name: &str, mut values: Vec<f64>, unit: &str) -> f64 {
+    let median = median(&mut values);
+    println!(
+        "{name:44} {median:6.0} {unit} (from {:.0} to {:.0})",
+        values[0],
+        values[values.len() - 1]
+    );
+    median
 }
 
 /// The private memory of all the processes of a Leview.
@@ -855,6 +987,17 @@ impl Leview {
 
     fn start_with(data: &Path, file: &Path) -> anyhow::Result<Self> {
         Self::start_in(Folder::new()?, data.to_owned(), file)
+    }
+
+    /// As Windows starts it with the user, once they have asked for it. The user is not told of here, nor Windows.
+    fn start_hidden() -> anyhow::Result<Self> {
+        let folder = Folder::new()?;
+        let data = folder.0.clone();
+        fs::write(
+            data.join("settings.json"),
+            r#"{"version":1,"background":true}"#,
+        )?;
+        Self::start_in(folder, data, Path::new(BACKGROUND_ARGUMENT))
     }
 
     fn start_in(folder: Folder, data: PathBuf, file: &Path) -> anyhow::Result<Self> {
@@ -1109,7 +1252,6 @@ impl Leview {
 
     /// That of the first process and of all those that it started and that Windows says are running.
     fn private_memory(&self) -> anyhow::Result<Memory> {
-        const MB: f64 = (1 << 20) as f64;
         let first = self.first.id();
         let events = self.events();
         let mut processes = vec![first];

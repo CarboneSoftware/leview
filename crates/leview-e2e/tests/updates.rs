@@ -22,6 +22,7 @@ use common::expected;
 use leview_core::update::Version;
 use leview_e2e::updates::{Case, InstalledTrial, UpdateServer, trial_installers, trials};
 use leview_e2e::{IN_BACKGROUND, Leview, SILENT};
+use leview_win::process::{children, is_running};
 use leview_win::recycle::TrialFolder;
 use uiautomation::UIElement;
 use uiautomation::patterns::{
@@ -46,6 +47,14 @@ fn samples() -> TrialFolder {
         fs::copy(samples.join(sample), folder.path().join(name)).unwrap();
     }
     folder
+}
+
+/// Waits until a worker waits for the next image: it runs the program that the installer replaces.
+#[track_caller]
+fn wait_for_spare(leview: &Leview) {
+    leview.wait_for_event("spare_started", 1).unwrap();
+    let workers = children(leview.process()).unwrap();
+    assert!(workers.into_iter().any(is_running));
 }
 
 /// Offers the newest trial.
@@ -446,6 +455,7 @@ fn a_hidden_leview_makes_room_for_the_installer() {
     let hide = || {
         let leview = Leview::start_installed_hidden(&installed).unwrap();
         leview.wait_for_event("background_started", 1).unwrap();
+        wait_for_spare(&leview);
         leview
     };
     let mut leview = hide();
@@ -472,6 +482,7 @@ fn the_wizards_ask_only_about_the_windows_that_the_user_sees() {
     let hide = || {
         let leview = Leview::start_installed_hidden(&installed).unwrap();
         leview.wait_for_event("background_started", 1).unwrap();
+        wait_for_spare(&leview);
         leview
     };
     let mut leview = hide();
@@ -513,6 +524,7 @@ fn an_update_without_windows_comes_back_without_them() {
     let args = NO_FILES;
     let mut leview =
         Leview::start_installed_with(&installed, &args, IN_BACKGROUND, &server).unwrap();
+    wait_for_spare(&leview);
     leview.invoke("update-accept").unwrap();
     leview.find("update-notice").unwrap();
     leview.close().unwrap();

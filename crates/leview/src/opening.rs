@@ -21,7 +21,7 @@ use crate::media_worker::{MediaWorker, News, Plays};
 use crate::player::playback::Place;
 use crate::preferences::sandbox;
 use crate::viewer::image::ImageSource;
-use crate::workers::{ImageWorker, Opened, Pending, Song, recognise};
+use crate::workers::{ImageWorker, Opened, Pending, Song, Spare, recognise};
 
 /// What plays the file of a window. The tests use another one.
 pub trait Playing {
@@ -91,8 +91,24 @@ impl Global for Sources {}
 
 impl Default for Sources {
     fn default() -> Self {
-        Self(Rc::new(start))
+        Self(Rc::new(|path, stage, images| {
+            start(path, stage, images, None)
+        }))
     }
+}
+
+impl Sources {
+    /// The first image of each window is opened by the worker that waits for it, if there is one.
+    pub fn with(spare: Arc<Spare>) -> Self {
+        Self(Rc::new(move |path, stage, images| {
+            start(path, stage, images, Some(spare.clone()))
+        }))
+    }
+}
+
+/// The spare of the image workers, in the same sandbox as the others.
+pub fn spare() -> Spare {
+    Spare::new(|| ImageWorker::spare(std::env::current_exe().unwrap_or_default(), sandbox()))
 }
 
 /// Something that a disk takes its time to say. It is never waited for on the UI thread.
@@ -170,7 +186,7 @@ pub struct Back {
 impl Opening {
     /// Starts to open a file before there is a window, whose stage will have `stage` real pixels.
     pub fn early(path: PathBuf, stage: Size) -> Self {
-        let early = Some(start(path.clone(), stage, None));
+        let early = Some(start(path.clone(), stage, None, None));
         Self {
             path,
             early,
@@ -197,16 +213,26 @@ impl From<PathBuf> for Opening {
 }
 
 /// Looks at the file in a thread of its own, because its disk may be slow, and starts the worker for it.
-fn start(path: PathBuf, stage: Size, images: Option<Arc<dyn ImageSource>>) -> Pending<Source> {
+fn start(
+    path: PathBuf,
+    stage: Size,
+    images: Option<Arc<dyn ImageSource>>,
+    spare: Option<Arc<Spare>>,
+) -> Pending<Source> {
     let (sender, pending) = oneshot::channel();
     // If there is no thread, the answer never arrives, which is an error.
     let _ = thread::Builder::new()
         .name("opening".to_owned())
-        .spawn(move || sender.send(source(&path, stage, images)));
+        .spawn(move || sender.send(source(&path, stage, images, spare.as_deref())));
     pending
 }
 
-fn source(path: &Path, stage: Size, images: Option<Arc<dyn ImageSource>>) -> Result<Source, Error> {
+fn source(
+    path: &Path,
+    stage: Size,
+    images: Option<Arc<dyn ImageSource>>,
+    spare: Option<&Spare>,
+) -> Result<Source, Error> {
     let program = std::env::current_exe()?;
     let family = match recognise(path) {
         Ok(format) => format.family,
@@ -219,7 +245,10 @@ fn source(path: &Path, stage: Size, images: Option<Arc<dyn ImageSource>>) -> Res
     };
     match family {
         Family::Image => {
-            let worker = images.unwrap_or_else(|| Arc::new(ImageWorker::start(program, sandbox())));
+            let worker = images.unwrap_or_else(|| {
+                let ready = spare.and_then(Spare::take);
+                Arc::new(ready.unwrap_or_else(|| ImageWorker::start(program, sandbox())))
+            });
             let opened = worker.open(path.to_owned(), stage);
             Ok(Source::Image(worker, opened))
         }

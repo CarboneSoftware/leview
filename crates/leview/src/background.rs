@@ -12,6 +12,7 @@ use leview_win::{background, startup};
 
 use crate::app::{self, Underway};
 use crate::preferences::{Preferences, data_folder};
+use crate::workers::Spare;
 
 /// Who tells Windows whether to start Leview with the user. The tests use another one.
 #[derive(Clone)]
@@ -40,11 +41,13 @@ pub struct Background {
     has_left: bool,
     /// Later processes do not find this one, so it would be of no use without windows.
     is_unreachable: bool,
+    /// The worker that waits for the next image while the program is in the background.
+    spare: Option<Arc<Spare>>,
 }
 
 impl Global for Background {}
 
-/// Whether the program goes on without windows. Whatever is kept ready for the next file asks this.
+/// Whether the program goes on without windows. While it does, a worker waits for the next image.
 pub fn is_on(cx: &App) -> bool {
     let this = cx.global::<Background>();
     !this.has_left && !this.is_unreachable && Preferences::of(cx).background
@@ -63,14 +66,16 @@ pub fn is_wanted() -> bool {
 }
 
 /// Follows the setting, from the start of the program. `is_reachable` if later processes hand their files to this one.
-pub fn start(startup: Option<Startup>, is_reachable: bool, cx: &mut App) {
+pub fn start(startup: Option<Startup>, spare: Arc<Spare>, is_reachable: bool, cx: &mut App) {
     let this = cx.global_mut::<Background>();
     this.startup = startup;
+    this.spare = Some(spare);
     this.is_unreachable = !is_reachable;
     let (sender, mut asked) = unbounded();
     // While it is off, there is always a window that the installer can close.
     let mut sender = Some(sender);
     let mut listen = move |cx: &mut App| {
+        follow(cx);
         if is_on(cx)
             && let Some(sender) = sender.take()
         {
@@ -93,10 +98,23 @@ pub fn start(startup: Option<Startup>, is_reachable: bool, cx: &mut App) {
     .detach();
 }
 
+/// Has the spare worker, or ends it. It waits for nothing.
+fn follow(cx: &App) {
+    if let Some(spare) = &cx.global::<Background>().spare {
+        spare.keep(is_on(cx));
+    }
+}
+
+/// The program is ending, and so is what it had ready.
+pub fn end(cx: &mut App) {
+    cx.global_mut::<Background>().has_left = true;
+    follow(cx);
+}
+
 /// Somebody needs the program to end. It does if it has no windows, or when the user closes them.
 pub fn leave(cx: &mut App) {
     trace::event("background_left");
-    cx.global_mut::<Background>().has_left = true;
+    end(cx);
     app::end_without_windows(cx);
 }
 
@@ -178,10 +196,12 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
+    use leview_win::sandbox::Sandbox;
 
     use super::testing::use_fake_startup;
     use super::*;
     use crate::i18n::Language;
+    use crate::workers::ImageWorker;
 
     #[gpui::test]
     fn windows_is_told_only_what_the_user_chooses(cx: &mut TestAppContext) {
@@ -221,6 +241,46 @@ mod tests {
         cx.update(|cx| choose(false, cx));
         cx.run_until_parked();
         assert_eq!(cx.update(|cx| trouble(cx)), None);
+    }
+
+    #[gpui::test]
+    fn a_worker_waits_only_while_it_goes_on_without_windows(cx: &mut TestAppContext) {
+        // There is no such program, so no process starts.
+        let new_spare = || {
+            Arc::new(Spare::new(|| {
+                ImageWorker::spare("none.exe".into(), Sandbox::new(false))
+            }))
+        };
+        let spare = new_spare();
+        cx.update(|cx| {
+            app::init(Language::English, cx);
+            start(None, spare.clone(), true, cx);
+        });
+        assert!(!spare.is_kept());
+        let choose_now = |on: bool, cx: &mut TestAppContext| {
+            cx.update(|cx| choose(on, cx));
+            cx.run_until_parked();
+        };
+        for on in [true, false, true] {
+            choose_now(on, cx);
+            assert_eq!(spare.is_kept(), on);
+        }
+        // Another setting changes nothing, also once the installer has asked it to leave.
+        cx.update(leave);
+        assert!(!spare.is_kept());
+        cx.update(|cx| Preferences::change(cx, |settings| settings.volume = 10));
+        cx.run_until_parked();
+        assert!(!spare.is_kept());
+        choose_now(true, cx);
+        assert!(spare.is_kept());
+        cx.update(app::end);
+        assert!(!spare.is_kept());
+
+        // One that later processes do not find.
+        let unreachable = new_spare();
+        cx.update(|cx| start(None, unreachable.clone(), false, cx));
+        choose_now(true, cx);
+        assert!(!unreachable.is_kept());
     }
 
     /// One with a data folder of its own, such as those of the tests.

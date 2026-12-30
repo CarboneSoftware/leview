@@ -8,12 +8,14 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread::sleep;
 use std::time::Duration;
 
 use common::expected;
 use leview_e2e::{IN_BACKGROUND, Leview, SILENT};
-use leview_win::process::{children, is_running};
+use leview_win::process::{children, is_running, memory};
+use leview_win::sandbox::is_confined;
 use leview_win::startup::BACKGROUND_ARGUMENT;
 use leview_win::window::{ask_to_end_session, front_program};
 use uiautomation::UIElement;
@@ -74,6 +76,49 @@ fn assert_stays_without_windows(leview: &Leview) {
     sleep(REST);
     assert!(leview.is_running());
     assert_eq!(leview.window_count().unwrap(), 0);
+}
+
+/// The processes that work for it now.
+fn workers(leview: &Leview) -> Vec<u32> {
+    let workers = children(leview.process()).unwrap();
+    workers.into_iter().filter(|it| is_running(*it)).collect()
+}
+
+/// Waits until this many work for it.
+#[track_caller]
+fn wait_for_workers(leview: &Leview, count: usize) -> Vec<u32> {
+    let found = leview.wait_for(&format!("{count} workers"), || {
+        let workers = workers(leview);
+        (workers.len() == count).then_some(workers)
+    });
+    found.unwrap()
+}
+
+/// The only one that waits for the next image, without windows.
+#[track_caller]
+fn spare(leview: &Leview) -> u32 {
+    wait_for_workers(leview, 1)[0]
+}
+
+/// Opens an image as a double click does, and gives its window once it is on screen and another worker waits.
+#[track_caller]
+fn open_sample(leview: &Leview) -> UIElement {
+    let shown = leview.times_of("image_visible").unwrap().len();
+    leview.start_later(&[sample("image/sample.png")]).unwrap();
+    let window = leview.titled("sample.png - Leview").unwrap();
+    leview.wait_for_event("image_visible", shown + 1).unwrap();
+    wait_for_workers(leview, 2);
+    window
+}
+
+fn end(process: u32) {
+    // Windows lists it before it has finished to start it, and one that ends then is started again at once.
+    sleep(Duration::from_millis(300));
+    let ended = Command::new("taskkill")
+        .args(["/F", "/PID", &process.to_string()])
+        .output()
+        .unwrap();
+    assert!(ended.status.success());
 }
 
 #[track_caller]
@@ -200,4 +245,115 @@ fn without_windows_it_ends_when_it_is_asked_to() {
     assert_eq!(leview.window_count().unwrap(), 1);
     leview.close().unwrap();
     assert!(leview.wait_for_exit().unwrap().success());
+}
+
+/// P2/AC-1.
+#[test]
+fn one_worker_waits_for_the_next_image_only_in_the_background() {
+    let leview = Leview::start(&NO_ARGS).unwrap();
+    sleep(REST);
+    assert!(workers(&leview).is_empty());
+    let (_settings, switch) = open_settings(&leview);
+    switch.toggle().unwrap();
+    let waiting = spare(&leview);
+    assert!(is_confined(waiting).unwrap());
+    sleep(REST);
+    assert_eq!(workers(&leview), [waiting]);
+    switch.toggle().unwrap();
+    wait_for_workers(&leview, 0);
+    sleep(REST);
+    assert!(workers(&leview).is_empty());
+
+    // The one that waited opens the image, and another one waits after it.
+    let mut leview = Leview::start_hidden(IN_BACKGROUND).unwrap();
+    let waiting = spare(&leview);
+    let window = open_sample(&leview);
+    let both = workers(&leview);
+    assert!(both.contains(&waiting));
+    assert!(both.iter().all(|worker| is_confined(*worker).unwrap()));
+    close(&window);
+    let next = spare(&leview);
+    assert_ne!(next, waiting);
+
+    // The installer needs the program, and both run it.
+    leview.leave_background().unwrap();
+    assert!(leview.wait_for_exit().unwrap().success());
+    leview
+        .wait_for("the end of the worker", || {
+            (!is_running(next)).then_some(())
+        })
+        .unwrap();
+}
+
+/// P2/AC-3: with its end noticed, and without time for that.
+#[test]
+fn an_image_opens_although_the_worker_that_waited_has_ended() {
+    let leview = Leview::start_hidden(IN_BACKGROUND).unwrap();
+    end(spare(&leview));
+    close(&open_sample(&leview));
+    end(spare(&leview));
+    wait_for_workers(&leview, 0);
+    // Another one takes its place, without an image.
+    spare(&leview);
+    close(&open_sample(&leview));
+    spare(&leview);
+}
+
+/// P2/AC-3: again and again, each time right before the image.
+#[test]
+fn images_open_although_every_worker_that_waits_crashes() {
+    let leview = Leview::start_hidden(IN_BACKGROUND).unwrap();
+    for _ in 0..5 {
+        end(spare(&leview));
+        close(&open_sample(&leview));
+    }
+    spare(&leview);
+    assert_eq!(leview.window_count().unwrap(), 0);
+}
+
+/// P2/AC-1: turned off while the process of the worker is about to start, starting or just started.
+#[test]
+fn no_worker_is_left_when_it_is_turned_off_at_once() {
+    let leview = Leview::start(&NO_ARGS).unwrap();
+    let (_settings, switch) = open_settings(&leview);
+    let turn = |on: ToggleState| {
+        switch.toggle().unwrap();
+        // It is drawn before it is pressed again, or both presses would ask for the same.
+        let turned = leview.wait_for(&format!("the switch {on:?}"), || {
+            (switch.get_toggle_state().ok()? == on).then_some(())
+        });
+        turned.unwrap();
+    };
+    for wait in [0, 800, 900, 950, 1000, 1050, 1100, 1200] {
+        turn(ToggleState::On);
+        sleep(Duration::from_millis(wait));
+        turn(ToggleState::Off);
+        sleep(REST);
+        assert!(workers(&leview).is_empty(), "after {wait} ms");
+    }
+}
+
+/// P2/AC-4.
+#[test]
+fn twenty_images_leave_nothing_behind() {
+    let leview = Leview::start_hidden(IN_BACKGROUND).unwrap();
+    spare(&leview);
+    let mut private = Vec::new();
+    for _ in 0..20 {
+        close(&open_sample(&leview));
+        spare(&leview);
+        private.push(memory(leview.process()).unwrap().private >> 10);
+    }
+    sleep(REST);
+    assert_eq!(workers(&leview).len(), 1);
+    assert_eq!(leview.window_count().unwrap(), 0);
+    println!("KB of the interface after each image: {private:?}");
+    let middle = |part: &[usize]| {
+        let mut part = part.to_vec();
+        part.sort_unstable();
+        part[part.len() / 2]
+    };
+    // The first ones fill what is kept for the next windows.
+    let (before, after) = (middle(&private[5..10]), middle(&private[15..]));
+    assert!(after < before + 4096, "{private:?}");
 }

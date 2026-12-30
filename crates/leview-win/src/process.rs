@@ -660,6 +660,8 @@ pub struct Memory {
     pub private: usize,
     /// The largest that `private` has been.
     pub peak: usize,
+    /// What it has in memory now, with what other processes use too, such as the program itself.
+    pub resident: usize,
 }
 
 /// Whether a process goes on. One that has ended can still be opened while another program, such as the sound
@@ -689,6 +691,7 @@ pub fn memory(process: u32) -> io::Result<Memory> {
         Ok(Memory {
             private: counters.PrivateUsage,
             peak: counters.PeakPagefileUsage,
+            resident: counters.WorkingSetSize,
         })
     }
 }
@@ -710,7 +713,7 @@ mod tests {
     #[test]
     fn the_memory_of_a_process_is_known() {
         let memory = memory(std::process::id()).unwrap();
-        assert!(memory.private > 0 && memory.peak >= memory.private / 2);
+        assert!(memory.private > 0 && memory.resident > 0 && memory.peak >= memory.private / 2);
     }
 
     #[test]

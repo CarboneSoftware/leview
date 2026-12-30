@@ -83,7 +83,7 @@ requests), `ui/` (tokens, icons, components, text input), `windows/` (`media`, `
 | Checks and releases | Local commands; no GitHub Actions | 0011 |
 | Installer | Inno Setup 6, per user, Spanish and English | 0012 |
 | Updates | GitHub Releases, verified with a minisign signature | 0013 |
-| Background | Off by default. `Run` entry of the user and a process without windows | 0016 |
+| Background | Off by default. `Run` entry of the user, a process without windows and a spare image worker | 0016 |
 | End-to-end tests | UI Automation from Rust | 0014 |
 | Texts | Fluent files, `es` and `en` | — |
 
@@ -233,8 +233,9 @@ size. It computes every length itself and rejects a reply that does not fit. It 
 using them. Pixels are BGRA, 8 bits per channel, sRGB, straight alpha, rows without padding.
 
 **Image worker**, one per media window; a music window starts one to read tags and covers, and ends it
-after 30 s without requests. The UI process opens the file read-only, sharing read, write and
-delete, and passes the handle; the worker never receives a path.
+after 30 s without requests. In the background, one more waits for the next image (`workers::Spare`, 0016).
+The UI process opens the file read-only, sharing read, write and delete, and passes the handle; the worker
+never receives a path.
 
 | Command | Fields | Reply |
 | --- | --- | --- |
@@ -392,8 +393,8 @@ AIFF stay lossless. Tags and cover are kept.
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so nothing survives the UI process (NFR-07). GPUI has
   `QuitMode::Explicit`: `app::end_without_windows` ends the program after its last window, once no file is on
   its way to it. Nothing stays nor starts with Windows unless the user turns on `background` (0016). Then the
-  process goes on without windows and keeps its COM object; `background::is_on` says so to whatever is kept
-  ready. The installer ends it through a hidden window of the class `LeviewBackground`.
+  process goes on without windows, keeps its COM object and has a spare image worker while
+  `background::is_on`. The installer ends it through a hidden window of the class `LeviewBackground`.
 - **Logging and measurement.** No log by default. `LEVIEW_TRACE=<file>` writes one JSON line per event:
   `{"t_us", "process", "event", …}`. Events used by `xtask bench`: `process_start`, `window_visible`,
   `image_visible`, `video_first_frame`, `audio_started`, `input`, `response`. Nothing is ever sent.

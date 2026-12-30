@@ -20,9 +20,9 @@ libmpv (zvbi and LCEVCdec) and for the public key of the updates: see [releasing
 ## Architecture at a glance
 
 - One UI process owns every window and never parses a user's file.
-- Files are read by separate processes: an image worker per media window (sandboxed), a media worker per
-  player window (libmpv), an export worker per image save, a process for each print, and FFmpeg for video
-  and audio cuts.
+- Files are read by separate processes: an image worker per media window (sandboxed; in the background,
+  one more waits for the next image), a media worker per player window (libmpv), an export worker per image
+  save, a process for each print, and FFmpeg for video and audio cuts.
 - Messages are JSON lines over pipes; pixels go through shared memory.
 - mpv draws the video on a child window. GPUI draws the controls above it, which needs one changed line
   in a vendored crate.

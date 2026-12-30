@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
@@ -27,7 +28,7 @@ use crate::history::VideoHistory;
 use crate::i18n::{Language, Texts};
 use crate::info::source::InfoTools;
 use crate::numbers::Numbers;
-use crate::opening::{FolderSource, MusicTools, Opening, Sources};
+use crate::opening::{self, FolderSource, MusicTools, Opening, Sources};
 use crate::player::media_controls::ControlTools;
 use crate::player::{self, Pointer};
 use crate::preferences::{IS_TRIAL, Preferences, Reading, own_folder};
@@ -143,7 +144,9 @@ pub fn start(start: Start, cx: &mut App) {
     settings.apply(cx);
     // Only the Leview of the user starts with Windows.
     let startup = own_folder().is_none().then(Startup::windows);
-    background::start(startup, handed.is_some(), cx);
+    let spare = Arc::new(opening::spare());
+    cx.set_global(Sources::with(spare.clone()));
+    background::start(startup, spare, handed.is_some(), cx);
     accents.follow(cx);
     Numbers::start(cx);
     cx.set_global(pointer);
@@ -255,6 +258,7 @@ fn end_when_idle(cx: &mut App) -> bool {
 
 /// Ends the program with everything in it.
 pub fn end(cx: &mut App) {
+    background::end(cx);
     cx.set_global(Ending);
     cx.quit();
 }
