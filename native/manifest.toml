@@ -1,14 +1,15 @@
-# Programs and libraries of others that Leview uses as they are published. `cargo xtask fetch-native`
-# downloads them to native/cache/, which is not in the repository, and refuses a file with another
-# SHA-256. Changing a version means changing its address and its SHA-256 here.
+# Programs and libraries of others that Leview uses. FFmpeg is as its builder publishes it, and libmpv is our own
+# build of mpv, made with native/libmpv (decision 0017). `cargo xtask fetch-native` downloads them to
+# native/cache/, which is not in the repository, and refuses a file with another SHA-256. Changing a version
+# means changing its address and its SHA-256 here.
 #
 # "installed" are the files that go beside leview.exe. "library" are those that are built and go inside it.
 # "texts" are what native/licences has of it besides its licence.
 
 [[archive]]
 name = "libmpv 0.42.0"
-url = "https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-gpl.zip"
-sha256 = "b99e0d183024ae479d1b36a93fa262c0297dfb025b99715b98da377ffb6c2913"
+url = "https://github.com/CarboneSoftware/leview/releases/download/libmpv-0.42.0-leview.1/libmpv-0.42.0-leview.1-x86_64.zip"
+sha256 = "daa899f8a09153ca231ec8a990cf67905682f0d58fe722fdde03ba96c35d5803"
 licence = "GPL-3.0-or-later"
 texts = ["libraries/mpv-Copyright.txt", "libraries/FFmpeg-LICENSE.txt"]
 folder = "mpv"

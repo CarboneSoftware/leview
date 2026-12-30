@@ -1,21 +1,76 @@
+<div align="center">
+
+<img src="crates/leview/assets/icon/leview.svg" width="88" height="88" alt="">
+
 # Leview
 
-A free Windows 11 application that opens images, videos and music without extra codecs, and does the edits people
-use most: crop, rotate, draw, write and trim. It opens files: it does not index them. It stays ready in the
-background, and you can turn that off.
+**Images, videos and music in one fast application for Windows 11.**<br>
+No extra codecs, no accounts, no ads. Free and open source.
 
-Made by Servaltek.
+<a href="https://github.com/CarboneSoftware/leview/releases/download/v1.0.0/Leview-1.0.0-setup.exe"><img src="pictures/download.svg" width="300" height="60" alt="Download Leview for Windows 11"></a>
 
-![Leview with a picture of some hills at sunset](pictures/image.png)
+Version 1.0.0 · 117 MB · 64 bits (x64) · No administrator needed<br>
+[What is new](CHANGELOG.md) · [All versions](https://github.com/CarboneSoftware/leview/releases) · [If Windows shows a warning](#the-warning-of-windows)
 
-| Editing an image | Playing a video | Playing music |
-| --- | --- | --- |
-| ![The crop tool over a picture](pictures/edit.png) | ![A paused video with its controls](pictures/video.png) | ![A song with its cover and its queue](pictures/music.png) |
+<img src="pictures/image.png" width="860" alt="Leview with a picture of some hills at sunset">
 
-## State
+</div>
 
-Version 1.0.0 is ready, but it is not published yet: there is nothing to download. Until then, you can
-[build it](#build). [`CHANGELOG.md`](CHANGELOG.md) says what it has.
+## Faster and lighter than Photos
+
+A photo of 12 megapixels, opened in the same way in Leview and in Microsoft Photos, the viewer that comes with Windows 11:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/compared-dark.svg">
+  <img src="pictures/compared-light.svg" width="880" alt="Bars that compare Leview with Microsoft Photos. The numbers are in the table below.">
+</picture>
+
+| | Leview | Photos | Leview needs |
+| --- | ---: | ---: | ---: |
+| On screen, with the app closed | **534 ms** | 701 ms | 24 % less |
+| On screen, with the app waiting | **371 ms** | 445 ms | 17 % less |
+| Memory with the photo open | **199 MB** | 292 MB | 32 % less |
+| Memory without a window | **58 MB** | 101 MB | 43 % less |
+
+<sub>Medians of 10 runs on one computer (Ryzen 7 5700G, RTX 3060, 4K screen), so yours will give other numbers. Leview waits in the
+background from the moment that Windows starts, unless you turn it off. Photos only stays after you have used it.
+[How it was measured, and how to repeat it](docs/benchmarks/README.md).</sub>
+
+## A look
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="pictures/edit.png" alt="The crop tool over a picture">
+      <br><b>Edit your images</b><br>Crop, turn, adjust, draw, write and pixelate.
+    </td>
+    <td width="50%" valign="top">
+      <img src="pictures/video.png" alt="A paused video with its controls">
+      <br><b>Watch your videos</b><br>Subtitles, sound tracks, speed, and pictures over the timeline.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="pictures/trim.png" alt="A part of a video chosen on its timeline">
+      <br><b>Trim a video in seconds</b><br>A quick cut keeps the quality. An exact one starts where you say.
+    </td>
+    <td width="50%" valign="top">
+      <img src="pictures/music.png" alt="A song with its cover and its queue">
+      <br><b>Listen to your music</b><br>A queue with covers, shuffle and repeat.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="pictures/adjust.png" alt="The colours of a picture being adjusted, in the light theme">
+      <br><b>Light or dark</b><br>It follows Windows, or you choose. In Spanish and English.
+    </td>
+    <td width="50%" valign="middle">
+      <b>And private</b><br>
+      Leview collects nothing and has no accounts. It connects to the internet by itself for one thing: to ask GitHub, once a
+      day, if there is a new version. You can turn that off.
+    </td>
+  </tr>
+</table>
 
 ## What it does
 
@@ -30,9 +85,6 @@ Version 1.0.0 is ready, but it is not published yet: there is nothing to downloa
 - **Windows.** Light and dark themes, an accent colour, the media keys, and Spanish and English. It works with the keyboard
   alone. Screen readers find the name of each control, but do not read notices and errors aloud yet, nor say whether
   *Fit to window* is on.
-
-Leview has no accounts and collects nothing. It connects to the internet by itself for one thing: to ask GitHub, once a day,
-if there is a new version. You can turn that off in its settings.
 
 ## Formats
 
@@ -57,11 +109,12 @@ edited.
 
 ## Install
 
-There is no installer to download yet. When there is, it will be on the
-[releases page](https://github.com/CarboneSoftware/leview/releases), and it will work like this. The one that you build
-yourself works in the same way.
+1. **[Download the installer](https://github.com/CarboneSoftware/leview/releases/download/v1.0.0/Leview-1.0.0-setup.exe)** and open it.
+2. If Windows shows a warning, read [what it means](#the-warning-of-windows).
+3. Choose Leview to [open your files](#opening-your-files-with-leview).
 
-It needs Windows 11 of 64 bits (x64). It is installed only for your user, so it does not ask for an administrator.
+It needs Windows 11 of 64 bits (x64). It is installed only for your user, so it does not ask for an administrator. Later
+versions are installed from its own window.
 
 ### The warning of Windows
 
@@ -133,6 +186,8 @@ cargo xtask dist                   # leaves it in target/dist
 The end-to-end tests open windows of Leview and can move the pointer. Do not use the computer while they run.
 
 ## Licence
+
+Made by Servaltek.
 
 [GPL-3.0-or-later](LICENSE). © 2026 Servaltek.
 

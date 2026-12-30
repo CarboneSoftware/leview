@@ -350,6 +350,71 @@ fn subtitles_of_other_files_are_found_or_added() {
     film.shows("Loose VTT 3");
 }
 
+/// Decision 0017: there is no decoder for teletext, so it is not a choice. The others keep the numbers of mpv.
+#[test]
+fn teletext_is_not_offered_and_the_other_subtitles_work() {
+    let path = sample("tracks/teletext.ts");
+    // By itself mpv chooses none, and also if it prefers the language of the teletext, it ends without it.
+    for more in [("ao", "null"), ("slang", "eng")] {
+        let mpv = mpv(&[("ao", "null"), more]);
+        let mut film = Trial::open(&mpv, &path);
+        assert_eq!(
+            mpv.text("track-list/2/codec").as_deref(),
+            Some("dvb_teletext"),
+            "the sample has no teletext"
+        );
+        let known: Vec<_> = film.player.file.as_ref().unwrap().tracks.iter().collect();
+        let known: Vec<_> = known.iter().map(|one| (one.kind, one.id)).collect();
+        let expected = [
+            (TrackKind::Video, 1),
+            (TrackKind::Audio, 1),
+            (TrackKind::Subtitle, 2),
+        ];
+        assert_eq!(known, expected, "{more:?}");
+        assert_eq!(film.selected(TrackKind::Subtitle), None, "{more:?}");
+        assert_eq!(mpv.text("sid").as_deref(), Some("no"), "{more:?}");
+        assert!(!film.said().contains("teletext"));
+
+        // The white box of the other one is there in the even seconds.
+        film.stay_at(4);
+        film.obey(MediaCommand::SubtitleTrack { track: Some(2) })
+            .unwrap();
+        film.until("it is not told", |_, file| {
+            file.tracks
+                .iter()
+                .any(|track| track.id == 2 && track.selected)
+        });
+        assert_eq!(mpv.integer("sid"), Some(2));
+        film.until("it is not shown", |mpv, _| {
+            mpv.number("sub-start").is_some()
+        });
+        film.obey(MediaCommand::SubtitleDelay { ms: 500 }).unwrap();
+        film.until("it does not move", |mpv, _| {
+            mpv.number("sub-delay") == Some(0.5)
+        });
+        film.obey(MediaCommand::SubtitleTrack { track: None })
+            .unwrap();
+        film.until("it does not go away", |_, file| {
+            !file
+                .tracks
+                .iter()
+                .any(|track| track.id == 2 && track.selected)
+        });
+    }
+}
+
+/// The picture and the sound of a film whose only subtitles are teletext.
+#[test]
+fn a_film_with_only_teletext_plays_to_its_end_without_subtitles() {
+    let mpv = mpv(&[("ao", "null")]);
+    let mut film = Trial::open(&mpv, &sample("tracks/only-teletext.ts"));
+    assert!(film.tracks(TrackKind::Subtitle).is_empty());
+    film.until_said(r#""ended":true"#, 1);
+    let said = film.said();
+    assert!(!said.contains(r#""event":"stopped""#), "{said}");
+    assert!(!said.contains("teletext"), "{said}");
+}
+
 /// Subtitles that name a font, a picture, a sound and a program in `address`, in every way that their formats have.
 fn linked(address: &str) -> [(&'static str, String); 4] {
     let events = |marked: &str| {

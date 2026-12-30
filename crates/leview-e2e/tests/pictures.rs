@@ -97,7 +97,11 @@ fn take(leview: &Leview, name: &str) {
 }
 
 fn open(path: &Path) -> Leview {
-    let leview = Leview::start_with_settings(&[path], SETTINGS).unwrap();
+    open_with(path, SETTINGS)
+}
+
+fn open_with(path: &Path, settings: &str) -> Leview {
+    let leview = Leview::start_with_settings(&[path], settings).unwrap();
     leview.resize(SIZE[0], SIZE[1]).unwrap();
     leview
 }
@@ -137,6 +141,16 @@ fn the_readme_has_pictures() {
     take(&leview, "edit.png");
     drop(leview);
 
+    let light = SETTINGS.replace("dark", "light");
+    let leview = open_with(&path("Coast.jpg"), &light);
+    leview.find("zoom-level").unwrap();
+    leview.press("e").unwrap();
+    leview.toggle("tool-adjust").unwrap();
+    set(&leview, "adjust-brightness", 12.0);
+    set(&leview, "adjust-saturation", 30.0);
+    take(&leview, "adjust.png");
+    drop(leview);
+
     // A slow walk over the hills.
     let film = path("Sunset.mp4");
     let made = Command::new(root().join("target/release/ffmpeg.exe"))
@@ -157,6 +171,10 @@ fn the_readme_has_pictures() {
     let leview = open(&film);
     stop_at(&leview, 34.0);
     take(&leview, "video.png");
+    leview.press("e").unwrap();
+    set(&leview, "trim-start", 18.0);
+    set(&leview, "trim-end", 61.0);
+    take(&leview, "trim.png");
     drop(leview);
 
     // The songs of the samples, with a cover that is nicer to see than their test card.

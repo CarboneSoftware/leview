@@ -2,7 +2,7 @@
 
 What changes in each version of Leview, the newest one first.
 
-## 1.0.0 — not published yet
+## 1.0.0 — 2026-12-30
 
 The first version.
 
@@ -28,4 +28,7 @@ The first version.
   - A film of two hours takes from 249 to 273 MB, and up to 339 MB while the pictures over its timeline are on screen.
 - Screen readers find the name of each control, but do not read notices and errors aloud yet, and *Fit to window* does not
   say its state.
+- Teletext subtitles, which some recordings of television have, are not shown. The other subtitles of the file are, and cutting
+  the video as a `.ts` keeps the teletext.
+- Videos with an LCEVC enhancement layer play without it, with the detail of their base picture.
 - Songs have no full screen, and copies saved as MKA are shown without the details of the song.

@@ -138,6 +138,63 @@ fn the_subtitles_beside_a_video_are_in_its_menu() {
     }
 }
 
+/// Decision 0017: teletext is not a choice, because nothing would be seen, but the panel says that the file has it.
+#[test]
+fn teletext_is_not_in_the_menu_but_the_panel_says_it() {
+    let leview = Leview::start(&[fixture("tracks/teletext.ts")]).unwrap();
+    let window = leview.window().unwrap();
+    leview.find("elapsed").unwrap();
+    leview.resize(1_100.0, 1_000.0).unwrap();
+    open(&leview, "tracks");
+    leview.find("subtitle-2").unwrap();
+    let parts = leview.parts_of_window(&window).unwrap();
+    let has = |id: &str| {
+        parts
+            .iter()
+            .any(|part| part.get_automation_id().is_ok_and(|other| other == id))
+    };
+    assert!(has("subtitle-2") && !has("subtitle-1"));
+    leview.press("{esc}").unwrap();
+
+    choose(&leview, "tracks", "subtitle-2");
+    leview
+        .wait_for("the other subtitles", || {
+            (letters(&leview) > 50).then_some(())
+        })
+        .unwrap();
+    choose(&leview, "tracks", "subtitle-none");
+    leview
+        .wait_for("no subtitles", || (letters(&leview) == 0).then_some(()))
+        .unwrap();
+    leview.press("i").unwrap();
+    for (id, format) in [
+        ("info-subtitles-1", "Teletext"),
+        ("info-subtitles-2", "DVB"),
+    ] {
+        leview
+            .wait_for(&format!("{id} with {format}"), || {
+                let said = leview.find(id).ok()?.get_name().ok()?;
+                said.ends_with(&format!(": {format}")).then_some(())
+            })
+            .unwrap();
+    }
+    let before = elapsed(&leview, &window);
+    leview
+        .wait_for("the video goes on", || {
+            (elapsed(&leview, &window) > before).then_some(())
+        })
+        .unwrap();
+    drop(leview);
+
+    let leview = Leview::start(&[fixture("tracks/only-teletext.ts")]).unwrap();
+    let window = leview.window().unwrap();
+    leview
+        .wait_for("the video with only teletext", || {
+            (elapsed(&leview, &window) >= 2).then_some(())
+        })
+        .unwrap();
+}
+
 /// FR-26/AC-1 and AC-2.
 #[test]
 fn a_faster_video_goes_faster_and_another_window_does_not() {

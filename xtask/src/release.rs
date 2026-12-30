@@ -328,6 +328,20 @@ mod tests {
     }
 
     #[test]
+    fn the_button_of_the_readme_downloads_this_version() {
+        let readme = fs::read_to_string(crate::root().join("README.md")).unwrap();
+        let this = version(dist::VERSION);
+        let address = format!(
+            "https://github.com/{REPOSITORY}/releases/download/{}/{}",
+            this.tag(),
+            this.installer()
+        );
+        assert!(readme.contains(&address), "{address}");
+        let downloads = readme.matches("/releases/download/").count();
+        assert_eq!(downloads, readme.matches(&address).count(), "another one");
+    }
+
+    #[test]
     fn another_version_is_a_problem() {
         let has = |text: &str| {
             let problems = problems(version(text), true).unwrap();

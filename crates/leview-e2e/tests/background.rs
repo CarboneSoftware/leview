@@ -19,7 +19,7 @@ use leview_win::sandbox::is_confined;
 use leview_win::startup::BACKGROUND_ARGUMENT;
 use leview_win::window::{ask_to_end_session, front_program};
 use uiautomation::UIElement;
-use uiautomation::patterns::{UITogglePattern, UIWindowPattern};
+use uiautomation::patterns::{UIInvokePattern, UITogglePattern, UIWindowPattern};
 use uiautomation::types::ToggleState;
 
 const NO_ARGS: [&str; 0] = [];
@@ -360,4 +360,36 @@ fn twenty_images_leave_nothing_behind() {
     // The first ones fill what is kept for the next windows.
     let (before, after) = (middle(&private[5..10]), middle(&private[15..]));
     assert!(after < before + 4096, "{private:?}");
+}
+
+/// What plays ends with its window, however it was: nothing goes on where nobody sees it.
+#[test]
+fn a_video_and_a_song_end_with_their_windows() {
+    let leview = Leview::start_hidden(IN_BACKGROUND).unwrap();
+    let waiting = spare(&leview);
+    for (file, is_paused) in [
+        ("tracks/film.mp4", false),
+        ("tracks/film.mp4", true),
+        ("bench/song/Marea baja.mp3", false),
+        ("bench/song/Marea baja.mp3", true),
+    ] {
+        let path = sample(file);
+        leview.start_later(&[&path]).unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let window = leview.titled(&format!("{name} - Leview")).unwrap();
+        let play = leview.find_in(&window, "play").unwrap();
+        sleep(REST);
+        if is_paused {
+            let play = play.get_pattern::<UIInvokePattern>().unwrap();
+            play.invoke().unwrap();
+            sleep(REST);
+        }
+        close(&window);
+        assert_stays_without_windows(&leview);
+        assert_eq!(
+            wait_for_workers(&leview, 1),
+            [waiting],
+            "{name}, {is_paused}"
+        );
+    }
 }

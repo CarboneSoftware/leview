@@ -311,6 +311,55 @@ fn every_track_that_was_promised_is_there() {
     }
 }
 
+/// Decision 0017: the player has no decoder for teletext, but a cut only copies it.
+#[test]
+fn a_cut_keeps_the_teletext_of_television() {
+    let folder = Folder::new();
+    let film = target().join("fixtures/tracks/teletext.ts");
+    let pages = |path: &Path| {
+        let output = Command::new(tool(PROBE))
+            .args(["-v", "error", "-select_streams", "s:0"])
+            .args(["-show_entries", "packet=data_hash", "-show_data_hash"])
+            .args(["md5", "-print_format", "csv=print_section=0"])
+            .arg(path)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        text.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let all = pages(&film);
+    assert_eq!(all.len(), 20);
+    for way in [Cut::Quick, Cut::Exact] {
+        let mut edit = VideoEdit::new(20_000);
+        edit.set_start(5_200);
+        edit.set_end(12_000);
+        edit.cut = way;
+        let (path, plan) = save(&folder, &film, &edit);
+        assert_eq!(plan.extension, "ts");
+        let said = said(&path);
+        let streams = said["streams"].as_array().unwrap();
+        let of = |stream: &Value| {
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+            (
+                text(&stream["codec_name"]),
+                text(&stream["tags"]["language"]),
+            )
+        };
+        let expected = [
+            ("h264", ""),
+            ("aac", "eng"),
+            ("dvb_teletext", "eng"),
+            ("dvb_subtitle", "spa"),
+        ];
+        let expected = expected.map(|(codec, language)| (codec.to_owned(), language.to_owned()));
+        assert_eq!(streams.iter().map(of).collect::<Vec<_>>(), expected);
+        // The pages are the same bytes, one each second.
+        let kept = pages(&path);
+        assert!((6..=8).contains(&kept.len()), "{way:?}: {}", kept.len());
+        assert!(all.windows(kept.len()).any(|some| some == kept), "{way:?}");
+    }
+}
+
 /// The bytes of a track, without what the container says of it.
 fn streams_of(path: &Path, map: &str) -> String {
     let hash = run(&[

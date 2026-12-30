@@ -312,6 +312,48 @@ fn what_does_not_play_any_more_goes_away(cx: &mut TestAppContext) {
     assert!(controls[0].press.is_closed());
 }
 
+/// In the background the program goes on after its last window, and then nobody would end what is left.
+#[gpui::test]
+fn what_plays_ends_with_its_window_although_something_holds_it(cx: &mut TestAppContext) {
+    for (name, is_video) in [("a.mp4", true), ("1.mp3", false)] {
+        let trial = start(&[name], cx);
+        let mut window = trial.open(name, cx);
+        trial.plays(1, is_video, cx);
+        let held = window.windows()[0].downcast::<MediaWindow>().unwrap();
+        let held = held.entity(&window).unwrap();
+        let playback = held.read_with(&window, |media, cx| media.playback(cx).unwrap());
+
+        window.update(|window, _| window.remove_window());
+        drop(window);
+        cx.run_until_parked();
+        let players = trial.fakes.players.borrow();
+        assert!(players[0].news.is_closed(), "{name} goes on");
+        let controls = trial.controls.borrow();
+        assert_eq!(
+            Rc::strong_count(&controls[0].told),
+            1,
+            "Windows shows {name}"
+        );
+        assert!(!playback.read_with(cx, |playback, _| playback.has_worker()));
+    }
+}
+
+/// That of another window goes on.
+#[gpui::test]
+fn what_plays_goes_on_when_another_window_closes(cx: &mut TestAppContext) {
+    let trial = start(&["a.mp4", "b.mp4"], cx);
+    let _window = trial.open("a.mp4", cx);
+    trial.plays(1, true, cx);
+    let mut other = trial.open("b.mp4", cx);
+    trial.plays(1, true, cx);
+    other.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    let players = trial.fakes.players.borrow();
+    assert!(!players[0].news.is_closed());
+    assert!(players[1].news.is_closed());
+    assert!(trial.told(0).unwrap().is_playing);
+}
+
 #[gpui::test]
 fn a_song_whose_worker_ends_gives_way_to_the_next_one(cx: &mut TestAppContext) {
     let trial = start(&["1.mp3", "2.mp3"], cx);
