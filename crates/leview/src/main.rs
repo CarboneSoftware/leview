@@ -5,6 +5,7 @@ mod activation;
 mod app;
 mod appearance;
 mod assets;
+mod background;
 mod default_app;
 mod editor;
 mod file_actions;
@@ -38,9 +39,10 @@ use leview_core::reopen::{self, Reopened};
 use leview_core::{Error, trace};
 use leview_media::Plays;
 use leview_win::activation::EMBEDDING_ARGUMENT;
-use leview_win::instance::{self, Instance};
+use leview_win::instance::{self, First, Instance};
 use leview_win::process::{self, WORKER_ARGUMENT};
 use leview_win::sandbox::Sandbox;
+use leview_win::startup::{self, BACKGROUND_ARGUMENT};
 use leview_win::window::main_screen;
 use leview_win::{identity, locale, registration};
 
@@ -72,6 +74,7 @@ fn main() -> anyhow::Result<()> {
         [only] if only == UNREGISTER_ARGUMENT => unregister(),
         [only] if only.eq_ignore_ascii_case(EMBEDDING_ARGUMENT) => embedded(),
         [only] if only == AFTER_UPDATE_ARGUMENT => show_again(),
+        [only] if only == BACKGROUND_ARGUMENT => stay_hidden(None),
         _ => show(args.into_iter().map(PathBuf::from).collect(), None, None),
     };
     trace::flush();
@@ -136,7 +139,7 @@ fn media_library() -> io::Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name(leview_media::LIBRARY))
 }
 
-/// Tells Windows what Leview opens, and lets the workers of the images run this program. That permission goes away with the
+/// Tells Windows what Leview opens and to start it with the user, and lets the workers of the images run this program. That permission goes away with the
 /// file that an update replaces, and without it the first image would take longer.
 fn register() -> anyhow::Result<()> {
     if let Err(error) = sandbox().prepare(&env::current_exe()?) {
@@ -145,13 +148,23 @@ fn register() -> anyhow::Result<()> {
     let texts = Texts::new(Language::for_windows(&locale::display_languages()));
     let description = texts.text("application-description");
     registration::register(&env::current_exe()?, &description)?;
+    // From the first installation, unless the user has turned it off since. Leview works the same without it.
+    if own_folder().is_none()
+        && background::is_wanted()
+        && let Err(error) = startup::set(true)
+    {
+        trace::failure("startup_failed", &error);
+    }
     Ok(())
 }
 
 /// Undoes what the installer and the first image left in Windows. A failure of one does not stop the other.
 fn unregister() -> anyhow::Result<()> {
     let sandbox = Sandbox::new(true).remove();
+    // One with a data folder of its own has never been there.
+    let startup = own_folder().map_or_else(startup::remove, |_| Ok(()));
     registration::unregister()?;
+    startup?;
     Ok(sandbox?)
 }
 
@@ -193,9 +206,43 @@ fn show_again() -> anyhow::Result<()> {
         None
     });
     let reopened = reopened.unwrap_or_default();
+    // The user had closed them all while the new version was on its way.
+    if reopened.is_empty() && background::is_wanted() {
+        return stay_hidden(Some(reopened));
+    }
     // For another process of Leview, if the user has already opened one.
     let files = reopened.iter().flat_map(|window| window.files.clone());
     show(files.collect(), None, Some(reopened))
+}
+
+/// Windows starts Leview with the user, or an update has ended without windows to open again. Nothing is shown, whatever
+/// happens: if another process of Leview is running, or the user does not want this one, it just ends.
+fn stay_hidden(reopened: Option<Vec<Reopened>>) -> anyhow::Result<()> {
+    begin_interface();
+    if !background::is_wanted() {
+        trace::event("background_off");
+        return Ok(());
+    }
+    match instance::claim_quietly(&instance::name(own_folder().as_deref())?) {
+        Ok(Some(first)) => {
+            let shown = Shown {
+                paths: Vec::new(),
+                origin: Origin::Start,
+                reopened,
+                is_hidden: true,
+            };
+            run(Some(first), None, shown)
+        }
+        Ok(None) => {
+            trace::event("already_running");
+            Ok(())
+        }
+        // Nobody could open a file in it.
+        Err(error) => {
+            trace::failure("instance_failed", &error);
+            Ok(())
+        }
+    }
 }
 
 /// The process with the windows, or one that hands its files to it. `activation` brings the files that come from
@@ -217,7 +264,7 @@ fn show(
         .into_iter()
         .map(|path| path::absolute(&path).unwrap_or(path))
         .collect();
-    let mut first = loop {
+    let first = loop {
         match claim(&paths) {
             Ok(Instance::HandedOver) => trace::event("handed_over"),
             Ok(Instance::First(first)) => break Some(first),
@@ -233,6 +280,35 @@ fn show(
             None => return Ok(()),
         }
     };
+    let shown = Shown {
+        paths,
+        origin,
+        reopened,
+        is_hidden: false,
+    };
+    run(first, activation, shown)
+}
+
+/// What the program shows first.
+struct Shown {
+    paths: Vec<PathBuf>,
+    origin: Origin,
+    reopened: Option<Vec<Reopened>>,
+    is_hidden: bool,
+}
+
+/// The process with the windows, from here to its end. It is not `first` if it could not be known whether there is another.
+fn run(
+    mut first: Option<First>,
+    mut activation: Option<Activation>,
+    shown: Shown,
+) -> anyhow::Result<()> {
+    let Shown {
+        mut paths,
+        origin,
+        reopened,
+        is_hidden,
+    } = shown;
     // One with a data folder of its own, such as those of the tests, leaves the files of the user alone.
     if activation.is_none() && own_folder().is_none() {
         activation = Activation::start()
@@ -270,10 +346,11 @@ fn show(
         accents,
         pointer: Pointer::new(move || pointer.hide_cursor_until_mouse_moves()),
         reopened,
+        is_hidden,
     };
     Application::with_platform(platform)
         .with_assets(assets::Assets)
-        // It ends when there are no windows and nothing on its way: `app::end_when_idle`.
+        // It ends when there are no windows and nothing on its way: `app::end_without_windows`.
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| app::start(start, cx));
     Ok(())

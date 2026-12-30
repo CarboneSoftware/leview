@@ -21,7 +21,8 @@ use std::time::Duration;
 use common::expected;
 use leview_core::update::Version;
 use leview_e2e::updates::{Case, InstalledTrial, UpdateServer, trial_installers, trials};
-use leview_e2e::{Leview, SILENT};
+use leview_e2e::{IN_BACKGROUND, Leview, SILENT};
+use leview_win::process::{children, is_running};
 use leview_win::recycle::TrialFolder;
 use uiautomation::UIElement;
 use uiautomation::patterns::{
@@ -46,6 +47,14 @@ fn samples() -> TrialFolder {
         fs::copy(samples.join(sample), folder.path().join(name)).unwrap();
     }
     folder
+}
+
+/// Waits until a worker waits for the next image: it runs the program that the installer replaces.
+#[track_caller]
+fn wait_for_spare(leview: &Leview) {
+    leview.wait_for_event("spare_started", 1).unwrap();
+    let workers = children(leview.process()).unwrap();
+    assert!(workers.into_iter().any(is_running));
 }
 
 /// Offers the newest trial.
@@ -436,6 +445,98 @@ fn an_update_takes_a_click_and_the_windows_come_back() {
         }
         assert!(request.contains("Leview/1.0.0"), "{request}");
     }
+}
+
+/// P1/AC-7 of the background: nobody has to close a Leview without windows before installing or uninstalling.
+#[test]
+#[ignore = "it installs the trial of the updates"]
+fn a_hidden_leview_makes_room_for_the_installer() {
+    let installed = InstalledTrial::oldest().unwrap();
+    let hide = || {
+        let leview = Leview::start_installed_hidden(&installed).unwrap();
+        leview.wait_for_event("background_started", 1).unwrap();
+        wait_for_spare(&leview);
+        leview
+    };
+    let mut leview = hide();
+    installed.install_newest().unwrap();
+    assert!(leview.wait_for_exit().unwrap().success());
+    assert!(fs::read(installed.program()).unwrap() == newest_program());
+    drop(leview);
+
+    let mut leview = hide();
+    installed.uninstall().unwrap();
+    assert!(leview.wait_for_exit().unwrap().success());
+}
+
+/// P1/AC-7 of the background, with the windows of the installer and of the uninstaller: they say nothing of a Leview without
+/// windows, and still ask about one that the user sees.
+#[test]
+#[ignore = "it installs the trial of the updates"]
+fn the_wizards_ask_only_about_the_windows_that_the_user_sees() {
+    const READY: &str = "Setup is now ready to begin installing";
+    const COMPLETE: &str = "Setup has finished installing";
+    // The boxes have the buttons of Windows, in its language.
+    const OK: [&str; 2] = ["OK", "Aceptar"];
+    let installed = InstalledTrial::oldest().unwrap();
+    let hide = || {
+        let leview = Leview::start_installed_hidden(&installed).unwrap();
+        leview.wait_for_event("background_started", 1).unwrap();
+        wait_for_spare(&leview);
+        leview
+    };
+    let mut leview = hide();
+    let mut wizard = installed.open_newest_installer().unwrap();
+    wizard.answer(READY, &["Install"]).unwrap();
+    wizard.answer(COMPLETE, &["Finish"]).unwrap();
+    wizard.wait_for_end().unwrap();
+    assert!(leview.wait_for_exit().unwrap().success());
+    assert!(fs::read(installed.program()).unwrap() == newest_program());
+    drop(leview);
+
+    // It goes on in the background without its window, unless the installer also asks it to leave.
+    let server = serve(Case::NothingNew);
+    let mut leview =
+        Leview::start_installed_with(&installed, &NO_FILES, IN_BACKGROUND, &server).unwrap();
+    let mut wizard = installed.open_newest_installer().unwrap();
+    wizard.answer(READY, &["Install"]).unwrap();
+    wizard.answer("Leview is open", &OK).unwrap();
+    wizard.answer(COMPLETE, &["Finish"]).unwrap();
+    wizard.wait_for_end().unwrap();
+    assert!(leview.wait_for_exit().unwrap().success());
+    drop(leview);
+
+    let mut leview = hide();
+    let mut wizard = installed.open_uninstaller().unwrap();
+    wizard.answer("completely remove", &["Yes", "Sí"]).unwrap();
+    wizard.answer("successfully removed", &OK).unwrap();
+    wizard.wait_for_end().unwrap();
+    installed.wait_until_uninstalled().unwrap();
+    assert!(leview.wait_for_exit().unwrap().success());
+}
+
+/// P1/AC-7 of the background: the user closes everything while the new version is on its way.
+#[test]
+#[ignore = "it installs the trial of the updates"]
+fn an_update_without_windows_comes_back_without_them() {
+    let installed = InstalledTrial::oldest().unwrap();
+    let server = serve(Case::Slow);
+    let args = NO_FILES;
+    let mut leview =
+        Leview::start_installed_with(&installed, &args, IN_BACKGROUND, &server).unwrap();
+    wait_for_spare(&leview);
+    leview.invoke("update-accept").unwrap();
+    leview.find("update-notice").unwrap();
+    leview.close().unwrap();
+    leview.follow_hidden_update().unwrap();
+    leview.wait_for_event("background_started", 1).unwrap();
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(leview.window_count().unwrap(), 0);
+    assert!(fs::read(installed.program()).unwrap() == newest_program());
+    // It is there for the next file.
+    let samples = samples();
+    leview.start_later(&[samples.path().join(PHOTO)]).unwrap();
+    titled(&leview, PHOTO);
 }
 
 /// A turned photo that nobody has saved, and a film in another window, where the update is accepted: while something is

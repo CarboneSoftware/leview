@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,7 @@ use leview_win::instance::Listener;
 
 use crate::activation::Activation;
 use crate::appearance::{Accents, System};
+use crate::background::{self, Background, Startup};
 use crate::default_app::{DefaultApp, Tools};
 use crate::editor::{self, save_dialog::SaveTools};
 use crate::file_actions::FileTools;
@@ -26,10 +28,10 @@ use crate::history::VideoHistory;
 use crate::i18n::{Language, Texts};
 use crate::info::source::InfoTools;
 use crate::numbers::Numbers;
-use crate::opening::{FolderSource, MusicTools, Opening, Sources};
+use crate::opening::{self, FolderSource, MusicTools, Opening, Sources};
 use crate::player::media_controls::ControlTools;
 use crate::player::{self, Pointer};
-use crate::preferences::{IS_TRIAL, Preferences, Reading};
+use crate::preferences::{IS_TRIAL, Preferences, Reading, own_folder};
 use crate::print::PrintTools;
 use crate::ui::focus::RingPlace;
 use crate::ui::frame::bring_to_front;
@@ -118,6 +120,8 @@ pub struct Start {
     pub pointer: Pointer,
     /// The windows of before the update, if this is the first start after one.
     pub reopened: Option<Vec<Reopened>>,
+    /// It shows nothing until somebody opens something. See [`background::is_on`].
+    pub is_hidden: bool,
 }
 
 /// Prepares the program and opens its first windows.
@@ -131,12 +135,18 @@ pub fn start(start: Start, cx: &mut App) {
         accents,
         pointer,
         reopened,
+        is_hidden,
     } = start;
     init(
         Language::for_windows(&leview_win::locale::display_languages()),
         cx,
     );
     settings.apply(cx);
+    // Only the Leview of the user starts with Windows.
+    let startup = own_folder().is_none().then(Startup::windows);
+    let spare = Arc::new(opening::spare());
+    cx.set_global(Sources::with(spare.clone()));
+    background::start(startup, spare, handed.is_some(), cx);
     accents.follow(cx);
     Numbers::start(cx);
     cx.set_global(pointer);
@@ -161,6 +171,7 @@ pub fn start(start: Start, cx: &mut App) {
     update::start(reopened.is_some(), cx);
     match reopened {
         Some(windows) if !windows.is_empty() => open_again(windows, cx),
+        _ if is_hidden => trace::event("background_started"),
         _ => open_files(files, origin, cx),
     }
     end_after_the_last_window(cx);
@@ -169,6 +180,10 @@ pub fn start(start: Start, cx: &mut App) {
     }
     if let Some(activation) = activation {
         activation.follow(cx);
+    }
+    // The settings may say something else than when this process looked at them.
+    if is_hidden {
+        end_without_windows(cx);
     }
 }
 
@@ -194,37 +209,47 @@ pub fn as_it_is(window: AnyWindowHandle, cx: &mut App) -> Option<Reopened> {
 }
 
 fn end_after_the_last_window(cx: &mut App) {
-    cx.on_window_closed(|cx, _| {
-        if end_when_idle(cx) {
-            return;
-        }
-        cx.spawn(async move |cx| {
-            let mut left = LAST_CALL;
-            while !left.is_zero() {
-                cx.background_executor().timer(LAST_CALL_STEP).await;
-                if cx.update(end_when_idle) {
-                    return;
-                }
-                left = left.saturating_sub(LAST_CALL_STEP);
-            }
-            cx.update(|cx| {
-                if cx.windows().is_empty() {
-                    end(cx);
-                }
-            });
-        })
+    cx.on_window_closed(|cx, _| end_without_windows(cx))
         .detach();
+}
+
+/// Ends the program if it has no windows, once nothing is on its way to one. It goes on if the user wants it in the
+/// background.
+pub fn end_without_windows(cx: &mut App) {
+    if end_when_idle(cx) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let mut left = LAST_CALL;
+        while !left.is_zero() {
+            cx.background_executor().timer(LAST_CALL_STEP).await;
+            if cx.update(end_when_idle) {
+                return;
+            }
+            left = left.saturating_sub(LAST_CALL_STEP);
+        }
+        cx.update(|cx| {
+            if !is_needed(cx) {
+                end(cx);
+            }
+        });
     })
     .detach();
 }
 
-/// Ends the program if it has no windows, unless files are on their way to one. Returns whether there is nothing
-/// to wait for.
+/// Whether the program goes on, whatever is on its way.
+fn is_needed(cx: &App) -> bool {
+    !cx.windows().is_empty() || background::is_on(cx)
+}
+
+/// Ends the program if it is not needed, unless files are on their way to a window, or it is not known yet what the user
+/// wants. Returns whether there is nothing to wait for.
 fn end_when_idle(cx: &mut App) -> bool {
-    if !cx.windows().is_empty() {
+    // In the background, File Explorer goes on giving its files to this process.
+    if is_needed(cx) {
         return true;
     }
-    if Underway::is_anything(cx) || !Activation::release(cx) {
+    if Underway::is_anything(cx) || Preferences::are_coming(cx) || !Activation::release(cx) {
         return false;
     }
     end(cx);
@@ -233,6 +258,7 @@ fn end_when_idle(cx: &mut App) -> bool {
 
 /// Ends the program with everything in it.
 pub fn end(cx: &mut App) {
+    background::end(cx);
     cx.set_global(Ending);
     cx.quit();
 }
@@ -284,6 +310,7 @@ pub fn init(language: Language, cx: &mut App) {
     cx.set_global(ControlTools::default());
     cx.set_global(VideoHistory::default());
     cx.set_global(Preferences::default());
+    cx.set_global(Background::default());
     cx.set_global(Numbers::default());
     cx.set_global(Updates::default());
     cx.set_global(DefaultApp::default());
@@ -432,9 +459,11 @@ mod tests {
     use std::time::Duration;
 
     use gpui::{TestAppContext, VisualTestContext, px, size};
+    use leview_core::settings::Settings;
 
     use super::*;
     use crate::opening::testing::{Fakes, use_fake_files};
+    use crate::preferences::testing::late;
     use crate::ui::testing::{announced, assert_announced, focused, press};
     use crate::update::testing::use_fake_updates;
 
@@ -514,15 +543,6 @@ mod tests {
     ) {
         prepare(cx);
         cx.update(end_after_the_last_window);
-        let close_all = |cx: &mut TestAppContext| {
-            for window in cx.windows() {
-                cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
-                    .unwrap();
-            }
-            cx.run_until_parked();
-        };
-        let is_ending = |cx: &mut TestAppContext| cx.update(|cx| cx.has_global::<Ending>());
-
         start_with(&["10x10.png", "20x20.png"], cx);
         let first = cx.windows()[0];
         cx.update(|cx| first.update(cx, |_, window, _| window.remove_window()))
@@ -557,9 +577,86 @@ mod tests {
         assert!(is_ending(cx));
     }
 
+    #[gpui::test]
+    fn in_the_background_it_goes_on_without_windows(cx: &mut TestAppContext) {
+        prepare(cx);
+        cx.update(|cx| {
+            end_after_the_last_window(cx);
+            background::choose(true, cx);
+        });
+        // The last one is a start screen, which has no file in its title.
+        for (names, title) in [(&["10x10.png"][..], "10x10.png"), (&[], "")] {
+            cx.update(|cx| open(paths(names), Origin::Outside, cx));
+            assert_eq!(titles(cx), [title]);
+            close_all(cx);
+            cx.executor().advance_clock(LAST_CALL * 2);
+            assert!(!is_ending(cx));
+        }
+
+        // The installer needs it to end, but not at the cost of a window.
+        start_with(&["20x20.png"], cx);
+        cx.update(background::leave);
+        cx.executor().advance_clock(LAST_CALL * 2);
+        assert!(!is_ending(cx));
+        close_all(cx);
+        assert!(is_ending(cx));
+        cx.update(|cx| {
+            cx.remove_global::<Ending>();
+            background::choose(true, cx);
+            background::leave(cx);
+        });
+        assert!(is_ending(cx), "it had no windows");
+        cx.update(|cx| cx.remove_global::<Ending>());
+
+        cx.update(|cx| background::choose(true, cx));
+        start_with(&["30x30.png"], cx);
+        cx.update(|cx| background::choose(false, cx));
+        assert!(!is_ending(cx));
+        close_all(cx);
+        assert!(is_ending(cx));
+    }
+
+    /// The last window may close before the disk says what the user wants.
+    #[gpui::test]
+    fn without_windows_it_waits_for_what_the_user_wants(cx: &mut TestAppContext) {
+        for is_wanted in [true, false] {
+            prepare(cx);
+            let settings = cx.update(|cx| {
+                end_after_the_last_window(cx);
+                late(cx)
+            });
+            start_with(&["10x10.png"], cx);
+            close_all(cx);
+            cx.executor().advance_clock(Duration::from_secs(1));
+            assert!(!is_ending(cx));
+            let mut known = Settings::default();
+            known.background = is_wanted;
+            settings.send(known).unwrap();
+            cx.run_until_parked();
+            for _ in 0..=LAST_CALL.as_millis() / LAST_CALL_STEP.as_millis() {
+                cx.executor().advance_clock(LAST_CALL_STEP);
+            }
+            assert_eq!(is_ending(cx), !is_wanted);
+        }
+    }
+
+    fn close_all(cx: &mut TestAppContext) {
+        for window in cx.windows() {
+            cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
+                .unwrap();
+        }
+        cx.run_until_parked();
+    }
+
+    fn is_ending(cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| cx.has_global::<Ending>())
+    }
+
     fn prepare(cx: &mut TestAppContext) -> Fakes {
         cx.update(|cx| {
             init(Language::English, cx);
+            // Most of these are about the end of the program.
+            Preferences::change(cx, |settings| settings.background = false);
             use_fake_files(cx)
         })
     }

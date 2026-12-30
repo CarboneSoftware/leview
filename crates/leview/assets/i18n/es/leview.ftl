@@ -184,6 +184,11 @@ language-system = Sistema
 # Each language has its own name in both files.
 language-spanish = Español
 language-english = English
+settings-background = Segundo plano
+background-keep = Mantener Leview en segundo plano
+background-explanation = Tus archivos se abren antes. Leview se inicia con Windows, sin mostrar ninguna ventana, y sigue listo después de cerrar sus ventanas. Durante todo ese tiempo usa algo de memoria. Para que deje de hacerlo, desactiva esta opción.
+background-not-added = No se pudo indicar a Windows que inicie Leview. Desactiva y vuelve a activar esta opción para intentarlo de nuevo.
+background-not-removed = No se pudo indicar a Windows que deje de iniciar Leview. Activa y vuelve a desactivar esta opción para intentarlo de nuevo.
 settings-history = Historial de videos
 history-remember = Recordar dónde dejé los videos largos
 history-explanation = Videos de 10 minutos o más. Se guarda solo en este equipo.

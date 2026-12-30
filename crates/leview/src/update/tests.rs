@@ -8,6 +8,7 @@ use leview_core::reopen::Kind;
 
 use super::testing::{FakeUpdates, use_fake_updates};
 use super::*;
+use crate::background;
 use crate::i18n::Language;
 use crate::preferences;
 use crate::ui::testing::{announced, assert_announced, can_press, focused, press};
@@ -260,6 +261,28 @@ fn it_is_downloaded_and_installed_with_a_click(cx: &mut TestAppContext) {
     let windows: Vec<_> = updates.installed[0].iter().map(|was| was.kind).collect();
     assert_eq!(windows.len(), 2);
     assert!(windows.contains(&Kind::Settings) && windows.contains(&Kind::Media));
+}
+
+/// In the background, a download outlives the window where it was accepted. There is nothing to open again after it.
+#[gpui::test]
+fn without_windows_it_is_installed_with_nothing_to_open_again(cx: &mut TestAppContext) {
+    let mut test = start_test(cx);
+    test.update(|cx| background::choose(true, cx));
+    test.check(Ok("1.1.0"));
+    test.click("update-accept");
+    test.window.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+    test.updates.borrow_mut().start = Err(Trouble::NotInstalled);
+    test.updates.borrow_mut().end(None);
+    cx.run_until_parked();
+    assert_eq!(test.updates.borrow().installed, [vec![]]);
+    // It did not start, and Leview is as it was.
+    cx.update(|cx| {
+        assert_eq!(Updates::stage(cx), Stage::Idle);
+        assert_eq!(Updates::trouble(cx), Some(Trouble::NotInstalled));
+        assert!(background::is_on(cx) && !Updates::is_leaving(cx));
+    });
 }
 
 /// The button works although it is asking again meanwhile.

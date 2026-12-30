@@ -2,8 +2,9 @@
 
 Leview is a free Windows 11 application, made by Servaltek, that opens images, videos and music without
 extra codecs and offers the edits people use most: crop, rotate, draw, write and trim. It is a file
-opener, not a library: it indexes nothing and runs nothing in the background. It is written in Rust with
-GPUI and distributed from the GitHub repository `CarboneSoftware/leview`.
+opener, not a library: it indexes nothing. It stays in the background and starts with Windows until
+the user turns that off. It is written in Rust with GPUI and distributed from the GitHub repository
+`CarboneSoftware/leview`.
 
 Documents language: English
 
@@ -19,9 +20,9 @@ libmpv (zvbi and LCEVCdec) and for the public key of the updates: see [releasing
 ## Architecture at a glance
 
 - One UI process owns every window and never parses a user's file.
-- Files are read by separate processes: an image worker per media window (sandboxed), a media worker per
-  player window (libmpv), an export worker per image save, a process for each print, and FFmpeg for video
-  and audio cuts.
+- Files are read by separate processes: an image worker per media window (sandboxed; in the background,
+  one more waits for the next image), a media worker per player window (libmpv), an export worker per image
+  save, a process for each print, and FFmpeg for video and audio cuts.
 - Messages are JSON lines over pipes; pixels go through shared memory.
 - mpv draws the video on a child window. GPUI draws the controls above it, which needs one changed line
   in a vendored crate.
@@ -31,7 +32,8 @@ Decisions that shaped it: [0001 stack](decisions/0001-stack.md),
 [0003 vendored renderer](decisions/0003-vendored-gpui-renderer.md),
 [0004 media engine](decisions/0004-media-engine.md),
 [0005 image decoding](decisions/0005-image-decoding.md),
-[0011 local checks and releases](decisions/0011-local-checks-and-releases.md).
+[0011 local checks and releases](decisions/0011-local-checks-and-releases.md),
+[0016 background](decisions/0016-background.md).
 
 ## Stack
 

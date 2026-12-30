@@ -16,9 +16,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
 
 use anyhow::{Context, anyhow, bail};
+use leview_win::background;
 use leview_win::process::{children, is_running};
 use leview_win::sandbox::Trial;
-use leview_win::window::{front_program, main_screen};
+use leview_win::startup::BACKGROUND_ARGUMENT;
+use leview_win::window::{close, front_program, main_screen};
 use serde_json::Value;
 use uiautomation::core::UICondition;
 use uiautomation::inputs::{Keyboard, Mouse, MouseButton};
@@ -41,8 +43,14 @@ const INSTALLATION: Duration = Duration::from_secs(180);
 const PROGRAM: &str = "LEVIEW_E2E_EXE";
 
 /// Settings with which Leview makes no sound and does not offer to be the default application, which it does if it
-/// is installed on this computer.
-pub const SILENT: &str = r#"{"version":1,"volume":0,"default_app_offer_done":true}"#;
+/// is installed on this computer. It ends with its last window.
+pub const SILENT: &str =
+    r#"{"version":1,"background":false,"volume":0,"default_app_offer_done":true}"#;
+
+/// The same, with Leview in the background: it goes on without windows. It is not that of the user, so Windows never starts
+/// it.
+pub const IN_BACKGROUND: &str =
+    r#"{"version":1,"volume":0,"default_app_offer_done":true,"background":true}"#;
 
 /// Where what is printed goes, in the folder of a test.
 const PRINTED: &str = "printed";
@@ -97,8 +105,30 @@ impl Leview {
         args: &[A],
         server: &UpdateServer,
     ) -> anyhow::Result<Self> {
+        Self::start_installed_with(installed, args, SILENT, server)
+    }
+
+    /// The same with this `settings.json`.
+    pub fn start_installed_with<A: AsRef<OsStr>>(
+        installed: &InstalledTrial,
+        args: &[A],
+        settings: &str,
+        server: &UpdateServer,
+    ) -> anyhow::Result<Self> {
         let server = [(ADDRESS, &*server.address), (KEY, &*server.key)];
-        Self::launch(installed.program(), None, args, SILENT, None, &server)
+        Self::launch(installed.program(), None, args, settings, None, &server)
+    }
+
+    /// The trial of the updates that is installed, as Windows starts Leview with the user.
+    pub fn start_installed_hidden(installed: &InstalledTrial) -> anyhow::Result<Self> {
+        let args = [BACKGROUND_ARGUMENT];
+        Self::spawn(installed.program(), None, &args, IN_BACKGROUND, None, &[])
+    }
+
+    /// As Windows starts it with the user, with this `settings.json`. It waits for nothing, because there is no window.
+    pub fn start_hidden(settings: &str) -> anyhow::Result<Self> {
+        let (exe, trial) = Self::trial_of(executable()?)?;
+        Self::spawn(exe, trial, &[BACKGROUND_ARGUMENT], settings, None, &[])
     }
 
     /// A debug build of this source that asks this server for the updates, without installing anything.
@@ -119,18 +149,34 @@ impl Leview {
         settings: &str,
         printers: Option<&str>,
     ) -> anyhow::Result<Self> {
-        // The first image changes the permissions of the program.
-        let trial = match env::var_os(PROGRAM) {
-            Some(_) => None,
-            None => Some(Trial::of(&exe)?),
-        };
-        let exe = trial
-            .as_ref()
-            .map_or(exe, |trial| trial.program().to_owned());
+        let (exe, trial) = Self::trial_of(exe)?;
         Self::launch(exe, trial, args, settings, printers, &[])
     }
 
+    /// The first image changes the permissions of the program, so it is another one that runs.
+    fn trial_of(exe: PathBuf) -> anyhow::Result<(PathBuf, Option<Trial>)> {
+        if env::var_os(PROGRAM).is_some() {
+            return Ok((exe, None));
+        }
+        let trial = Trial::of(&exe)?;
+        Ok((trial.program().to_owned(), Some(trial)))
+    }
+
     fn launch<A: AsRef<OsStr>>(
+        exe: PathBuf,
+        trial: Option<Trial>,
+        args: &[A],
+        settings: &str,
+        printers: Option<&str>,
+        more: &[(&str, &str)],
+    ) -> anyhow::Result<Self> {
+        let leview = Self::spawn(exe, trial, args, settings, printers, more)?;
+        // Windows may leave the window of a program started from a terminal behind the others.
+        leview.window()?.set_focus()?;
+        Ok(leview)
+    }
+
+    fn spawn<A: AsRef<OsStr>>(
         exe: PathBuf,
         trial: Option<Trial>,
         args: &[A],
@@ -153,17 +199,14 @@ impl Leview {
             .envs(more.iter().copied())
             .spawn()
             .with_context(|| format!("{} cannot start", exe.display()))?;
-        let leview = Self {
+        Ok(Self {
             process,
             next: None,
             exe,
             _trial: trial,
             folder,
             automation,
-        };
-        // Windows may leave the window of a program started from a terminal behind the others.
-        leview.window()?.set_focus()?;
-        Ok(leview)
+        })
     }
 
     /// The first sheet that was printed, which is a PDF, once Windows has written it.
@@ -256,6 +299,13 @@ impl Leview {
     /// Waits until the installer has ended and has opened Leview again, which has the same data folder. From here on, this is
     /// that one.
     pub fn follow_update(&mut self) -> anyhow::Result<()> {
+        self.follow_hidden_update()?;
+        self.window()?;
+        Ok(())
+    }
+
+    /// The same, if it had no windows to open again.
+    pub fn follow_hidden_update(&mut self) -> anyhow::Result<()> {
         let before = self.process();
         let start = Instant::now();
         while start.elapsed() < INSTALLATION {
@@ -265,12 +315,32 @@ impl Leview {
                 if is_running(before) {
                     bail!("the Leview of before goes on");
                 }
-                self.window()?;
                 return Ok(());
             }
             sleep(INTERVAL);
         }
         Err(self.missing("Leview after the update"))
+    }
+
+    /// Whether its process has not ended.
+    pub fn is_running(&self) -> bool {
+        is_running(self.process())
+    }
+
+    /// Asks it to leave the background, as the installer does.
+    pub fn leave_background(&self) -> anyhow::Result<()> {
+        let window = self.wait_for("the window that nobody sees", || {
+            background::window_of(self.process())
+        })?;
+        close(window);
+        Ok(())
+    }
+
+    /// Waits until an event with this name has been recorded so many times.
+    pub fn wait_for_event(&self, name: &str, times: usize) -> anyhow::Result<()> {
+        self.wait_for(name, || {
+            (self.times_of(name).ok()?.len() >= times).then_some(())
+        })
     }
 
     /// The processes with windows that have written their events here, in order.
@@ -866,7 +936,12 @@ impl Drop for Leview {
     fn drop(&mut self) {
         if let Some(next) = self.next.filter(|next| is_running(*next)) {
             // It is not a child of this process, so it is told by its number.
-            let _ = self.close();
+            if let Some(window) = background::window_of(next) {
+                close(window);
+            }
+            if self.window_count().is_ok_and(|count| count > 0) {
+                let _ = self.close();
+            }
             if poll(|| (!is_running(next)).then_some(())).is_none() {
                 let _ = Command::new("taskkill.exe")
                     .args(["/F", "/T", "/PID", &next.to_string()])

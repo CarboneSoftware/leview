@@ -8,6 +8,7 @@ use leview_win::default_app::Page;
 
 use super::*;
 use crate::app;
+use crate::background::testing::use_fake_startup;
 use crate::default_app::testing::FakeWindows;
 use crate::history::testing::use_fake_memory;
 use crate::i18n::Language;
@@ -117,7 +118,7 @@ fn the_keyboard_reaches_everything_and_brings_it_into_view(cx: &mut TestAppConte
     cx.simulate_resize(size(px(420.0), px(480.0)));
     cx.run_until_parked();
     let mut reached = Vec::new();
-    for _ in 0..10 {
+    for _ in 0..11 {
         press(cx, "tab");
         reached.push(focused(cx));
     }
@@ -129,6 +130,7 @@ fn the_keyboard_reaches_everything_and_brings_it_into_view(cx: &mut TestAppConte
             "Use Windows accent colour",
             "System",
             "Open Windows Settings",
+            "Keep Leview in the background",
             "Remember where I left long videos",
             "Check for updates once a day",
             "Check now",
@@ -265,6 +267,36 @@ fn the_history_of_the_videos_is_turned_off_and_cleared(cx: &mut TestAppContext) 
     assert!(!settings(cx).video_history);
     click(cx, "history-remember");
     assert!(settings(cx).video_history);
+}
+
+/// P1/AC-1 and AC-5 of the change that brought the background.
+#[gpui::test]
+fn the_background_is_on_until_the_user_turns_it_off(cx: &mut TestAppContext) {
+    let mut cx = show(cx);
+    let cx = &mut cx;
+    let windows = cx.update(|_, cx| use_fake_startup(cx));
+    let told = || std::mem::take(&mut windows.lock().unwrap().told);
+    assert_announced(cx, "Heading", "Background");
+    assert!(settings(cx).background);
+    for on in [false, true] {
+        click(cx, "background-keep");
+        assert_eq!(settings(cx).background, on);
+        assert_eq!(told(), [on]);
+        assert!(cx.debug_bounds("background-status").is_none());
+    }
+
+    windows.lock().unwrap().is_locked = true;
+    for text in [
+        "Windows couldn’t be told to stop starting Leview. Turn this on and off again to retry.",
+        "Windows couldn’t be told to start Leview. Turn this off and on again to retry.",
+    ] {
+        click(cx, "background-keep");
+        assert_announced(cx, "Status", text);
+    }
+    windows.lock().unwrap().is_locked = false;
+    click(cx, "background-keep");
+    assert!(cx.debug_bounds("background-status").is_none());
+    assert_eq!(told(), [false]);
 }
 
 #[gpui::test]

@@ -186,6 +186,11 @@ language-system = System
 # Each language has its own name in both files.
 language-spanish = Español
 language-english = English
+settings-background = Background
+background-keep = Keep Leview in the background
+background-explanation = Your files open sooner. Leview starts with Windows, without showing any window, and stays ready after you close its windows. It uses some memory all that time. To stop it, turn this off.
+background-not-added = Windows couldn’t be told to start Leview. Turn this off and on again to retry.
+background-not-removed = Windows couldn’t be told to stop starting Leview. Turn this on and off again to retry.
 settings-history = Video history
 history-remember = Remember where I left long videos
 history-explanation = Videos of 10 minutes or more. Kept only on this computer.

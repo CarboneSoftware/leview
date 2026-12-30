@@ -45,7 +45,7 @@ impl Look {
     fn settings(self, more: &str) -> String {
         let Self { language, theme } = self;
         format!(
-            r#"{{"version":1,"volume":0,"language":"{language}","theme":"{theme}","update_check":false{more}}}"#
+            r#"{{"version":1,"background":false,"volume":0,"language":"{language}","theme":"{theme}","update_check":false{more}}}"#
         )
     }
 

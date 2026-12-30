@@ -3,6 +3,7 @@
 
 pub mod activation;
 pub mod appearance;
+pub mod background;
 pub mod clipboard;
 pub mod default_app;
 pub mod drawing;
@@ -28,6 +29,7 @@ pub mod save_file;
 pub mod shell;
 pub mod shm;
 pub mod smtc;
+pub mod startup;
 pub mod surface;
 pub mod window;
 
