@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="236" viewBox="0 0 880 236" role="img" aria-labelledby="t" font-family="'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif" font-size="14">
+  <!-- The numbers are those of docs/benchmarks/README.md. -->
+  <title id="t">Leview and Microsoft Photos with a photo of 12 megapixels. On screen with the app closed: 534 and 701 ms; with the app waiting: 371 and 445 ms. Private memory with the photo open: 199 and 292 MB; without a window: 58 and 101 MB. Less is better.</title>
+  <rect width="880" height="236" rx="10" fill="#ffffff"/>
+  <rect x="24" y="20" width="12" height="12" rx="3" fill="#00929E"/><text x="42" y="31" fill="#191919">Leview</text>
+  <rect x="104" y="20" width="12" height="12" rx="3" fill="#f47230"/><text x="122" y="31" fill="#191919">Microsoft Photos</text>
+  <text x="856" y="31" text-anchor="end" fill="#666666">Less is better</text>
+  <text x="24" y="72" fill="#191919" font-size="16" font-weight="600">Time until a photo is on screen</text>
+  <text x="24" y="116" fill="#666666">App closed</text>
+  <path d="M120 92H282a4 4 0 0 1 4 4V106a4 4 0 0 1 -4 4H120z" fill="#00929E"/><text x="294" y="106" fill="#191919" font-weight="600">534 ms</text>
+  <path d="M120 112H333a4 4 0 0 1 4 4V126a4 4 0 0 1 -4 4H120z" fill="#f47230"/><text x="345" y="126" fill="#191919" font-weight="400">701 ms</text>
+  <text x="24" y="180" fill="#666666">App waiting</text>
+  <path d="M120 156H231a4 4 0 0 1 4 4V170a4 4 0 0 1 -4 4H120z" fill="#00929E"/><text x="243" y="170" fill="#191919" font-weight="600">371 ms</text>
+  <path d="M120 176H254a4 4 0 0 1 4 4V190a4 4 0 0 1 -4 4H120z" fill="#f47230"/><text x="266" y="190" fill="#191919" font-weight="400">445 ms</text>
+  <path d="M119.5 86V206" stroke="#c2c2c2"/>
+  <text x="456" y="72" fill="#191919" font-size="16" font-weight="600">Private memory</text>
+  <text x="456" y="116" fill="#666666">Photo open</text>
+  <path d="M552 92H702a4 4 0 0 1 4 4V106a4 4 0 0 1 -4 4H552z" fill="#00929E"/><text x="714" y="106" fill="#191919" font-weight="600">199 MB</text>
+  <path d="M552 112H774a4 4 0 0 1 4 4V126a4 4 0 0 1 -4 4H552z" fill="#f47230"/><text x="786" y="126" fill="#191919" font-weight="400">292 MB</text>
+  <text x="456" y="180" fill="#666666">No window</text>
+  <path d="M552 156H593a4 4 0 0 1 4 4V170a4 4 0 0 1 -4 4H552z" fill="#00929E"/><text x="605" y="170" fill="#191919" font-weight="600">58 MB</text>
+  <path d="M552 176H626a4 4 0 0 1 4 4V190a4 4 0 0 1 -4 4H552z" fill="#f47230"/><text x="638" y="190" fill="#191919" font-weight="400">101 MB</text>
+  <path d="M551.5 86V206" stroke="#c2c2c2"/>
+</svg>

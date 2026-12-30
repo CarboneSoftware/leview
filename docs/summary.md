@@ -8,8 +8,7 @@ the user turns that off. It is written in Rust with GPUI and distributed from th
 
 Documents language: English
 
-State: version 1.0.0 is built and tested, but not published. Publishing waits for the public key of the
-updates and for the upload of our build of libmpv to GitHub: see [releasing](releasing.md).
+State: 1.0.0 is the first version. Its installer is in the releases of GitHub: see [releasing](releasing.md).
 
 ## Repositories
 
@@ -57,6 +56,7 @@ Decisions that shaped it: [0001 stack](decisions/0001-stack.md),
 - Requirements and plans: `features/NNN-<slug>/`
 - Design of the interface: `features/001-initial-build/design/`
 - Decisions: `decisions/`
+- Comparison with Microsoft Photos, which the README shows: `benchmarks/`
 - Deviations from the plan and known limits: `features/001-initial-build/progress.md`
 - How to release: `releasing.md`
 - Commands, conventions: `AGENTS.md` at the root, imported by `CLAUDE.md`

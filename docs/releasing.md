@@ -86,7 +86,8 @@ Then run `cargo xtask licences` and commit the change.
 
 1. Change `version` in `Cargo.toml`, in `[workspace.package]`. It has to be higher than the last one: Leview never
    installs an older version. Use three numbers, such as `1.2.0`, and nothing after them.
-2. Run `cargo check` so that `Cargo.lock` follows, commit both and push.
+2. Run `cargo check` so that `Cargo.lock` follows. Write the new version in the download button of `README.md` and its date in
+   `CHANGELOG.md`. Commit all and push. Until the version is published, the button leads nowhere, so do not wait long.
 3. Rehearse it: `cargo xtask release 1.2.0 --dry-run`. It says everything that would stop a real release, and signs and
    publishes nothing.
 4. Release it: `cargo xtask release 1.2.0`. It opens windows and moves the pointer for some minutes. Then:

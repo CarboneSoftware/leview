@@ -2,7 +2,7 @@
 
 What changes in each version of Leview, the newest one first.
 
-## 1.0.0 — not published yet
+## 1.0.0 — 2026-12-30
 
 The first version.
 
