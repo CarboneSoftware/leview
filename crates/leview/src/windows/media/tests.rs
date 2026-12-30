@@ -8,6 +8,7 @@ use leview_core::ErrorKind;
 use leview_core::viewport::Drawing;
 
 use super::*;
+use crate::appearance::follow_windows;
 use crate::i18n::Language;
 use crate::opening::testing::{Fakes, use_fake_files};
 use crate::ui::testing::{

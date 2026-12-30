@@ -2,8 +2,9 @@
 
 Leview is a free Windows 11 application, made by Servaltek, that opens images, videos and music without
 extra codecs and offers the edits people use most: crop, rotate, draw, write and trim. It is a file
-opener, not a library: it indexes nothing and runs nothing in the background. It is written in Rust with
-GPUI and distributed from the GitHub repository `CarboneSoftware/leview`.
+opener, not a library: it indexes nothing. Nothing of it stays in the background nor starts with Windows
+unless the user turns that on. It is written in Rust with GPUI and distributed from the GitHub repository
+`CarboneSoftware/leview`.
 
 Documents language: English
 
@@ -31,7 +32,8 @@ Decisions that shaped it: [0001 stack](decisions/0001-stack.md),
 [0003 vendored renderer](decisions/0003-vendored-gpui-renderer.md),
 [0004 media engine](decisions/0004-media-engine.md),
 [0005 image decoding](decisions/0005-image-decoding.md),
-[0011 local checks and releases](decisions/0011-local-checks-and-releases.md).
+[0011 local checks and releases](decisions/0011-local-checks-and-releases.md),
+[0016 background](decisions/0016-background.md).
 
 ## Stack
 

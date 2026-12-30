@@ -158,6 +158,8 @@ pub struct Settings {
     pub dismissed_update: Option<Version>,
     /// Whether Leview has already offered to be the default application. It does it only once.
     pub default_app_offer_done: bool,
+    /// Whether Leview starts with Windows and goes on without windows.
+    pub background: bool,
 }
 
 impl Default for Settings {
@@ -175,6 +177,7 @@ impl Default for Settings {
             available_update: None,
             dismissed_update: None,
             default_app_offer_done: false,
+            background: false,
         }
     }
 }
@@ -227,6 +230,7 @@ impl Settings {
             dismissed_update: field(&fields, "dismissed_update"),
             default_app_offer_done: field(&fields, "default_app_offer_done")
                 .unwrap_or(default.default_app_offer_done),
+            background: field(&fields, "background").unwrap_or(default.background),
         })
     }
 
@@ -250,7 +254,8 @@ impl Settings {
             last_update_check,
             available_update,
             dismissed_update,
-            default_app_offer_done
+            default_app_offer_done,
+            background
         );
     }
 
@@ -370,6 +375,27 @@ mod tests {
         assert_eq!(Settings::parse(text.as_bytes()), Some(settings));
         let wrong = r#"{"last_update_check":-1,"available_update":"new","dismissed_update":7}"#;
         assert_eq!(Settings::parse(wrong.as_bytes()), Some(default));
+    }
+
+    /// Nothing stays nor starts with Windows unless the user has said so.
+    #[test]
+    fn the_background_is_only_for_who_asks_for_it() {
+        let background = |text: &str| Settings::parse(text.as_bytes()).unwrap().background;
+        assert!(!Settings::default().background);
+        for text in ["{}", r#"{"background":1}"#, r#"{"background":"true"}"#] {
+            assert!(!background(text), "{text}");
+        }
+        let on = Settings {
+            background: true,
+            ..Settings::default()
+        };
+        assert!(background(&serde_json::to_string(&on).unwrap()));
+        let mut other = Settings {
+            volume: 5,
+            ..Settings::default()
+        };
+        other.follow(&Settings::default(), &on);
+        assert_eq!((other.volume, other.background), (5, true));
     }
 
     #[test]

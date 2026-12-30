@@ -1,0 +1,44 @@
+# 0016 — In the background only for who asks
+
+Status: accepted
+Date: 2026-12-30
+Feature: 001-initial-build, changed after it
+
+## Context
+
+The first file takes longer to open than the ones after it, because Leview has to start (0002). The user asked
+for a way to have it ready. Until now no process remained and nothing started with Windows (NFR-07), which is
+still right for everybody else.
+
+## Decision
+
+- A setting, *Keep Leview in the background*, off by default. Nothing stays nor starts with Windows unless the
+  user turns it on. Chosen by the user: it counts from the start of Windows, there is no icon beside the
+  clock, and what stays ready is the application and one image worker, never the media player. The worker
+  comes in a later phase.
+- Windows starts it from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Leview`, with
+  `leview.exe --background`. That shows nothing, and ends at once if the setting is off or if there is
+  another Leview.
+- With the setting on, the process stays after its last window and keeps its COM object, so that later files
+  come to it. A process that the others cannot reach never stays.
+- A Leview that stays has a hidden window of the class `LeviewBackground`. The installer sends it `WM_CLOSE`,
+  also in silent mode: Leview leaves the background until its next start, and ends if it has no windows. The
+  windows that the user sees are still asked about.
+- One with a data folder of its own, or a trial of the updates, never touches the registry.
+
+## Alternatives considered
+
+- A scheduled task or a service — more to install and to remove, and the user does not find it in *Startup
+  apps*.
+- An argument with which the installer tells Leview to end — earlier versions would open it as a file.
+- An icon in the notification area — the user did not want it.
+
+## Consequences
+
+- If the user turns Leview off in *Startup apps* of Windows, that is respected and not changed. Leview still
+  stays after its last window.
+- The process uses memory all the time: 59 MB on the development computer, without an image worker. GPUI wakes
+  in each frame of the screen although there are no windows, which took 31 ms of processor in 20 s.
+- The name of the window class is in `crates/leview-win` and in `installer/leview.iss`, and never changes.
+- After a silent installation that Leview did not start itself, it is not in the background until Windows or
+  the user starts it.

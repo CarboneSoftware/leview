@@ -2,7 +2,7 @@
 
 A free Windows 11 application that opens images, videos and music without extra codecs, and does the edits people
 use most: crop, rotate, draw, write and trim. It opens files: it does not index them, and it does not run in the
-background.
+background unless you ask it to.
 
 Made by Servaltek.
 
@@ -81,6 +81,13 @@ Windows only lets you choose the default application yourself. In Leview, open *
 **Open Windows Settings**: it takes you to the right page.
 
 To remove Leview, use **Installed apps** in Windows Settings.
+
+### Keeping Leview ready
+
+When you close its last window, Leview ends, and nothing of it starts with Windows. If you prefer that your files open
+sooner, turn on **Keep Leview in the background** in **Settings**. Leview then starts with Windows without showing anything,
+and stays after you close its windows. It uses some memory all that time. There is no icon beside the clock: turn it off in
+the same place.
 
 ## Keyboard
 

@@ -9,12 +9,13 @@ the three applications Windows ships for those files, which its author finds hea
 complex than needed. Leview opens any common format without asking the user to install codecs,
 shows the file's details, and offers the basic edits people reach for most: crop, rotate, draw,
 add text and shapes on images, and trim videos and songs. It is a file opener, not a library:
-it indexes nothing and runs nothing in the background. The interface is minimalist, with light
-and dark themes and a configurable accent colour.
+it indexes nothing, and it runs in the background only if the user turns that on. The interface is
+minimalist, with light and dark themes and a configurable accent colour.
 
 **Goals**
 - One application opens the user's image, video and audio files, with no extra codec installs.
-- Opening a file feels immediate, and the application uses no resources once it is closed.
+- Opening a file feels immediate, and the application uses no resources once it is closed, unless the
+  user asks it to stay ready.
 - Basic edits are done without a second application, and never damage the original by accident.
 - Leview can be made the Windows default for its file types with the least steps Windows allows.
 
@@ -714,14 +715,22 @@ Acceptance criteria:
 
 Priority: must
 
-One place gathers theme, accent colour, language, default application, video history, update check, and
-an About section with the version and third-party licences.
+One place gathers theme, accent colour, language, default application, background, video history, update
+check, and an About section with the version and third-party licences.
+
+*Keep Leview in the background* is off by default (changed on 2026-12-30, decision 0016). While it is on,
+Leview starts with Windows without showing anything and stays after its last window closes, so that files
+open sooner.
 
 Acceptance criteria:
 1. Given any window, when the user opens settings, then every option above is available and changes
    apply without a Save button.
 2. Given stored settings that are damaged or unreadable, when Leview starts, then it uses the defaults
    and still opens.
+3. Given the background is on, when the last window closes, then Leview stays without windows, and the next
+   file opens in it and comes to the front.
+4. Given the background is turned on or off, when Windows cannot be told whether to start Leview, then
+   settings says so.
 
 ### FR-45 — Keyboard shortcuts
 
@@ -786,9 +795,11 @@ The installer does not exceed 150 MB.
 1080p at 60 frames per second plays without visible stutter on the reference computer. 4K at 60 frames
 per second does so when the graphics hardware can decode that codec.
 
-### NFR-07 — No background activity
+### NFR-07 — No background activity unless the user asks for it
 
-No Leview process remains after its last window closes, and nothing starts with Windows.
+No Leview process remains after its last window closes, and nothing starts with Windows, unless the user
+turns on *Keep Leview in the background* (FR-44). It is off by default. Turning it off or uninstalling
+Leview brings back both.
 
 ### NFR-08 — Privacy
 

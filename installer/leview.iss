@@ -118,10 +118,17 @@ const
   PatienceMs = 20000;
   StepMs = 250;
   WM_CLOSE = $0010;
+  { The class of the window that nobody sees and that a Leview in the background has. It is the one of
+    crates/leview-win/src/background.rs. }
+  HiddenClass = 'LeviewBackground';
 
 var
-  { The processes whose windows are closed. }
+  { The processes of the Leview that is in this folder. }
   Closing: array of DWORD;
+  { Whether what Windows is asked for now is to close the windows that the user sees, or only to look for them. }
+  ClosesVisible: Boolean;
+  { Whether any of those was found. }
+  HasVisible: Boolean;
   { Whether Windows still knows something of a Leview that is not there any more. }
   IsLeftBehind: Boolean;
   { There is a copy of the files of the version of before, which are being replaced. }
@@ -133,6 +140,8 @@ function GetWindowThreadProcessId(Window: HWND; var Process: DWORD): DWORD;
   external 'GetWindowThreadProcessId@user32.dll stdcall';
 function IsWindowVisible(Window: HWND): LongInt;
   external 'IsWindowVisible@user32.dll stdcall';
+function GetClassName(Window: HWND; Name: String; Size: Integer): Integer;
+  external 'GetClassNameW@user32.dll stdcall';
 
 { Nobody can write in a program that is running, nor in a library that one uses. }
 function IsUsed(Name: String): Boolean;
@@ -171,24 +180,55 @@ begin
   Result := not IsOpen;
 end;
 
+{ Whether it is a process of the Leview that is in this folder. }
+function IsChosen(Process: DWORD): Boolean;
+var
+  Place: Integer;
+begin
+  Result := False;
+  for Place := 0 to GetArrayLength(Closing) - 1 do
+    if Closing[Place] = Process then
+      Result := True;
+end;
+
+function ClassOf(Window: HWND): String;
+begin
+  SetLength(Result, 256);
+  SetLength(Result, GetClassName(Window, Result, 256));
+end;
+
 { Windows calls it with each window that there is. }
-function CloseIfChosen(Window: HWND; Param: LongInt): LongInt;
+function LookForVisible(Window: HWND; Param: LongInt): LongInt;
 var
   Process: DWORD;
-  Place: Integer;
 begin
   { Go on with the next one. }
   Result := 1;
   Process := 0;
   GetWindowThreadProcessId(Window, Process);
-  for Place := 0 to GetArrayLength(Closing) - 1 do
-    if (Closing[Place] = Process) and (IsWindowVisible(Window) <> 0) then
+  if (IsWindowVisible(Window) <> 0) and IsChosen(Process) then
+  begin
+    HasVisible := True;
+    if ClosesVisible then
+      PostMessage(Window, WM_CLOSE, 0, 0);
+  end;
+end;
+
+{ The same, for those that nobody sees. }
+function CloseHidden(Window: HWND; Param: LongInt): LongInt;
+var
+  Process: DWORD;
+begin
+  Result := 1;
+  Process := 0;
+  GetWindowThreadProcessId(Window, Process);
+  if IsChosen(Process) then
+    if ClassOf(Window) = HiddenClass then
       PostMessage(Window, WM_CLOSE, 0, 0);
 end;
 
-{ Closes all its windows as their button does: Leview can still ask about what is not saved. Another copy of Leview,
-  in another folder, is left alone. }
-procedure CloseWindows;
+{ Finds the processes of this Leview. Another copy of it, in another folder, is left alone. }
+procedure ChooseProcesses;
 var
   Locator, Service, Programs, Item: Variant;
   Place: Integer;
@@ -211,25 +251,50 @@ begin
   except
     Log('The processes could not be read: ' + GetExceptionMessage);
   end;
-  if GetArrayLength(Closing) > 0 then
-    EnumWindows(CreateCallback(@CloseIfChosen), 0);
 end;
 
-{ Returns whether Leview is closed. It closes it only if the user accepts. }
+{ Whether the user sees any window of Leview. If it `Closes` them, it is as their button does: Leview can still ask about
+  what is not saved. }
+function FindVisible(Closes: Boolean): Boolean;
+begin
+  ChooseProcesses;
+  ClosesVisible := Closes;
+  HasVisible := False;
+  if GetArrayLength(Closing) > 0 then
+    EnumWindows(CreateCallback(@LookForVisible), 0);
+  Result := HasVisible;
+end;
+
+{ A Leview in the background has nothing to save. With this it ends, or it does when its last window closes. }
+procedure LeaveBackground;
+begin
+  ChooseProcesses;
+  if GetArrayLength(Closing) > 0 then
+    EnumWindows(CreateCallback(@CloseHidden), 0);
+end;
+
+{ Returns whether Leview is closed. It closes its windows only if the user accepts. One without windows is not asked about. }
 function MakeRoom(Silent: Boolean; Question: String): Boolean;
 begin
   Result := not IsOpen;
   if (not Result) and Silent then
   begin
     { Whoever installs without questions has closed it, and it may be about to end. }
+    LeaveBackground;
     Result := WaitForEnd;
     exit;
+  end;
+  if (not Result) and not FindVisible(False) then
+  begin
+    LeaveBackground;
+    Result := WaitForEnd;
   end;
   while not Result do
   begin
     if MsgBox(CustomMessage(Question), mbConfirmation, MB_OKCANCEL) <> IDOK then
       exit;
-    CloseWindows;
+    LeaveBackground;
+    FindVisible(True);
     Result := WaitForEnd;
   end;
 end;
