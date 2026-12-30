@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::teletext;
 use crate::videos::ffmpeg;
 
 const SECONDS: u32 = 20;
@@ -85,5 +86,5 @@ pub fn make(folder: &Path, card: &Path) -> anyhow::Result<()> {
         &folder.join("two-audio.mkv"),
     )?;
     fs::remove_dir_all(inside)?;
-    Ok(())
+    teletext::make(folder, &film)
 }

@@ -201,20 +201,6 @@ texts = [
 
 [[library]]
 program = "libmpv-2.dll"
-name = "lcevcdec"
-revision = "741fb7c869cf61012f7dcebfcd9e56981198c78b"
-licence = "BSD-3-Clause-Clear AND LicenseRef-LCEVCdec-COPYING"
-texts = [
-    "libraries/lcevcdec-COPYING.txt",
-    "libraries/lcevcdec-LICENSE.txt",
-    "libraries/lcevcdec-licenses-fmt-LICENSE.txt",
-    "libraries/lcevcdec-licenses-nlohmann-json-LICENSE.MIT.txt",
-    "libraries/lcevcdec-licenses-FFmpeg-LICENSE.txt",
-]
-unresolved = "its COPYING says that it must not adopt the license of the project that incorporates it"
-
-[[library]]
-program = "libmpv-2.dll"
 name = "lcms2"
 revision = "1112313b3784ced9297d8c0ee076aba17499827a"
 licence = "MIT"
@@ -967,14 +953,6 @@ texts = ["libraries/zstd-LICENSE.txt"]
 
 [[library]]
 program = "libmpv-2.dll"
-name = "zvbi"
-revision = "34bb6f660c5c1bacd4a66cc7b22311e4ca3c1ab5"
-licence = "GPL-2.0-only AND GPL-2.0-or-later AND LGPL-2.0-or-later"
-texts = ["libraries/zvbi-COPYING.txt"]
-unresolved = "its src/pdc.c and src/packet-830.c name version 2 of the GPL, without a later one"
-
-[[library]]
-program = "libmpv-2.dll"
 name = "C++/WinRT"
 revision = "2.0.250303.1"
 licence = "MIT"
@@ -1207,7 +1185,7 @@ texts = [
     "libraries/openal-soft-LICENSE-pffft.txt",
     "libraries/Apache-2.0.txt",
     "libraries/openal-soft-LICENSE.BSD-3-Clause.txt",
-    "libraries/lcevcdec-licenses-fmt-LICENSE.txt",
+    "libraries/openal-soft-fmt-LICENSE.txt",
     "libraries/openal-soft-gsl-LICENSE.txt",
     "libraries/openal-soft-notices.txt",
 ]

@@ -104,6 +104,9 @@ const JUMP_LIMIT: Duration = Duration::from_secs(2);
 /// MP3 whose quality changes has no better guess than the one of its first frames.
 const EXACT_SONGS: [&str; 6] = ["ape", "aiff", "flac", "mkv", "mov", "wav"];
 
+/// Subtitles that this libmpv has no decoder for (decision 0016). They would show nothing, so nobody is told of them.
+const TELETEXT: &str = "dvb_teletext";
+
 /// Numbers of the observed properties.
 const PAUSE: u64 = 1;
 const END: u64 = 2;
@@ -627,6 +630,8 @@ impl<'a, W: Write> Player<'a, W> {
         let has_video = info.video.is_some();
         let own = info.tracks.iter().filter(|track| !track.external);
         let has_sound = own.clone().any(|track| track.kind == TrackKind::Audio);
+        let has_more = own.count() > usize::from(has_video) + usize::from(has_sound);
+        info.tracks.retain(can_be_played);
         // Several names of the same format come together.
         let is_exact = has_video || format.split(',').any(|name| EXACT_SONGS.contains(&name));
         self.file = Some(OpenFile {
@@ -641,7 +646,7 @@ impl<'a, W: Write> Player<'a, W> {
             duration_ms: info.duration_ms,
             has_video,
             has_sound,
-            has_more: own.count() > usize::from(has_video) + usize::from(has_sound),
+            has_more,
             started: false,
             said: None,
             position: None,
@@ -662,7 +667,8 @@ impl<'a, W: Write> Player<'a, W> {
         let Some(file) = &mut self.file else {
             return Ok(());
         };
-        let tracks = info(self.mpv).tracks;
+        let mut tracks = info(self.mpv).tracks;
+        tracks.retain(can_be_played);
         // Between two files there are none.
         if tracks.is_empty() || (!chosen && tracks == file.tracks) {
             return Ok(());
@@ -921,6 +927,10 @@ fn patience(file: Option<&OpenFile>, jumping: Option<Jump>) -> Duration {
     next.map_or(Duration::from_secs(60), |moment| {
         moment.saturating_duration_since(Instant::now())
     })
+}
+
+fn can_be_played(track: &Track) -> bool {
+    track.codec.as_deref() != Some(TELETEXT)
 }
 
 /// What mpv knows about the file that it has just opened.

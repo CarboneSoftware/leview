@@ -7,8 +7,8 @@ GPUI and distributed from the GitHub repository `CarboneSoftware/leview`.
 
 Documents language: English
 
-State: version 1.0.0 is built and tested, but not published. Publishing waits for two licences inside
-libmpv (zvbi and LCEVCdec) and for the public key of the updates: see [releasing](releasing.md).
+State: version 1.0.0 is built and tested, but not published. Publishing waits for the public key of the
+updates and for the upload of our build of libmpv to GitHub: see [releasing](releasing.md).
 
 ## Repositories
 
@@ -31,12 +31,13 @@ Decisions that shaped it: [0001 stack](decisions/0001-stack.md),
 [0003 vendored renderer](decisions/0003-vendored-gpui-renderer.md),
 [0004 media engine](decisions/0004-media-engine.md),
 [0005 image decoding](decisions/0005-image-decoding.md),
-[0011 local checks and releases](decisions/0011-local-checks-and-releases.md).
+[0011 local checks and releases](decisions/0011-local-checks-and-releases.md),
+[0016 our own build of libmpv](decisions/0016-own-libmpv-build.md).
 
 ## Stack
 
 - Language and interface: Rust 1.100.1, GPUI 0.3.0.
-- Media: libmpv 0.42, FFmpeg 9.1, libheif, Rust image decoders.
+- Media: libmpv 0.42 (our own build), FFmpeg 9.1, libheif, Rust image decoders.
 - Editor drawing: Direct2D and DirectWrite.
 - Storage: JSON files in `%LOCALAPPDATA%\Leview`.
 - Tests: `cargo test`, GPUI test windows, UI Automation for end-to-end.

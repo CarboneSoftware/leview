@@ -3,12 +3,13 @@
 Leview is free software under GPL-3.0-or-later. Its source code is at
 https://github.com/CarboneSoftware/leview, under the tag of each version (`v<version>`).
 
-It comes with these programs of others, exactly as they are published. Their licences, and those of the libraries
-inside them, are in the list of third-party licences that Leview shows in Settings and that is installed beside it.
+It comes with these programs of others. FFmpeg is exactly as its builder publishes it. The library of mpv is our own build
+of its source code, without changes in it. Their licences, and those of the libraries inside them, are in the list of
+third-party licences that Leview shows in Settings and that is installed beside it.
 
 | Program | Source code | Published as |
 | --- | --- | --- |
-| mpv 0.42.0 (`libmpv-2.dll`) | https://github.com/mpv-player/mpv, tag `v0.42.0`, commit `b0841e8c4d156b8403dc1876c4cbd9011eb583f3` | https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-gpl.zip |
+| mpv 0.42.0 (`libmpv-2.dll`) | https://github.com/mpv-player/mpv, tag `v0.42.0`, commit `b0841e8c4d156b8403dc1876c4cbd9011eb583f3` | https://github.com/CarboneSoftware/leview/releases/download/libmpv-0.42.0-leview.1/libmpv-0.42.0-leview.1-x86_64.zip |
 | FFmpeg 9.1 (`ffmpeg.exe`, `ffprobe.exe`) | https://github.com/FFmpeg/FFmpeg, commit `74e4393595cf2b5857f0da925c4e0dd74ea306e5` | https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z |
 
 FFmpeg has files of libjpeg: this software is based in part on the work of the Independent JPEG Group.
@@ -38,11 +39,19 @@ https://github.com/CarboneSoftware/leview/issues.
 
 ## Libraries inside `libmpv-2.dll`
 
-mpv builds it with its script `ci/build-mingw64-full.sh`, in the image `win64-gpl` of
-https://github.com/BtbN/FFmpeg-Builds. mpv does not record which image it used. The table has the
-revisions in the last commit of that project before mpv 0.42.0 was published,
-`c63bb308a1de656b425c132a8102f8fd5389afc5`, of 4 November 2026. The libraries that say their version inside
-`libmpv-2.dll`, which are FFmpeg, SVT-AV1 and OpenSSL, say the one of the table.
+We build it with the scripts in `native/libmpv` of the source code of Leview: https://github.com/CarboneSoftware/leview,
+under the tag of the version of Leview. `build.sh` is `ci/build-mingw64-full.sh` of mpv with fixed revisions and without
+two libraries, those for teletext and for the enhancement layer of LCEVC. `docs/decisions/0016-own-libmpv-build.md` says why,
+and how to repeat the build. `BUILD.txt`, in the published file, has the image, the revisions, the compilers and the options.
+
+It is built in this image of https://github.com/BtbN/FFmpeg-Builds, which has the compilers and the libraries of the table
+below already built:
+
+`ghcr.io/btbn/ffmpeg-builds/win64-gpl@sha256:5bba0b6c56813c2be53dbe5179a58944d6ccb7c12df9b585c985f8088db57734`
+
+Its content is that of commit `162691525a439dbec17f5d01a8d241f134b7516d` of that project, where the recipe of each library is, with
+the changes that it makes to its source code. That commit has the revisions of
+`c63bb308a1de656b425c132a8102f8fd5389afc5`, of 4 November 2026, and only leaves the library for teletext out.
 
 FFmpeg inside it: https://github.com/FFmpeg/FFmpeg, commit
 `baa68e68b34e2de912eb7e94342cebd2545f05ed`.
@@ -67,7 +76,6 @@ FFmpeg inside it: https://github.com/FFmpeg/FFmpeg, commit
 | gnulib | https://git.savannah.gnu.org/git/gnulib | `5df606bbd0ef54a8f150c3303c870b9381a661f0` |
 | harfbuzz | https://github.com/harfbuzz/harfbuzz | `75d8ac5d2313842550174eaab0cbaf653c8f2f77` |
 | kvazaar | https://github.com/ultravideo/kvazaar | `1f11f9ae33ef0cbe48a7d335b7144af1ecfe8092` |
-| lcevcdec | https://github.com/v-novaltd/LCEVCdec | `741fb7c869cf61012f7dcebfcd9e56981198c78b` |
 | lcms2 | https://github.com/mm2/Little-CMS | `1112313b3784ced9297d8c0ee076aba17499827a` |
 | libaribb24 | https://github.com/nkoriyama/aribb24 | `5e9be272f96e00f15a2f3c5f8ba7e124862aec38` |
 | libaribcaption | https://github.com/xqq/libaribcaption | `37dde0f32652c32aa98bf92278944d1cfb2e7354` |
@@ -151,13 +159,10 @@ FFmpeg inside it: https://github.com/FFmpeg/FFmpeg, commit
 | zix | https://github.com/drobilla/zix | `17d632393f5addb6fa24dda2927b96515407cca7` |
 | zlib | https://github.com/madler/zlib | `9d314c341b2ce16e01ae44e27ec3dd2f32aa58fd` |
 | zstd | https://github.com/facebook/zstd | `49cf51799ea051457f57243527aa2058f999f005` |
-| zvbi | https://github.com/zapping-vbi/zvbi | `34bb6f660c5c1bacd4a66cc7b22311e4ca3c1ab5` |
 
-The image has them all. mpv may leave some of them out of the library.
+The image has them all. The build may leave some of them out of the library.
 
-mpv adds these when it builds. It takes the newest revision of some of them, without saying which one. For those, the
-table has the last one before the build, of 4 November 2026. That of LuaJIT is in the library, whose version is the time of
-the commit:
+`build.sh` adds these, at exactly these revisions:
 
 | Library | Source code | Revision |
 | --- | --- | --- |
@@ -169,13 +174,17 @@ the commit:
 | subrandr | https://github.com/afishhh/subrandr | `a41311bb5e382abcc47ef141e2ea1098d22a8d58` |
 | uchardet | https://gitlab.freedesktop.org/uchardet/uchardet | `v0.0.8` |
 
-The compilers add their own libraries. The version of GCC is that of the image, and that of Rust is in the library.
-subrandr also brings the libraries written in Rust of its `Cargo.lock`, which are at https://crates.io:
+The headers of C++/WinRT are generated from the metadata of Windows that is in https://github.com/microsoft/windows-rs, commit
+`65c0c07b5b88ac031cf56acddd9f892efee1634a`. It only describes the interfaces of Windows: no code of windows-rs is in the library.
+
+The compilers add their own libraries. The versions of GCC and Rust are those of the image:
 
 | Library | Source code | Version |
 | --- | --- | --- |
 | GCC runtime | https://gcc.gnu.org/git/gcc.git | `16.2.0` |
 | Rust standard library | https://github.com/rust-lang/rust | `1.99.1` |
+
+subrandr also brings the libraries written in Rust of its `Cargo.lock`, which are at https://crates.io.
 
 ## Libraries inside `ffmpeg.exe` and `ffprobe.exe`
 

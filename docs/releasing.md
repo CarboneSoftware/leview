@@ -50,21 +50,33 @@ rsign verify -p rsign2.pub -x test.minisig test.txt
 | The key and its copies, or the password | Nobody can be updated any more. Create another key, release a version with it, and ask everybody to install it by hand once |
 | The secret: somebody else has both | The same, at once. Say on the page of the project which versions not to trust |
 
-## Before the first version: two licences that are not resolved
+## Once for each build of libmpv: upload it
 
-mpv comes already built, as `libmpv-2.dll`, with these two libraries inside. Leview and that build of mpv are under
-version 3 of the GPL, and it is not resolved whether they can be given with it:
+`libmpv-2.dll` is our own build of mpv, without two libraries whose licences do not go with that of Leview (decision
+[0016](decisions/0016-own-libmpv-build.md)). `native/manifest.toml` has its address on GitHub and its SHA-256. Until the file
+is there, `cargo xtask fetch-native` fails on any other computer, and whoever receives Leview cannot get it. So upload it
+before the first version:
 
-| Library | What it is for | What its text says |
-| --- | --- | --- |
-| zvbi | Teletext subtitles | `src/pdc.c` and `src/packet-830.c` name version 2 of the GPL, without a later one |
-| LCEVCdec | A video format, LCEVC | Its `COPYING` says that it must not adopt the license of the project that incorporates it, and that the exclusion of patent licenses remains |
+1. The file is `target/libmpv/libmpv-0.42.0-leview.1-x86_64.zip`. Check that `Get-FileHash` says the SHA-256 of the manifest.
+2. On GitHub, in `CarboneSoftware/leview`, create a release with the new tag `libmpv-0.42.0-leview.1`, and add the file with
+   its name unchanged.
+3. Mark it as a **pre-release**, and never as the latest one. The updates ask GitHub for the latest release, which is never a
+   pre-release. If it were the latest, nobody would be told of a new version of Leview.
+4. Check it: delete `native/cache/mpv` and run `cargo xtask fetch-native`.
 
-`native/libraries.toml` marks them with `unresolved`. While there is one, `cargo xtask release` refuses to publish and
-names it, and a rehearsal says so and goes on. One of these lifts it, for each library:
+Do not replace nor delete that file later: the versions of Leview that use it need it.
 
-- A `libmpv-2.dll` that is built without it. Change `native/manifest.toml`, and take the library out of
-  `native/libraries.toml` and `native/SOURCES.md`.
+For a new version of mpv, or another build of the same one, follow the end of decision 0016. Write the new address and SHA-256
+in `native/manifest.toml`, run `cargo xtask fetch-native` and `cargo xtask licences`, commit the changes, and upload the file as
+another pre-release.
+
+## If a licence is not resolved
+
+`cargo xtask licences` fails if a library has a licence that is not in its list of those that go with GPL-3.0. While it is not
+known whether a library can be included, its entry in `native/libraries.toml` has `unresolved = "why"`. Then `cargo xtask release`
+refuses to publish and names it, and a rehearsal says so and goes on. There are none now. One of these lifts it:
+
+- A build without that library. Take it out of `native/libraries.toml` and `native/SOURCES.md`, with its texts.
 - A written decision of the maintainer, in `docs/decisions/`. In `native/libraries.toml`, change `unresolved = "…"` to
   `decision = "docs/decisions/….md"`. Only taking the mark out is not enough: the check of the licences then fails.
 

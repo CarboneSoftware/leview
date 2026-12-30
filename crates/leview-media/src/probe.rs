@@ -548,6 +548,10 @@ mod tests {
         let probe = |name: &str| probe(&program, &folder.join("fixtures").join(name), || false);
         let facts = probe("video/rotated.mp4").unwrap();
         assert_eq!(facts.video.unwrap().size, Some([640, 360]));
+        // The player does not show the first one, but the file has it.
+        let facts = probe("tracks/teletext.ts").unwrap();
+        let formats = facts.subtitles.iter().map(|track| track.format.as_deref());
+        assert_eq!(formats.collect::<Vec<_>>(), [Some("Teletext"), Some("DVB")]);
         // These are not formats of Leview, although FFmpeg can read the second one.
         for name in ["image/not-an-image.jpg", "image/sample.png", "none.mp4"] {
             assert!(probe(name).is_err(), "{name}");

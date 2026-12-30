@@ -183,6 +183,8 @@ mod tests {
             r#"{"tag_name":"1.1.0"}"#,
             r#"{"tag_name":"vv1.1.0"}"#,
             r#"{"tag_name":"v1.1.0/../../other"}"#,
+            // The other releases of the repository, if one were ever the latest.
+            r#"{"tag_name":"libmpv-0.42.0-leview.1"}"#,
             r#"{"message":"API rate limit exceeded"}"#,
         ] {
             assert_eq!(read(wrong), None, "{wrong}");
