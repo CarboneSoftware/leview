@@ -16,6 +16,7 @@ Run them from the repository root. Phase 01 creates them unless another phase is
 | --- | --- |
 | Check that the tools are installed | `cargo xtask doctor` |
 | Download mpv and FFmpeg, build libheif | `cargo xtask fetch-native` (needed before building Leview) |
+| Build libmpv without zvbi and LCEVCdec, in `target/libmpv` (decision 0016) | `powershell -ExecutionPolicy Bypass -File native/libmpv/build.ps1` (needs Docker Desktop; about ten minutes) |
 | Create the sample files for tests | `cargo xtask fixtures` |
 | Run | `cargo run -p leview --release -- <file>` |
 | Format | `cargo fmt --all` |
