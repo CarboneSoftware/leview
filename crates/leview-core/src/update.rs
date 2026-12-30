@@ -7,9 +7,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The public half of the key with which the maintainer signs each installer: the second line of its `.pub` file.
 ///
-/// PENDING: the maintainer has not made it yet (see `docs/releasing.md`). Without it, Leview accepts no update and
-/// `cargo xtask release` refuses to publish. The other half never comes near this repository.
-pub const PUBLIC_KEY: Option<&str> = None;
+/// The other half never comes near this repository. See `docs/releasing.md` for what happens if it changes or is lost.
+pub const PUBLIC_KEY: Option<&str> =
+    Some("U0wvDz0gCopRA51fkyt69bYUpuUT/5532BeOxl2MAkR0XjawL2vconAC");
 
 /// Where the releases are, in GitHub.
 pub const REPOSITORY: &str = "CarboneSoftware/leview";
