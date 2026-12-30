@@ -545,7 +545,7 @@ fn the_sliders_of_the_player_say_their_keys() {
             ("bench/song/Marea baja.mp3", "cover"),
         ] {
             let settings = format!(
-                r#"{{"version":1,"volume":0,"language":"{language}","theme":"{theme}","update_check":false,"default_app_offer_done":true}}"#
+                r#"{{"version":1,"background":false,"volume":0,"language":"{language}","theme":"{theme}","update_check":false,"default_app_offer_done":true}}"#
             );
             let leview = Leview::start_with_settings(&[samples.join(file)], &settings).unwrap();
             leview

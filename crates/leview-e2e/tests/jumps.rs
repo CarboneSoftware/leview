@@ -45,7 +45,7 @@ fn start(sample: &Sample) -> Leview {
     let file: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/fixtures")
         .join(sample.file);
-    let settings = r#"{"version":1,"volume":0,"language":"en","update_check":false,"default_app_offer_done":true}"#;
+    let settings = r#"{"version":1,"background":false,"volume":0,"language":"en","update_check":false,"default_app_offer_done":true}"#;
     Leview::start_with_settings(&[file], settings).unwrap()
 }
 

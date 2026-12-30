@@ -1,8 +1,8 @@
 # Leview
 
 A free Windows 11 application that opens images, videos and music without extra codecs, and does the edits people
-use most: crop, rotate, draw, write and trim. It opens files: it does not index them, and it does not run in the
-background unless you ask it to.
+use most: crop, rotate, draw, write and trim. It opens files: it does not index them. It stays ready in the
+background, and you can turn that off.
 
 Made by Servaltek.
 
@@ -84,10 +84,9 @@ To remove Leview, use **Installed apps** in Windows Settings.
 
 ### Keeping Leview ready
 
-When you close its last window, Leview ends, and nothing of it starts with Windows. If you prefer that your files open
-sooner, turn on **Keep Leview in the background** in **Settings**. Leview then starts with Windows without showing anything,
-and stays after you close its windows. It uses some memory all that time. There is no icon beside the clock: turn it off in
-the same place.
+So that your files open sooner, Leview starts with Windows without showing anything, and stays after you close its windows.
+It uses some memory all that time. There is no icon beside the clock: to stop it, turn off **Keep Leview in the background**
+in **Settings**. Leview then ends when you close its last window, and nothing of it starts with Windows.
 
 ## Keyboard
 

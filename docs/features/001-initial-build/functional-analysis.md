@@ -9,7 +9,7 @@ the three applications Windows ships for those files, which its author finds hea
 complex than needed. Leview opens any common format without asking the user to install codecs,
 shows the file's details, and offers the basic edits people reach for most: crop, rotate, draw,
 add text and shapes on images, and trim videos and songs. It is a file opener, not a library:
-it indexes nothing, and it runs in the background only if the user turns that on. The interface is
+it indexes nothing, and it stays ready in the background until the user turns that off. The interface is
 minimalist, with light and dark themes and a configurable accent colour.
 
 **Goals**
@@ -718,7 +718,7 @@ Priority: must
 One place gathers theme, accent colour, language, default application, background, video history, update
 check, and an About section with the version and third-party licences.
 
-*Keep Leview in the background* is off by default (changed on 2026-12-30, decision 0016). While it is on,
+*Keep Leview in the background* is on by default (changed on 2026-12-30, decision 0016). While it is on,
 Leview starts with Windows without showing anything and stays after its last window closes, so that files
 open sooner.
 
@@ -795,11 +795,11 @@ The installer does not exceed 150 MB.
 1080p at 60 frames per second plays without visible stutter on the reference computer. 4K at 60 frames
 per second does so when the graphics hardware can decode that codec.
 
-### NFR-07 — No background activity unless the user asks for it
+### NFR-07 — No background activity once the user turns it off
 
-No Leview process remains after its last window closes, and nothing starts with Windows, unless the user
-turns on *Keep Leview in the background* (FR-44). It is off by default. Turning it off or uninstalling
-Leview brings back both.
+*Keep Leview in the background* (FR-44) is on from the installation. Once the user turns it off, no Leview
+process remains after its last window closes, and nothing starts with Windows. Updating or installing again
+does not turn it back on. Uninstalling removes both.
 
 ### NFR-08 — Privacy
 

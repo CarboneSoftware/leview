@@ -177,7 +177,7 @@ impl Default for Settings {
             available_update: None,
             dismissed_update: None,
             default_app_offer_done: false,
-            background: false,
+            background: true,
         }
     }
 }
@@ -377,25 +377,25 @@ mod tests {
         assert_eq!(Settings::parse(wrong.as_bytes()), Some(default));
     }
 
-    /// Nothing stays nor starts with Windows unless the user has said so.
+    /// It is on from the installation, and off only for who has said so.
     #[test]
-    fn the_background_is_only_for_who_asks_for_it() {
+    fn the_background_is_on_until_the_user_turns_it_off() {
         let background = |text: &str| Settings::parse(text.as_bytes()).unwrap().background;
-        assert!(!Settings::default().background);
+        assert!(Settings::default().background);
         for text in ["{}", r#"{"background":1}"#, r#"{"background":"true"}"#] {
-            assert!(!background(text), "{text}");
+            assert!(background(text), "{text}");
         }
-        let on = Settings {
-            background: true,
+        let off = Settings {
+            background: false,
             ..Settings::default()
         };
-        assert!(background(&serde_json::to_string(&on).unwrap()));
+        assert!(!background(&serde_json::to_string(&off).unwrap()));
         let mut other = Settings {
             volume: 5,
             ..Settings::default()
         };
-        other.follow(&Settings::default(), &on);
-        assert_eq!((other.volume, other.background), (5, true));
+        other.follow(&Settings::default(), &off);
+        assert_eq!((other.volume, other.background), (5, false));
     }
 
     #[test]

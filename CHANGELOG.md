@@ -15,8 +15,8 @@ The first version.
 - Music: a queue with covers, shuffle and repeat. Songs can be trimmed.
 - The images and videos of a folder one after another, and files moved to the Recycle Bin.
 - Light and dark themes, an accent colour, Spanish and English, the media keys of Windows, and use with the keyboard alone.
-- Leview can stay in the background and start with Windows, so that files open sooner. It is off until you turn it on in its
-  settings: without that, nothing stays nor starts with Windows.
+- Leview stays in the background and starts with Windows, so that files open sooner. It does from the installation. Turn it
+  off in its settings, and nothing stays nor starts with Windows.
 - An installer for one user, which needs no administrator, and updates from its own window.
 
 ### Known limits

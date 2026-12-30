@@ -1,4 +1,5 @@
-//! What Windows starts when the user signs in. Leview is there only if the user has asked for it (decision 0016).
+//! What Windows starts when the user signs in. Leview is there from its installation until the user
+//! turns it off (decision 0016).
 //!
 //! The user can also turn it off in Windows, which writes that somewhere else. Nothing here touches that choice.
 

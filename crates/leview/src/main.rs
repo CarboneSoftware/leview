@@ -139,7 +139,7 @@ fn media_library() -> io::Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name(leview_media::LIBRARY))
 }
 
-/// Tells Windows what Leview opens, and lets the workers of the images run this program. That permission goes away with the
+/// Tells Windows what Leview opens and to start it with the user, and lets the workers of the images run this program. That permission goes away with the
 /// file that an update replaces, and without it the first image would take longer.
 fn register() -> anyhow::Result<()> {
     if let Err(error) = sandbox().prepare(&env::current_exe()?) {
@@ -148,6 +148,13 @@ fn register() -> anyhow::Result<()> {
     let texts = Texts::new(Language::for_windows(&locale::display_languages()));
     let description = texts.text("application-description");
     registration::register(&env::current_exe()?, &description)?;
+    // From the first installation, unless the user has turned it off since. Leview works the same without it.
+    if own_folder().is_none()
+        && background::is_wanted()
+        && let Err(error) = startup::set(true)
+    {
+        trace::failure("startup_failed", &error);
+    }
     Ok(())
 }
 

@@ -43,8 +43,9 @@ const INSTALLATION: Duration = Duration::from_secs(180);
 const PROGRAM: &str = "LEVIEW_E2E_EXE";
 
 /// Settings with which Leview makes no sound and does not offer to be the default application, which it does if it
-/// is installed on this computer.
-pub const SILENT: &str = r#"{"version":1,"volume":0,"default_app_offer_done":true}"#;
+/// is installed on this computer. It ends with its last window.
+pub const SILENT: &str =
+    r#"{"version":1,"background":false,"volume":0,"default_app_offer_done":true}"#;
 
 /// The same, with Leview in the background: it goes on without windows. It is not that of the user, so Windows never starts
 /// it.

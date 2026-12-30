@@ -83,7 +83,7 @@ requests), `ui/` (tokens, icons, components, text input), `windows/` (`media`, `
 | Checks and releases | Local commands; no GitHub Actions | 0011 |
 | Installer | Inno Setup 6, per user, Spanish and English | 0012 |
 | Updates | GitHub Releases, verified with a minisign signature | 0013 |
-| Background | Off by default. `Run` entry of the user, a process without windows and a spare image worker | 0016 |
+| Background | On by default. `Run` entry of the user, a process without windows and a spare image worker | 0016 |
 | End-to-end tests | UI Automation from Rust | 0014 |
 | Texts | Fluent files, `es` and `en` | — |
 
@@ -128,7 +128,7 @@ All in `%LOCALAPPDATA%\Leview\`, or in the folder given by `LEVIEW_DATA_DIR` (us
 | `last_update_check` | UTC time or null | null |
 | `available_update`, `dismissed_update` | version or null | null |
 | `default_app_offer_done` | bool | `false` |
-| `background` | bool: start with Windows and stay without windows | `false` |
+| `background` | bool: start with Windows and stay without windows | `true` |
 
 `history.json`: `{"version":1,"entries":[{"path","size","position_ms","duration_ms","saved_at"}]}`. At
 most 200 entries, oldest `saved_at` removed first. A video is recognised by path (case-insensitive) and
@@ -192,7 +192,7 @@ large for Leview".
 | `leview.exe` | Start screen, in a new window |
 | `leview.exe <file>…` | Opens the files following `OpenPlan`; hands them to the running instance if there is one |
 | `leview.exe -Embedding` | Started by COM. Waits for an activation; exits after 10 s without one |
-| `leview.exe --register` / `--unregister` | Writes or removes the file-type registration of 5.6. The second one also removes the start with Windows |
+| `leview.exe --register` / `--unregister` | Writes or removes the file-type registration of 5.6, and the start with Windows. The first one leaves that out if `background` is off |
 | `leview.exe --after-update` | Reopens the windows of `reopen.json`. Without any, and with `background` on, it is as `--background` |
 | `leview.exe --background` | Started by Windows. Stays without windows; ends without showing anything if `background` is off or another instance is running |
 | `leview.exe --worker image\|media\|export\|print` | Internal. Runs before any GPUI code |
@@ -331,7 +331,7 @@ Written under `HKCU\Software` by `leview.exe --register`, from `FormatInfo`. Rem
   `RegisteredApplications\Leview`.
 - `SHChangeNotify(SHCNE_ASSOCCHANGED)` at the end.
 
-Only while the setting `background` is on (0016), written and removed by the settings:
+Only while the setting `background` is on (0016), written by `--register` and by the settings, which also remove it:
 `Software\Microsoft\Windows\CurrentVersion\Run`, value `Leview` → `"<path>\leview.exe" --background`. A Leview
 with `LEVIEW_DATA_DIR`, or built with `e2e`, never touches it. The choice of the user in *Startup apps* of
 Windows is left alone.
@@ -392,7 +392,7 @@ AIFF stay lossless. Tags and cover are kept.
 - **Process lifetime.** Every worker and ffmpeg job belongs to a job object with
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so nothing survives the UI process (NFR-07). GPUI has
   `QuitMode::Explicit`: `app::end_without_windows` ends the program after its last window, once no file is on
-  its way to it. Nothing stays nor starts with Windows unless the user turns on `background` (0016). Then the
+  its way to it. While `background` is on (0016), which it is until the user turns it off, the
   process goes on without windows, keeps its COM object and has a spare image worker while
   `background::is_on`. The installer ends it through a hidden window of the class `LeviewBackground`.
 - **Logging and measurement.** No log by default. `LEVIEW_TRACE=<file>` writes one JSON line per event:

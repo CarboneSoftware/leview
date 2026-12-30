@@ -1,5 +1,5 @@
-//! Leview without windows (decision 0016). Only if the user asks for it, it starts with Windows, shows nothing, and goes on
-//! after its last window closes, so that the next file opens sooner.
+//! Leview without windows (decision 0016). Until the user turns it off, it starts with Windows, shows nothing, and goes
+//! on after its last window closes, so that the next file opens sooner.
 
 use std::io;
 use std::sync::Arc;
@@ -47,17 +47,22 @@ pub struct Background {
 
 impl Global for Background {}
 
-/// Whether the program goes on without windows. While it does, a worker waits for the next image.
+/// Whether the program goes on without windows. While it does, a worker waits for the next image. Not while nobody knows
+/// what the user wants, who may have turned it off.
 pub fn is_on(cx: &App) -> bool {
     let this = cx.global::<Background>();
-    !this.has_left && !this.is_unreachable && Preferences::of(cx).background
+    !this.has_left
+        && !this.is_unreachable
+        && Preferences::are_known(cx)
+        && Preferences::of(cx).background
 }
 
 pub fn trouble(cx: &App) -> Option<Trouble> {
     cx.global::<Background>().trouble
 }
 
-/// Whether the user had asked for it, for a process that would show nothing. If that cannot be read, it is no. It reads the
+/// Whether the user wants it, for a process that would show nothing. Yes if they have never chosen, and no if what they
+/// chose cannot be read. It reads the
 /// disk, so it is for before there is an interface.
 pub fn is_wanted() -> bool {
     data_folder()
@@ -201,12 +206,15 @@ mod tests {
     use super::testing::use_fake_startup;
     use super::*;
     use crate::i18n::Language;
+    use crate::preferences::testing::{late, unread};
     use crate::workers::ImageWorker;
 
     #[gpui::test]
     fn windows_is_told_only_what_the_user_chooses(cx: &mut TestAppContext) {
         let fake = cx.update(|cx| {
             app::init(Language::English, cx);
+            assert!(is_on(cx));
+            Preferences::change(cx, |settings| settings.background = false);
             assert!(!is_on(cx));
             use_fake_startup(cx)
         });
@@ -256,12 +264,12 @@ mod tests {
             app::init(Language::English, cx);
             start(None, spare.clone(), true, cx);
         });
-        assert!(!spare.is_kept());
+        assert!(spare.is_kept(), "it is on until the user turns it off");
         let choose_now = |on: bool, cx: &mut TestAppContext| {
             cx.update(|cx| choose(on, cx));
             cx.run_until_parked();
         };
-        for on in [true, false, true] {
+        for on in [false, true, false, true] {
             choose_now(on, cx);
             assert_eq!(spare.is_kept(), on);
         }
@@ -281,6 +289,21 @@ mod tests {
         cx.update(|cx| start(None, unreachable.clone(), false, cx));
         choose_now(true, cx);
         assert!(!unreachable.is_kept());
+    }
+
+    /// They may have turned it off.
+    #[gpui::test]
+    fn it_is_off_while_nobody_knows_what_the_user_wants(cx: &mut TestAppContext) {
+        let settings = cx.update(|cx| {
+            app::init(Language::English, cx);
+            late(cx)
+        });
+        assert!(!cx.update(|cx| is_on(cx)));
+        settings.send(Settings::default()).unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|cx| is_on(cx)));
+        cx.update(unread);
+        assert!(!cx.update(|cx| is_on(cx)));
     }
 
     /// One with a data folder of its own, such as those of the tests.

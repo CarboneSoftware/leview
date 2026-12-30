@@ -384,6 +384,10 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+#ifndef Trial
+var
+  Code: Integer;
+#endif
 begin
   if CurStep <> ssPostInstall then
     exit;
@@ -393,6 +397,10 @@ begin
 #ifndef Trial
   if not Tell('--register') then
     SuppressibleMsgBox(CustomMessage('NotRegistered'), mbError, MB_OK, IDOK);
+  { Ready for the first file. It ends at once if the user has turned that off. After an update, --after-update does it. }
+  if ExpandConstant('{param:AFTERUPDATE|0}') <> '1' then
+    if not Exec(ExpandConstant('{app}\leview.exe'), '--background', '', SW_HIDE, ewNoWait, Code) then
+      Log('leview.exe --background could not start: ' + SysErrorMessage(Code));
 #endif
 end;
 

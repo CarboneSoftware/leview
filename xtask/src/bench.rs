@@ -374,7 +374,10 @@ fn video() -> anyhow::Result<Vec<Row>> {
     // All the runs share a folder, as those of a user do: what mpv compiles for the graphics card the first
     // time is kept there.
     let data = Folder::new()?;
-    fs::write(data.0.join("settings.json"), r#"{"version":1,"volume":0}"#)?;
+    fs::write(
+        data.0.join("settings.json"),
+        r#"{"version":1,"background":false,"volume":0}"#,
+    )?;
     let first_frame = || -> anyhow::Result<u64> {
         let leview = Leview::start_with(&data.0, &video)?;
         let time = leview.wait_for("video_first_frame", 1)?.t_us - leview.started;
@@ -432,7 +435,10 @@ fn audio() -> anyhow::Result<Vec<Row>> {
     );
 
     let data = Folder::new()?;
-    fs::write(data.0.join("settings.json"), r#"{"version":1,"volume":0}"#)?;
+    fs::write(
+        data.0.join("settings.json"),
+        r#"{"version":1,"background":false,"volume":0}"#,
+    )?;
     let (mut cold, mut described, mut early) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..RUNS {
         let leview = Leview::start_with(&data.0, &song)?;
@@ -651,7 +657,10 @@ fn controls() -> anyhow::Result<Vec<Row>> {
     drop(leview);
 
     let data = Folder::new()?;
-    fs::write(data.0.join("settings.json"), r#"{"version":1,"volume":0}"#)?;
+    fs::write(
+        data.0.join("settings.json"),
+        r#"{"version":1,"background":false,"volume":0}"#,
+    )?;
     let video = videos::smooth(&fixtures::folder().join("bench"))?;
     let leview = Leview::start_with(&data.0, &video)?;
     leview.wait_for("video_first_frame", 1)?;
@@ -690,7 +699,7 @@ fn preview() -> anyhow::Result<Vec<Row>> {
     let data = Folder::new()?;
     fs::write(
         data.0.join("settings.json"),
-        r#"{"version":1,"volume":0,"video_history":false}"#,
+        r#"{"version":1,"background":false,"volume":0,"video_history":false}"#,
     )?;
 
     let (mut rows, mut times, mut afterwards) = (Vec::new(), Vec::new(), Vec::new());

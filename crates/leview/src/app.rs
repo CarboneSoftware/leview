@@ -655,6 +655,8 @@ mod tests {
     fn prepare(cx: &mut TestAppContext) -> Fakes {
         cx.update(|cx| {
             init(Language::English, cx);
+            // Most of these are about the end of the program.
+            Preferences::change(cx, |settings| settings.background = false);
             use_fake_files(cx)
         })
     }

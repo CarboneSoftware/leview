@@ -271,14 +271,14 @@ fn the_history_of_the_videos_is_turned_off_and_cleared(cx: &mut TestAppContext) 
 
 /// P1/AC-1 and AC-5 of the change that brought the background.
 #[gpui::test]
-fn the_background_is_off_until_the_user_wants_it(cx: &mut TestAppContext) {
+fn the_background_is_on_until_the_user_turns_it_off(cx: &mut TestAppContext) {
     let mut cx = show(cx);
     let cx = &mut cx;
     let windows = cx.update(|_, cx| use_fake_startup(cx));
     let told = || std::mem::take(&mut windows.lock().unwrap().told);
     assert_announced(cx, "Heading", "Background");
-    assert!(!settings(cx).background);
-    for on in [true, false] {
+    assert!(settings(cx).background);
+    for on in [false, true] {
         click(cx, "background-keep");
         assert_eq!(settings(cx).background, on);
         assert_eq!(told(), [on]);
@@ -287,8 +287,8 @@ fn the_background_is_off_until_the_user_wants_it(cx: &mut TestAppContext) {
 
     windows.lock().unwrap().is_locked = true;
     for text in [
-        "Windows couldn’t be told to start Leview. Turn this off and on again to retry.",
         "Windows couldn’t be told to stop starting Leview. Turn this on and off again to retry.",
+        "Windows couldn’t be told to start Leview. Turn this off and on again to retry.",
     ] {
         click(cx, "background-keep");
         assert_announced(cx, "Status", text);
@@ -296,7 +296,7 @@ fn the_background_is_off_until_the_user_wants_it(cx: &mut TestAppContext) {
     windows.lock().unwrap().is_locked = false;
     click(cx, "background-keep");
     assert!(cx.debug_bounds("background-status").is_none());
-    assert_eq!(told(), [true]);
+    assert_eq!(told(), [false]);
 }
 
 #[gpui::test]

@@ -212,15 +212,19 @@ fn windows_starts_it_without_showing_anything() {
     assert_eq!(leview.titles().unwrap(), ["sample.png - Leview"]);
 }
 
-/// P1/AC-4: also if nobody can know what the user wants.
+/// P1/AC-4. A damaged file has the values of the first time, and there the background is on.
 #[test]
 fn without_the_setting_windows_starts_nothing() {
-    for settings in [SILENT, "{\"background\": true, \"volu", "[]"] {
-        let mut leview = Leview::start_hidden(settings).unwrap();
-        assert!(leview.wait_for_exit().unwrap().success());
-        let events = leview.events().unwrap();
-        assert_eq!(events, ["process_start", "identified", "background_off"]);
-        assert_eq!(leview.window_count().unwrap(), 0);
+    let mut leview = Leview::start_hidden(SILENT).unwrap();
+    assert!(leview.wait_for_exit().unwrap().success());
+    let events = leview.events().unwrap();
+    assert_eq!(events, ["process_start", "identified", "background_off"]);
+    assert_eq!(leview.window_count().unwrap(), 0);
+
+    for settings in ["{}", "{\"background\": false, \"volu", "[]"] {
+        let leview = Leview::start_hidden(settings).unwrap();
+        leview.wait_for_event("background_started", 1).unwrap();
+        assert_stays_without_windows(&leview);
     }
 }
 

@@ -672,7 +672,7 @@ fn the_volume_is_of_each_window_and_the_next_one_has_the_last_choices() {
     drop(leview);
 
     // The next time that Leview starts.
-    let settings = r#"{"version":1,"volume":5,"time_display":"total"}"#;
+    let settings = r#"{"version":1,"background":false,"volume":5,"time_display":"total"}"#;
     let leview = Leview::start_with_settings(&[fixture("silent.mp4")], settings).unwrap();
     let window = leview.window().unwrap();
     leview
