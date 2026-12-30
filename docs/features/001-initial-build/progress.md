@@ -1,6 +1,6 @@
 # Progress — Feature 001 Initial build
 
-Status: in progress
+Status: done
 Mode: Default · Execution: sequential · Checkpoints: Run to the end · Sessions: One session · Pull requests: None (new local repository)
 Base: main · Branch: feature/001-initial-build (phases 01 to 05 are on main)
 
