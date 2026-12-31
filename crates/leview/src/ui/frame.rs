@@ -269,6 +269,19 @@ pub fn bring_to_front(window: &Window) {
     }
 }
 
+/// GPUI misses that a window is in front if Windows says it before the window can answer to screen readers. They would then
+/// hear nothing of the focus until the user went to another window and back, so it is said again when there is a frame.
+pub fn repeat_activation(window: &Window) {
+    let Some(handle) = native_handle(window) else {
+        return;
+    };
+    window.on_next_frame(move |_, cx| {
+        // Out of here, because the window is in use.
+        cx.spawn(async move |_| leview_win::window::repeat_activation(handle))
+            .detach();
+    });
+}
+
 pub fn native_handle(window: &Window) -> Option<NonZeroIsize> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd),

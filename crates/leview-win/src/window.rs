@@ -20,8 +20,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled}
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, GW_OWNER, GetClassNameW, GetForegroundWindow, GetWindow,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SMTO_NORMAL, SW_RESTORE,
-    SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, USER_DEFAULT_SCREEN_DPI, WM_CLOSE,
-    WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_QUERYENDSESSION,
+    SendMessageTimeoutW, SendMessageW, SetForegroundWindow, ShowWindowAsync,
+    USER_DEFAULT_SCREEN_DPI, WA_ACTIVE, WM_ACTIVATE, WM_CLOSE, WM_ENDSESSION, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_QUERYENDSESSION,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -50,6 +51,22 @@ pub fn bring_to_front(window: NonZeroIsize) {
             let _ = ShowWindowAsync(native(window), SW_RESTORE);
         }
         let _ = SetForegroundWindow(native(window));
+    }
+}
+
+/// Tells a window of this thread again that it is the one in front, if it is. The window answers before this returns, so
+/// nothing of it can be in use.
+pub fn repeat_activation(window: NonZeroIsize) {
+    // SAFETY: Windows checks the handle, which is of this thread, and the message has nothing but a number.
+    unsafe {
+        if GetForegroundWindow() == native(window) {
+            SendMessageW(
+                native(window),
+                WM_ACTIVATE,
+                Some(WPARAM(WA_ACTIVE as usize)),
+                None,
+            );
+        }
     }
 }
 
