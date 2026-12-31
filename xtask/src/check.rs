@@ -49,7 +49,15 @@ const STEPS: [Step; 4] = [
 
 const END_TO_END: Step = Step {
     name: "End-to-end tests",
-    args: &["test", "-p", "leview-e2e", "--", "--test-threads=1"],
+    // They take long, so all that fail are told at once.
+    args: &[
+        "test",
+        "-p",
+        "leview-e2e",
+        "--no-fail-fast",
+        "--",
+        "--test-threads=1",
+    ],
 };
 
 pub fn run(end_to_end: bool) -> anyhow::Result<()> {

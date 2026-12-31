@@ -24,7 +24,7 @@ use crate::preferences::Preferences;
 use crate::ui::button::{Button, IconButton};
 use crate::ui::choice::{Custom, Segments, Swatches};
 use crate::ui::colour_picker::{ColourPicker, Picked};
-use crate::ui::frame::{TitleBar, WindowFrame, bring_to_front};
+use crate::ui::frame::{TitleBar, WindowFrame, bring_to_front, repeat_activation};
 use crate::ui::icon::{Icon, icon};
 use crate::ui::link::Link;
 use crate::ui::scroll::scrolled_by;
@@ -135,6 +135,7 @@ pub struct SettingsWindow {
 impl SettingsWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         follow_from(window, cx);
+        repeat_activation(window);
         // The user may come back from choosing another application in Windows Settings.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {

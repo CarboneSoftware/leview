@@ -41,7 +41,9 @@ use crate::player::{Before, FullScreen, LeaveFullScreen, PlayOrPause, PlayerEven
 use crate::preferences::Preferences;
 use crate::ui::dialog::Dialog;
 use crate::ui::focus::{CONTROL, TEXT};
-use crate::ui::frame::{TitleBar, WindowFrame, bring_to_front, native_handle, stage};
+use crate::ui::frame::{
+    TitleBar, WindowFrame, bring_to_front, native_handle, repeat_activation, stage,
+};
 use crate::ui::icon::Icon;
 use crate::ui::menu::{MENU, MenuButton};
 use crate::ui::notice::notices;
@@ -354,6 +356,7 @@ impl MediaWindow {
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         follow_from(window, cx);
+        repeat_activation(window);
         // While the user was somewhere else, the folder may have changed.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
