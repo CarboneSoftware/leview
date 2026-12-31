@@ -37,6 +37,8 @@ use crate::updates::{ADDRESS, InstalledTrial, KEY, UpdateServer};
 /// Longest wait for something that has to happen.
 const TIMEOUT: Duration = Duration::from_secs(20);
 const INTERVAL: Duration = Duration::from_millis(50);
+/// Longest wait for Windows to give the keyboard to a window.
+const FOCUS: Duration = Duration::from_secs(1);
 /// Longest wait for an update, which copies some hundred megabytes and may wait for the end of Leview first.
 const INSTALLATION: Duration = Duration::from_secs(180);
 /// The variable with the program to test, if it is not the one of this source.
@@ -603,13 +605,26 @@ impl Leview {
         Ok(())
     }
 
-    /// The control that has the keyboard, which must be of this Leview.
+    /// The control that has the keyboard, which must be of this Leview. For some milliseconds after a dialog of Windows closes,
+    /// nothing has it.
     pub fn focused(&self) -> anyhow::Result<UIElement> {
-        let focused = self.automation.get_focused_element()?;
-        if focused.get_process_id()? != self.process() {
-            bail!("another program has the keyboard: {}", in_front());
+        let start = Instant::now();
+        loop {
+            let focused = self.automation.get_focused_element();
+            if let Ok(focused) = &focused
+                && focused.get_process_id().ok() == Some(self.process())
+            {
+                return Ok(focused.clone());
+            }
+            if start.elapsed() > FOCUS {
+                bail!(
+                    "this Leview, process {}, does not have the keyboard. In front: {}",
+                    self.process(),
+                    in_front()
+                );
+            }
+            sleep(Duration::from_millis(20));
         }
-        Ok(focused)
     }
 
     /// The Open dialog of Windows, which must be open or about to.
