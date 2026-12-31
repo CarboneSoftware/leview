@@ -16,7 +16,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetActiveWindow, IsWindowEnabled};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, GW_OWNER, GetClassNameW, GetForegroundWindow, GetWindow,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SMTO_NORMAL, SW_RESTORE,
@@ -54,12 +54,14 @@ pub fn bring_to_front(window: NonZeroIsize) {
     }
 }
 
-/// Tells a window of this thread again that it is the one in front, if it is. The window answers before this returns, so
+/// Tells a window of this thread again that it is the active one, if it is. The window answers before this returns, so
 /// nothing of it can be in use.
 pub fn repeat_activation(window: NonZeroIsize) {
     // SAFETY: Windows checks the handle, which is of this thread, and the message has nothing but a number.
     unsafe {
-        if GetForegroundWindow() == native(window) {
+        // Not `GetForegroundWindow`, which has no answer while Windows goes from a window to another. This one always
+        // agrees with the last message.
+        if GetActiveWindow() == native(window) {
             SendMessageW(
                 native(window),
                 WM_ACTIVATE,
@@ -308,9 +310,13 @@ pub fn tell_pointer(window: isize, press: Press, at: [i32; 2]) -> io::Result<()>
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WINDOW_STYLE, WS_DISABLED, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, SetWindowLongPtrW,
+        WINDOW_STYLE, WS_DISABLED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::{PCWSTR, w};
 
@@ -382,6 +388,42 @@ mod tests {
             for window in [left, first, second, third] {
                 DestroyWindow(window).unwrap();
             }
+        }
+    }
+
+    thread_local! {
+        static ACTIVATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    extern "system" fn count(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if message == WM_ACTIVATE && w.0 == WA_ACTIVE as usize {
+            ACTIVATIONS.set(ACTIVATIONS.get() + 1);
+        }
+        // SAFETY: Windows calls it with the values of a message.
+        unsafe { DefWindowProcW(window, message, w, l) }
+    }
+
+    /// Also when Windows does not say yet that it is in front, as here, where another program is.
+    #[test]
+    fn only_the_active_window_is_told_again() {
+        let [active, other] = [make(None, WS_VISIBLE), make(None, WS_VISIBLE)];
+        let number = |window: HWND| NonZeroIsize::new(window.0 as isize).unwrap();
+        // SAFETY: they are ours, and `count` is there for as long as the program.
+        unsafe {
+            for window in [active, other] {
+                SetWindowLongPtrW(window, GWLP_WNDPROC, count as *const () as isize);
+            }
+            let _ = SetActiveWindow(active);
+        }
+        ACTIVATIONS.set(0);
+        repeat_activation(number(other));
+        assert_eq!(ACTIVATIONS.get(), 0);
+        repeat_activation(number(active));
+        assert_eq!(ACTIVATIONS.get(), 1);
+        // SAFETY: they are ours, and nobody uses them after this.
+        unsafe {
+            DestroyWindow(active).unwrap();
+            DestroyWindow(other).unwrap();
         }
     }
 
